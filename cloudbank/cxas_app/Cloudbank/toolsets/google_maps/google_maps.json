@@ -1,0 +1,175 @@
+{
+  "name": "google_maps",
+  "displayName": "google_maps",
+  "description": "Native CX Agent Studio Google Maps MCP toolset providing live place lookup, street-level walking and driving routes, and local weather forecasts.",
+  "timeout": "5s",
+  "mcpToolset": {
+    "serverAddress": "https://mapstools.googleapis.com/mcp",
+    "apiAuthentication": {
+      "serviceAccountAuthConfig": {
+        "serviceAccount": "<your-maps-mcp-service-account>",
+        "scopes": [
+          "https://www.googleapis.com/auth/cloud-platform",
+          "https://www.googleapis.com/auth/maps-platform.mapstools"
+        ]
+      }
+    },
+    "toolOverrides": [
+      {
+        "tool": "search_places",
+        "snapshot": {
+          "description": "Search Google Maps places by natural-language query with optional UK region and circular location bias.",
+          "inputSchema": {
+            "type": "OBJECT",
+            "properties": {
+              "textQuery": {
+                "type": "STRING",
+                "description": "Place name, neighbourhood, street address, or UK postcode query."
+              },
+              "languageCode": {
+                "type": "STRING",
+                "description": "BCP-47 language code such as en-GB."
+              },
+              "regionCode": {
+                "type": "STRING",
+                "description": "CLDR region code such as GB."
+              },
+              "pageSize": {
+                "type": "INTEGER",
+                "description": "Maximum number of matching places to return."
+              },
+              "locationBias": {
+                "type": "OBJECT",
+                "description": "Optional circular location bias around coordinates.",
+                "properties": {
+                  "circle": {
+                    "type": "OBJECT",
+                    "properties": {
+                      "center": {
+                        "type": "OBJECT",
+                        "properties": {
+                          "latitude": { "type": "NUMBER" },
+                          "longitude": { "type": "NUMBER" }
+                        },
+                        "required": ["latitude", "longitude"]
+                      },
+                      "radiusMeters": { "type": "NUMBER" }
+                    },
+                    "required": ["center", "radiusMeters"]
+                  }
+                },
+                "required": ["circle"]
+              }
+            },
+            "required": ["textQuery"]
+          }
+        }
+      },
+      {
+        "tool": "compute_routes",
+        "snapshot": {
+          "description": "Compute distance, duration, and optional encoded street polyline between origin and destination.",
+          "inputSchema": {
+            "type": "OBJECT",
+            "properties": {
+              "origin": {
+                "type": "OBJECT",
+                "description": "Origin waypoint with latLng coordinates.",
+                "properties": {
+                  "latLng": {
+                    "type": "OBJECT",
+                    "properties": {
+                      "latitude": { "type": "NUMBER" },
+                      "longitude": { "type": "NUMBER" }
+                    },
+                    "required": ["latitude", "longitude"]
+                  }
+                },
+                "required": ["latLng"]
+              },
+              "destination": {
+                "type": "OBJECT",
+                "description": "Destination waypoint with latLng coordinates.",
+                "properties": {
+                  "latLng": {
+                    "type": "OBJECT",
+                    "properties": {
+                      "latitude": { "type": "NUMBER" },
+                      "longitude": { "type": "NUMBER" }
+                    },
+                    "required": ["latitude", "longitude"]
+                  }
+                },
+                "required": ["latLng"]
+              },
+              "travelMode": {
+                "type": "STRING",
+                "enum": ["WALK", "DRIVE"],
+                "description": "Travel mode: WALK or DRIVE."
+              },
+              "includePolyline": {
+                "type": "BOOLEAN",
+                "description": "When true, return encodedPolyline for street-level route display."
+              }
+            },
+            "required": ["origin", "destination"]
+          }
+        }
+      },
+      {
+        "tool": "lookup_weather",
+        "snapshot": {
+          "description": "Look up current or forecast metric weather conditions for a UK city or coordinates.",
+          "inputSchema": {
+            "type": "OBJECT",
+            "properties": {
+              "location": {
+                "type": "OBJECT",
+                "description": "Location object with city address.",
+                "properties": {
+                  "address": { "type": "STRING" }
+                },
+                "required": ["address"]
+              },
+              "capabilities": {
+                "type": "ARRAY",
+                "items": { "type": "STRING" },
+                "description": "Requested weather capabilities such as WEATHER."
+              },
+              "weatherOptions": {
+                "type": "OBJECT",
+                "properties": {
+                  "unitsSystem": {
+                    "type": "STRING",
+                    "enum": ["METRIC", "IMPERIAL"]
+                  }
+                },
+                "required": ["unitsSystem"]
+              },
+              "date": {
+                "type": "OBJECT",
+                "properties": {
+                  "year": { "type": "INTEGER" },
+                  "month": { "type": "INTEGER" },
+                  "day": { "type": "INTEGER" }
+                },
+                "required": ["year", "month", "day"]
+              },
+              "hour": {
+                "type": "INTEGER",
+                "description": "Optional local hour of day (0-23)."
+              }
+            },
+            "required": ["location", "capabilities"]
+          }
+        }
+      }
+    ]
+  },
+  "toolFakeConfig": {
+    "enableFakeMode": true,
+    "codeBlock": {
+      "pythonCode": "toolsets/google_maps/tool_fake_config/code_block/python_code.py"
+    }
+  }
+}

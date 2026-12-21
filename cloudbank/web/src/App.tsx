@@ -3,6 +3,7 @@ import { HomePage } from './pages/home/HomePage'
 import { SpendingPage } from './pages/SpendingPage'
 import { SavingsPage } from './pages/savings/SavingsPage'
 import { MortgagePage } from './pages/mortgage/MortgagePage'
+import { RewardsPage } from './pages/rewards/RewardsPage'
 import { ProfilePage } from './pages/ProfilePage'
 import { AgentProvider } from './agent/AgentProvider'
 import { BankingViewStateProvider } from './agent/BankingViewStateProvider'
@@ -22,6 +23,8 @@ function CurrentPage({ targetPage }: { targetPage: PageId }) {
       return <SavingsPage />
     case 'mortgage':
       return <MortgagePage />
+    case 'rewards':
+      return <RewardsPage />
     case 'profile':
       return <ProfilePage />
     default: {

@@ -1,0 +1,475 @@
+{
+  "catalog_mode": "sample_demo",
+  "cities": {
+    "manchester": {
+      "display_name": "Manchester",
+      "area_label": "Northern Quarter, Manchester",
+      "center_lat": 53.4824,
+      "center_lng": -2.2356,
+      "default_for_personas": ["chloe"]
+    },
+    "leeds": {
+      "display_name": "Leeds",
+      "area_label": "City Centre, Leeds",
+      "center_lat": 53.7968,
+      "center_lng": -1.5442,
+      "default_for_personas": ["david"]
+    },
+    "bristol": {
+      "display_name": "Bristol",
+      "area_label": "Clifton & Harbourside, Bristol",
+      "center_lat": 51.4545,
+      "center_lng": -2.6095,
+      "default_for_personas": ["sarah"]
+    },
+    "london": {
+      "display_name": "London",
+      "area_label": "Soho, London",
+      "center_lat": 51.5128,
+      "center_lng": -0.1322,
+      "default_for_personas": ["tom"]
+    }
+  },
+  "merchants": [
+    {
+      "id": "manchester-siop-shop",
+      "name": "Siop Shop",
+      "city": "manchester",
+      "neighbourhood": "Northern Quarter",
+      "address": "53 Tib Street, Manchester",
+      "postcode": "M4 1LS",
+      "lat": 53.4845,
+      "lng": -2.234,
+      "category": "food_and_drink",
+      "offer_title": "coffee and freshly made doughnuts",
+      "discount_pct": 10,
+      "typical_spend_pence": 1200,
+      "fallback_hours_by_day": {
+        "weekday": "08:30-16:00",
+        "saturday": "10:00-16:00",
+        "sunday": "10:00-16:00"
+      },
+      "indoor": true,
+      "short_blurb": "Independent Northern Quarter coffee bar and handmade doughnut shop on Tib Street.",
+      "itinerary_slot": "morning"
+    },
+    {
+      "id": "manchester-frog-flowers",
+      "name": "Frog Flowers",
+      "city": "manchester",
+      "neighbourhood": "Northern Quarter",
+      "address": "51 Turner Street, Manchester",
+      "postcode": "M4 1DN",
+      "lat": 53.4834,
+      "lng": -2.2367,
+      "category": "florists",
+      "offer_title": "seasonal bouquets and plants",
+      "discount_pct": 10,
+      "typical_spend_pence": 2800,
+      "fallback_hours_by_day": {
+        "weekday": "09:30-17:30",
+        "saturday": "10:00-17:00",
+        "sunday": "closed"
+      },
+      "indoor": true,
+      "short_blurb": "Independent Northern Quarter florist specialising in seasonal cut stems and houseplants.",
+      "itinerary_slot": "late_morning"
+    },
+    {
+      "id": "manchester-unitom",
+      "name": "UNITOM",
+      "city": "manchester",
+      "neighbourhood": "Northern Quarter",
+      "address": "1a Stevenson Square, Manchester",
+      "postcode": "M1 1DN",
+      "lat": 53.482,
+      "lng": -2.2347,
+      "category": "shops",
+      "offer_title": "design books and prints",
+      "discount_pct": 10,
+      "typical_spend_pence": 2400,
+      "fallback_hours_by_day": {
+        "weekday": "10:00-18:00",
+        "saturday": "10:00-18:00",
+        "sunday": "11:00-17:00"
+      },
+      "indoor": true,
+      "short_blurb": "Independent art, magazine, and design shop on Stevenson Square.",
+      "itinerary_slot": "late_morning"
+    },
+    {
+      "id": "manchester-evelyns-cafe-bar",
+      "name": "Evelyn's Cafe Bar",
+      "city": "manchester",
+      "neighbourhood": "Northern Quarter",
+      "address": "44 Tib Street, Manchester",
+      "postcode": "M4 1LA",
+      "lat": 53.4831,
+      "lng": -2.2356,
+      "category": "food_and_drink",
+      "offer_title": "brunch and lunch dishes",
+      "discount_pct": 10,
+      "typical_spend_pence": 2600,
+      "fallback_hours_by_day": {
+        "weekday": "09:00-22:00",
+        "saturday": "09:00-22:30",
+        "sunday": "09:00-21:00"
+      },
+      "indoor": true,
+      "short_blurb": "Independent Tib Street kitchen serving seasonal brunch, bowls, and small plates.",
+      "itinerary_slot": "lunch"
+    },
+    {
+      "id": "manchester-home",
+      "name": "HOME Manchester",
+      "city": "manchester",
+      "neighbourhood": "First Street",
+      "address": "2 Tony Wilson Place, Manchester",
+      "postcode": "M15 4FN",
+      "lat": 53.4737,
+      "lng": -2.2464,
+      "category": "activities",
+      "offer_title": "cinema tickets and gallery shop",
+      "discount_pct": 10,
+      "typical_spend_pence": 1800,
+      "fallback_hours_by_day": {
+        "weekday": "11:00-22:00",
+        "saturday": "11:00-22:00",
+        "sunday": "11:00-21:00"
+      },
+      "indoor": true,
+      "short_blurb": "Independent arts centre with cinema screens, contemporary galleries, and theatre.",
+      "itinerary_slot": "afternoon"
+    },
+    {
+      "id": "leeds-laynes-espresso",
+      "name": "Laynes",
+      "city": "leeds",
+      "neighbourhood": "City Centre",
+      "address": "16 New Station Street, Leeds",
+      "postcode": "LS1 5DL",
+      "lat": 53.7959,
+      "lng": -1.5468,
+      "category": "food_and_drink",
+      "offer_title": "speciality coffee and pastries",
+      "discount_pct": 10,
+      "typical_spend_pence": 1100,
+      "fallback_hours_by_day": {
+        "weekday": "07:30-16:00",
+        "saturday": "08:30-16:00",
+        "sunday": "09:00-15:30"
+      },
+      "indoor": true,
+      "short_blurb": "Independent coffee roaster and bakery kitchen beside Leeds Station.",
+      "itinerary_slot": "morning"
+    },
+    {
+      "id": "leeds-the-plant-point",
+      "name": "The Plant Point",
+      "city": "leeds",
+      "neighbourhood": "Corn Exchange",
+      "address": "Leeds Corn Exchange, Call Lane, Leeds",
+      "postcode": "LS1 7BR",
+      "lat": 53.7966,
+      "lng": -1.5403,
+      "category": "florists",
+      "offer_title": "indoor plants and dried stems",
+      "discount_pct": 10,
+      "typical_spend_pence": 2500,
+      "fallback_hours_by_day": {
+        "weekday": "10:00-17:30",
+        "saturday": "10:00-17:30",
+        "sunday": "10:30-16:30"
+      },
+      "indoor": true,
+      "short_blurb": "Independent botanical studio and florist inside Leeds Corn Exchange.",
+      "itinerary_slot": "late_morning"
+    },
+    {
+      "id": "leeds-friends-of-ham",
+      "name": "Friends of Ham",
+      "city": "leeds",
+      "neighbourhood": "City Centre",
+      "address": "4-8 New Station Street, Leeds",
+      "postcode": "LS1 5DL",
+      "lat": 53.796,
+      "lng": -1.5466,
+      "category": "food_and_drink",
+      "offer_title": "sharing boards and lunch",
+      "discount_pct": 10,
+      "typical_spend_pence": 2800,
+      "fallback_hours_by_day": {
+        "weekday": "12:00-22:00",
+        "saturday": "12:00-22:30",
+        "sunday": "12:00-20:00"
+      },
+      "indoor": true,
+      "short_blurb": "Independent charcuterie, cheese, and craft drinks kitchen in central Leeds.",
+      "itinerary_slot": "lunch"
+    },
+    {
+      "id": "leeds-village-books",
+      "name": "Village",
+      "city": "leeds",
+      "neighbourhood": "Thornton's Arcade",
+      "address": "10-12 Thornton's Arcade, Leeds",
+      "postcode": "LS1 6LQ",
+      "lat": 53.7989,
+      "lng": -1.5425,
+      "category": "shops",
+      "offer_title": "books, zines, and prints",
+      "discount_pct": 10,
+      "typical_spend_pence": 2000,
+      "fallback_hours_by_day": {
+        "weekday": "10:30-17:30",
+        "saturday": "10:00-17:30",
+        "sunday": "11:00-16:30"
+      },
+      "indoor": true,
+      "short_blurb": "Independent art bookshop and gallery inside historic Thornton's Arcade.",
+      "itinerary_slot": "late_morning"
+    },
+    {
+      "id": "leeds-corn-exchange-makers",
+      "name": "Leeds Corn Exchange",
+      "city": "leeds",
+      "neighbourhood": "Call Lane",
+      "address": "Call Lane, Leeds",
+      "postcode": "LS1 7BR",
+      "lat": 53.7967,
+      "lng": -1.5404,
+      "category": "activities",
+      "offer_title": "weekend maker workshops",
+      "discount_pct": 10,
+      "typical_spend_pence": 2200,
+      "fallback_hours_by_day": {
+        "weekday": "10:00-18:00",
+        "saturday": "10:00-18:00",
+        "sunday": "10:30-16:30"
+      },
+      "indoor": true,
+      "short_blurb": "Victorian domed landmark hosting independent makers, boutiques, and weekend workshops.",
+      "itinerary_slot": "afternoon"
+    },
+    {
+      "id": "bristol-primrose-cafe",
+      "name": "Primrose Cafe",
+      "city": "bristol",
+      "neighbourhood": "Clifton Village",
+      "address": "1 Boyce's Avenue, Clifton, Bristol",
+      "postcode": "BS8 4AA",
+      "lat": 51.4557,
+      "lng": -2.6164,
+      "category": "food_and_drink",
+      "offer_title": "morning coffee and bakes",
+      "discount_pct": 10,
+      "typical_spend_pence": 1300,
+      "fallback_hours_by_day": {
+        "weekday": "08:30-17:00",
+        "saturday": "08:30-17:30",
+        "sunday": "09:00-17:00"
+      },
+      "indoor": true,
+      "short_blurb": "Neighbourhood Clifton Village cafe known for homemade cakes and morning coffee.",
+      "itinerary_slot": "morning"
+    },
+    {
+      "id": "bristol-floral-design",
+      "name": "Bristol Floral Design",
+      "city": "bristol",
+      "neighbourhood": "Clifton Village",
+      "address": "1 Waterloo Street, Clifton, Bristol",
+      "postcode": "BS8 4BT",
+      "lat": 51.4552,
+      "lng": -2.6177,
+      "category": "florists",
+      "offer_title": "hand-tied bouquets",
+      "discount_pct": 10,
+      "typical_spend_pence": 3000,
+      "fallback_hours_by_day": {
+        "weekday": "09:00-17:30",
+        "saturday": "09:30-17:00",
+        "sunday": "closed"
+      },
+      "indoor": true,
+      "short_blurb": "Independent Clifton florist crafting seasonal bouquets from British growers.",
+      "itinerary_slot": "late_morning"
+    },
+    {
+      "id": "bristol-heron-books",
+      "name": "Heron Books",
+      "city": "bristol",
+      "neighbourhood": "Clifton Village",
+      "address": "7a Regent Street, Clifton, Bristol",
+      "postcode": "BS8 4HW",
+      "lat": 51.4537,
+      "lng": -2.618,
+      "category": "shops",
+      "offer_title": "fiction and local guides",
+      "discount_pct": 10,
+      "typical_spend_pence": 1900,
+      "fallback_hours_by_day": {
+        "weekday": "09:30-17:30",
+        "saturday": "09:30-17:30",
+        "sunday": "11:00-16:00"
+      },
+      "indoor": true,
+      "short_blurb": "Independent Clifton bookshop with curated fiction, non-fiction, and cards.",
+      "itinerary_slot": "late_morning"
+    },
+    {
+      "id": "bristol-no1-harbourside",
+      "name": "No. 1 Harbourside",
+      "city": "bristol",
+      "neighbourhood": "Harbourside",
+      "address": "1 Canons Road, Harbourside, Bristol",
+      "postcode": "BS1 5UH",
+      "lat": 51.4513,
+      "lng": -2.5988,
+      "category": "food_and_drink",
+      "offer_title": "seasonal harbourside lunch",
+      "discount_pct": 10,
+      "typical_spend_pence": 2600,
+      "fallback_hours_by_day": {
+        "weekday": "11:00-23:00",
+        "saturday": "11:00-23:00",
+        "sunday": "11:00-22:00"
+      },
+      "indoor": true,
+      "short_blurb": "Independent waterfront kitchen focused on local West Country produce.",
+      "itinerary_slot": "lunch"
+    },
+    {
+      "id": "bristol-watershed",
+      "name": "Watershed",
+      "city": "bristol",
+      "neighbourhood": "Harbourside",
+      "address": "1 Canons Road, Harbourside, Bristol",
+      "postcode": "BS1 5TX",
+      "lat": 51.4514,
+      "lng": -2.5986,
+      "category": "activities",
+      "offer_title": "independent film screenings",
+      "discount_pct": 10,
+      "typical_spend_pence": 1600,
+      "fallback_hours_by_day": {
+        "weekday": "09:30-22:30",
+        "saturday": "10:00-22:30",
+        "sunday": "10:00-22:00"
+      },
+      "indoor": true,
+      "short_blurb": "Harbourside independent cinema and cultural venue overlooking the docks.",
+      "itinerary_slot": "afternoon"
+    },
+    {
+      "id": "london-algerian-coffee-stores",
+      "name": "Algerian Coffee Stores",
+      "city": "london",
+      "neighbourhood": "Soho",
+      "address": "52 Old Compton Street, London",
+      "postcode": "W1D 4QE",
+      "lat": 51.5129,
+      "lng": -0.1319,
+      "category": "food_and_drink",
+      "offer_title": "coffee beans and espresso",
+      "discount_pct": 10,
+      "typical_spend_pence": 1400,
+      "fallback_hours_by_day": {
+        "weekday": "09:00-19:00",
+        "saturday": "09:00-19:00",
+        "sunday": "10:00-18:00"
+      },
+      "indoor": true,
+      "short_blurb": "Historic independent Soho coffee and tea merchant established in 1887.",
+      "itinerary_slot": "morning"
+    },
+    {
+      "id": "london-goode-flowers",
+      "name": "Goode Flowers",
+      "city": "london",
+      "neighbourhood": "Fitzrovia",
+      "address": "28 Charlotte Street, London",
+      "postcode": "W1T 2NF",
+      "lat": 51.5189,
+      "lng": -0.135,
+      "category": "florists",
+      "offer_title": "fresh bouquets",
+      "discount_pct": 10,
+      "typical_spend_pence": 3200,
+      "fallback_hours_by_day": {
+        "weekday": "09:30-17:00",
+        "saturday": "10:00-17:00",
+        "sunday": "closed"
+      },
+      "indoor": true,
+      "short_blurb": "Independent Charlotte Street florist offering seasonal stems and bespoke bouquets.",
+      "itinerary_slot": "late_morning"
+    },
+    {
+      "id": "london-koya-soho",
+      "name": "Koya Soho",
+      "city": "london",
+      "neighbourhood": "Soho",
+      "address": "50 Frith Street, London",
+      "postcode": "W1D 4SQ",
+      "lat": 51.5136,
+      "lng": -0.1318,
+      "category": "food_and_drink",
+      "offer_title": "handmade udon and small plates",
+      "discount_pct": 10,
+      "typical_spend_pence": 2400,
+      "fallback_hours_by_day": {
+        "weekday": "12:00-22:30",
+        "saturday": "12:00-22:30",
+        "sunday": "12:00-21:30"
+      },
+      "indoor": true,
+      "short_blurb": "Independent Soho noodle bar serving handmade udon and seasonal dashi.",
+      "itinerary_slot": "lunch"
+    },
+    {
+      "id": "london-the-common-press",
+      "name": "The Common Press",
+      "city": "london",
+      "neighbourhood": "Shoreditch",
+      "address": "118 Bethnal Green Road, London",
+      "postcode": "E2 6DG",
+      "lat": 51.5245,
+      "lng": -0.0725,
+      "category": "shops",
+      "offer_title": "independent books and gifts",
+      "discount_pct": 10,
+      "typical_spend_pence": 2000,
+      "fallback_hours_by_day": {
+        "weekday": "10:00-18:00",
+        "saturday": "10:00-18:00",
+        "sunday": "11:00-17:00"
+      },
+      "indoor": true,
+      "short_blurb": "Independent East London community bookshop, cafe, and cultural space.",
+      "itinerary_slot": "late_morning"
+    },
+    {
+      "id": "london-prince-charles-cinema",
+      "name": "Prince Charles Cinema",
+      "city": "london",
+      "neighbourhood": "Soho",
+      "address": "7 Leicester Place, London",
+      "postcode": "WC2H 7BY",
+      "lat": 51.5114,
+      "lng": -0.1302,
+      "category": "activities",
+      "offer_title": "repertory film screenings",
+      "discount_pct": 10,
+      "typical_spend_pence": 1800,
+      "fallback_hours_by_day": {
+        "weekday": "12:00-23:00",
+        "saturday": "11:30-23:00",
+        "sunday": "11:30-22:30"
+      },
+      "indoor": true,
+      "short_blurb": "Independent West End repertory cinema screening classics and new releases.",
+      "itinerary_slot": "afternoon"
+    }
+  ]
+}

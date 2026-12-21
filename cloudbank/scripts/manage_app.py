@@ -61,6 +61,11 @@ APP_BUNDLE_ROOTS = (
 )
 APP_BUNDLE_WRAPPER = "agent"
 _SYSTEM_TOOL_NAMES = frozenset({"end_session", "transfer_to_agent"})
+_MAPS_TOOLSET_RELPATH = Path("toolsets/google_maps/google_maps.json")
+# User-managed GCP service account email: 6-30 char account ID @ 6-30 char project ID .iam.gserviceaccount.com
+_SERVICE_ACCOUNT_EMAIL_RE = re.compile(
+    r"\A[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com\Z"
+)
 
 
 def apps_client(ws: Workspace) -> Any:
@@ -111,12 +116,29 @@ def _tool_identifier(tool_obj: Any) -> str:
     return raw_name.rsplit("/", 1)[-1]
 
 
+def _is_toolset_resource(tool_obj: Any) -> bool:
+    """Return True when ``tool_obj`` is a CXAS Toolset rather than a Tool."""
+    try:
+        from google.cloud.ces_v1beta import types as ces_types
+    except ImportError:
+        ces_types = None
+    if ces_types is not None and isinstance(tool_obj, ces_types.Toolset):
+        return True
+    try:
+        raw_name = str(tool_obj.name or "")
+    except AttributeError:
+        raw_name = ""
+    return "/toolsets/" in raw_name
+
+
 def _is_system_tool(tool_obj: Any) -> bool:
     """Return True for platform built-in system tools returned by ListTools."""
+    if _is_toolset_resource(tool_obj):
+        return False
     try:
         if "system_tool" in tool_obj:
             return True
-    except TypeError:
+    except (TypeError, AttributeError):
         try:
             if tool_obj.system_tool is not None:
                 return True
@@ -182,9 +204,39 @@ def _bundle_files(app_dir: Path) -> list[Path]:
     return files
 
 
-def zip_app_bundle(app_dir: Path, display_name: str) -> bytes:
-    """Zip the app bundle with ``displayName`` overridden in-memory only."""
+def _validate_maps_mcp_service_account(sa_email: str) -> str:
+    """Validate a user-managed GCP service account email before injecting into the zip."""
+    raw = sa_email or ""
+    if any(ch in raw for ch in ("\r", "\n", "\t")):
+        raise RuntimeError(
+            "Valid dedicated user-managed maps_mcp_service_account "
+            "(<account-id>@<project-id>.iam.gserviceaccount.com) must not contain control characters."
+        )
+    cleaned = raw.strip()
+    if (
+        not cleaned
+        or cleaned.startswith("<")
+        or cleaned.endswith(">")
+        or not _SERVICE_ACCOUNT_EMAIL_RE.fullmatch(cleaned)
+    ):
+        raise RuntimeError(
+            "Valid dedicated user-managed maps_mcp_service_account "
+            "(<account-id>@<project-id>.iam.gserviceaccount.com) is required via "
+            "CLOUDBANK_MAPS_MCP_SERVICE_ACCOUNT or cloudbank/gecx-config.json when "
+            "packaging toolsets/google_maps/google_maps.json."
+        )
+    return cleaned
+
+
+def zip_app_bundle(
+    app_dir: Path,
+    display_name: str,
+    *,
+    maps_mcp_service_account: str = "",
+) -> bytes:
+    """Zip the app bundle with displayName and Maps MCP SA overridden in-memory only."""
     app_json_path = app_dir / "app.json"
+    maps_toolset_path = app_dir / _MAPS_TOOLSET_RELPATH
     buffer = io.BytesIO()
     with zipfile.ZipFile(
         buffer, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False
@@ -198,6 +250,26 @@ def zip_app_bundle(app_dir: Path, display_name: str) -> bytes:
                     arcname,
                     json.dumps(app_data, indent=2, ensure_ascii=False) + "\n",
                 )
+            elif path == maps_toolset_path:
+                sa_email = _validate_maps_mcp_service_account(maps_mcp_service_account)
+                ts_data = json.loads(path.read_text(encoding="utf-8"))
+                mcp_cfg = ts_data.get("mcpToolset")
+                if not isinstance(mcp_cfg, dict):
+                    raise RuntimeError(
+                        f"Missing mcpToolset object in {maps_toolset_path}"
+                    )
+                auth_cfg = mcp_cfg.get("apiAuthentication")
+                if not isinstance(auth_cfg, dict) or not isinstance(
+                    auth_cfg.get("serviceAccountAuthConfig"), dict
+                ):
+                    raise RuntimeError(
+                        f"Missing mcpToolset.apiAuthentication.serviceAccountAuthConfig in {maps_toolset_path}"
+                    )
+                auth_cfg["serviceAccountAuthConfig"]["serviceAccount"] = sa_email
+                archive.writestr(
+                    arcname,
+                    json.dumps(ts_data, indent=2, ensure_ascii=False) + "\n",
+                )
             else:
                 archive.write(path, arcname)
     return buffer.getvalue()
@@ -210,7 +282,11 @@ def push_app(ws: Workspace, app_resource: str, display_name: str) -> None:
     remote tool declarations do not match ``ws.app_dir``.
     """
     logger.info("==> Deploying %s to %s...", ws.app_dir, app_resource)
-    content = zip_app_bundle(ws.app_dir, display_name)
+    content = zip_app_bundle(
+        ws.app_dir,
+        display_name,
+        maps_mcp_service_account=ws.maps_mcp_service_account,
+    )
     resp = (
         apps_client(ws)
         .import_app(

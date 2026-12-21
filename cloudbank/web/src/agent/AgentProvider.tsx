@@ -29,6 +29,8 @@ import {
   createInitialSessionState,
   reduceSessionMachine,
   type ConversationTurn,
+  type LocationStatus,
+  type PendingPostConnectAction,
   type SessionEffect,
   type SessionEvent,
   type SessionMachineState,
@@ -59,6 +61,13 @@ export interface AgentContextValue {
   micDenied: boolean
   authExpired?: boolean
   pushToTalk: boolean
+  locationStatus?: LocationStatus
+  locationCoords?: { lat: number; lng: number } | null
+  locationGrantId?: number | null
+  locationRequestPending?: boolean
+  locationError?: string | null
+  requestBrowserLocation?: () => void
+  clearBrowserLocation?: () => void
   spacebarShortcutEnabled?: boolean
   setSpacebarShortcutEnabled?: (enabled: boolean) => void
   beginTalking: () => Promise<void>
@@ -82,6 +91,7 @@ const PROXY_URL =
 interface RuntimeCallbacks {
   applyServerUiState: (payload: UiViewStatePayload) => void
   resetUiState: () => void
+  invalidateLiveRewardsForLocationChange: () => void
 }
 
 interface SessionRuntime {
@@ -95,8 +105,42 @@ interface SessionRuntime {
     callbacks: RuntimeCallbacks,
   ) => void
   unlockAudioOnGesture: () => void
+  requestBrowserLocation: () => void
+  clearBrowserLocation: () => void
   dispatch: (event: SessionEvent) => void
   awaitPendingCapture: () => Promise<void>
+}
+
+function isGeolocationPermissionDenied(err: GeolocationPositionError | unknown): boolean {
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    if ((err as { code?: unknown }).code === 1) {
+      return true
+    }
+  }
+  if (err instanceof Error) {
+    return (
+      err.name === 'NotAllowedError' ||
+      err.name === 'PermissionDeniedError' ||
+      err.name === 'SecurityError'
+    )
+  }
+  return false
+}
+
+function classifyGeolocationError(err: GeolocationPositionError | unknown): string {
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    const code = (err as { code?: unknown }).code
+    if (code === 1) {
+      return 'Location access was denied. You can still browse any city or ask by postcode.'
+    }
+    if (code === 2) {
+      return 'Location could not be determined right now. You can browse by city or postcode.'
+    }
+    if (code === 3) {
+      return 'Location request timed out. Try again or pick a city below.'
+    }
+  }
+  return 'Unable to read your location right now. You can pick a city or ask by postcode.'
 }
 
 function classifyMicCaptureError(err: unknown): string {
@@ -145,6 +189,8 @@ function createSessionRuntime(
   let watchdogTimer: number | null = null
   let unmountTimer: number | null = null
   let healthProbeAbort: AbortController | null = null
+  let geoRequestSeq = 0
+  let readyConnectionEpoch = -1
   let isMounted = false
 
   // FIFO event queue eliminates re-entrant dispatch interleaving when synchronous
@@ -280,6 +326,12 @@ function createSessionRuntime(
           captureInitPromise = createAudioCapture(
             (b64) => {
               if (!b64 || b64.length > MAX_AUDIO_B64_LEN) return
+              // Gate PCM frames strictly on a verified ready session epoch with zero pending location sync.
+              const isVerifiedReadySocket =
+                readyConnectionEpoch === state.connectionEpoch &&
+                !state.pendingLocationSync &&
+                (state.phase === 'capturing' || state.phase === 'thinking')
+              if (!isVerifiedReadySocket) return
               if (state.phase === 'capturing' && !state.hasCapturedAudioInTurn) {
                 dispatch({ type: 'MIC_CAPTURE_ACTIVE' })
               }
@@ -351,6 +403,7 @@ function createSessionRuntime(
 
   function closeActiveSocket() {
     clearConnectTimeout()
+    readyConnectionEpoch = -1
     if (!ws) return
     const active = ws
     ws = null
@@ -488,7 +541,11 @@ function createSessionRuntime(
       case 'UNMUTE_MIC': {
         clearPttIdleReleaseTimer()
         if (state.phase === 'capturing') {
-          capture?.setMuted(false)
+          if (capture) {
+            capture.setMuted(false)
+          } else {
+            pendingCaptureStart = ensureCaptureAndStart()
+          }
         }
         break
       }
@@ -543,6 +600,27 @@ function createSessionRuntime(
         break
       }
 
+      case 'SEND_CLIENT_LOCATION': {
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+          return false
+        }
+        try {
+          ws.send(
+            serializeClientMsg({
+              type: 'location',
+              lat: effect.lat,
+              lng: effect.lng,
+              ...(effect.resetOverride !== undefined
+                ? { resetOverride: effect.resetOverride }
+                : {}),
+            }),
+          )
+        } catch {
+          return false
+        }
+        break
+      }
+
       case 'APPLY_UI_STATE': {
         callbacks.applyServerUiState(effect.state)
         break
@@ -585,10 +663,71 @@ function createSessionRuntime(
           console.warn('[Cloudbank Concierge]', state.errorMessage)
         }
         if (state !== prev) {
+          // Invalidate any in-flight geolocation callback on connection epoch changes or
+          // transitions into a terminated phase (never on repeated updates while already idle).
+          const isTerminatedPhase = (s: SessionMachineState) =>
+            s.phase === 'disconnected' ||
+            s.phase === 'paused' ||
+            s.phase === 'ended' ||
+            s.phase === 'drainingFarewell' ||
+            (s.phase === 'error' && s.sessionId === null)
+          if (
+            state.connectionEpoch !== prev.connectionEpoch ||
+            (!isTerminatedPhase(prev) && isTerminatedPhase(state))
+          ) {
+            geoRequestSeq += 1
+          }
+          // Invalidate browser-derived live rewards view whenever a location grant ends
+          // (expiry, session end, sign-out, replacement session ID, or explicit revocation).
+          if (
+            prev.locationStatus === 'set' &&
+            state.locationStatus !== 'set' &&
+            nextEvent.type !== 'LOCATION_CLEARED'
+          ) {
+            callbacks.invalidateLiveRewardsForLocationChange()
+          }
           notify()
         }
+        let locationSyncFailedInBatch = false
+        let locationSyncSucceededInBatch = false
+        let failedResetOverride = false
+        let suppressedAction: PendingPostConnectAction = null
         for (const eff of result.effects) {
-          runEffect(eff)
+          if (locationSyncFailedInBatch) {
+            if (eff.type === 'SEND_CLIENT_TEXT') {
+              suppressedAction = { kind: 'text', text: eff.text }
+              continue
+            }
+            if (eff.type === 'START_MIC_CAPTURE') {
+              suppressedAction = { kind: 'capture' }
+              continue
+            }
+            if (eff.type === 'START_THINKING_WATCHDOG') {
+              continue
+            }
+          }
+          const ok = runEffect(eff)
+          if (eff.type === 'SEND_CLIENT_LOCATION') {
+            if (ok === false) {
+              locationSyncFailedInBatch = true
+              failedResetOverride = Boolean(eff.resetOverride)
+            } else {
+              locationSyncSucceededInBatch = true
+            }
+          }
+        }
+        if (nextEvent.type === 'SERVER_MESSAGE' && nextEvent.msg.type === 'ready') {
+          readyConnectionEpoch = state.connectionEpoch
+        }
+        if (locationSyncSucceededInBatch && state.locationSyncAttempts > 0) {
+          eventQueue.push({ type: 'LOCATION_SYNC_SUCCEEDED' })
+        }
+        if (locationSyncFailedInBatch) {
+          eventQueue.push({
+            type: 'LOCATION_SYNC_FAILED',
+            resetOverride: failedResetOverride,
+            ...(suppressedAction ? { suppressedAction } : {}),
+          })
         }
       }
     } finally {
@@ -596,7 +735,93 @@ function createSessionRuntime(
     }
   }
 
+  function requestBrowserLocation() {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.geolocation ||
+      typeof navigator.geolocation.getCurrentPosition !== 'function'
+    ) {
+      dispatch({
+        type: 'LOCATION_REQUEST_FAILED',
+        message: 'Location sharing is not supported in this browser.',
+      })
+      return
+    }
+    const requestId = ++geoRequestSeq
+    const capturedEpoch = state.connectionEpoch
+    const capturedPersona = state.persona
+    dispatch({ type: 'LOCATION_REQUEST_STARTED' })
+
+    try {
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          // Discard stale callbacks after unmount, revocation, sign-out, reconnect epoch change, or persona switch.
+          if (
+            !isMounted ||
+            requestId !== geoRequestSeq ||
+            state.persona !== capturedPersona ||
+            state.connectionEpoch !== capturedEpoch
+          ) {
+            return
+          }
+          const lat = position.coords.latitude
+          const lng = position.coords.longitude
+          if (
+            typeof lat !== 'number' ||
+            typeof lng !== 'number' ||
+            !Number.isFinite(lat) ||
+            !Number.isFinite(lng) ||
+            lat < -90 ||
+            lat > 90 ||
+            lng < -180 ||
+            lng > 180
+          ) {
+            dispatch({
+              type: 'LOCATION_REQUEST_FAILED',
+              message:
+                'Browser returned invalid coordinates. You can pick a city or ask by postcode.',
+            })
+            return
+          }
+          callbacks.invalidateLiveRewardsForLocationChange()
+          dispatch({ type: 'LOCATION_SET', lat, lng, resetOverride: true })
+        },
+        (err) => {
+          if (
+            !isMounted ||
+            requestId !== geoRequestSeq ||
+            state.persona !== capturedPersona ||
+            state.connectionEpoch !== capturedEpoch
+          ) {
+            return
+          }
+          dispatch({
+            type: 'LOCATION_REQUEST_FAILED',
+            message: classifyGeolocationError(err),
+            permissionDenied: isGeolocationPermissionDenied(err),
+          })
+        },
+        { enableHighAccuracy: false, timeout: 8_000, maximumAge: 60_000 },
+      )
+    } catch (err) {
+      if (requestId === geoRequestSeq) {
+        dispatch({
+          type: 'LOCATION_REQUEST_FAILED',
+          message: classifyGeolocationError(err),
+          permissionDenied: isGeolocationPermissionDenied(err),
+        })
+      }
+    }
+  }
+
+  function clearBrowserLocation() {
+    geoRequestSeq += 1
+    callbacks.invalidateLiveRewardsForLocationChange()
+    dispatch({ type: 'LOCATION_CLEARED' })
+  }
+
   function destroy() {
+    geoRequestSeq += 1
     clearReconnectTimer()
     clearWatchdog()
     clearPttIdleReleaseTimer()
@@ -646,13 +871,21 @@ function createSessionRuntime(
       demoDate = nextDemoDate
       callbacks = nextCallbacks
       if (nextPersona !== state.persona || dateChanged) {
+        geoRequestSeq += 1
         dispatch({ type: 'PERSONA_SWITCH', persona: nextPersona })
       }
     },
     unlockAudioOnGesture() {
       ensurePlayer()?.unlock()
     },
-    dispatch,
+    requestBrowserLocation,
+    clearBrowserLocation,
+    dispatch(event: SessionEvent) {
+      if (event.type === 'DISCONNECT_REQUESTED' && event.clearTurns) {
+        geoRequestSeq += 1
+      }
+      dispatch(event)
+    },
     awaitPendingCapture() {
       return pendingCaptureStart
     },
@@ -703,11 +936,16 @@ export function AgentProvider({
   onReloadPage?: () => void
 }) {
   const { persona, demoDate } = usePersona()
-  const { applyServerUiState, resetUiState } = useBankingViewState()
+  const { applyServerUiState, resetUiState, invalidateLiveRewardsForLocationChange } =
+    useBankingViewState()
   const [spacebarShortcutEnabled, setSpacebarShortcutEnabled] = useState(true)
 
   const [runtime] = useState<SessionRuntime>(() =>
-    createSessionRuntime(persona, demoDate, { applyServerUiState, resetUiState }),
+    createSessionRuntime(persona, demoDate, {
+      applyServerUiState,
+      resetUiState,
+      invalidateLiveRewardsForLocationChange,
+    }),
   )
 
   const machineState = useSyncExternalStore(
@@ -719,8 +957,12 @@ export function AgentProvider({
   useEffect(() => runtime.mount(), [runtime])
 
   useEffect(() => {
-    runtime.syncExternalConfig(persona, demoDate, { applyServerUiState, resetUiState })
-  }, [runtime, persona, demoDate, applyServerUiState, resetUiState])
+    runtime.syncExternalConfig(persona, demoDate, {
+      applyServerUiState,
+      resetUiState,
+      invalidateLiveRewardsForLocationChange,
+    })
+  }, [runtime, persona, demoDate, applyServerUiState, resetUiState, invalidateLiveRewardsForLocationChange])
 
   const beginTalking = useCallback(async () => {
     runtime.unlockAudioOnGesture()
@@ -767,6 +1009,14 @@ export function AgentProvider({
     [runtime],
   )
 
+  const requestBrowserLocation = useCallback(() => {
+    runtime.requestBrowserLocation()
+  }, [runtime])
+
+  const clearBrowserLocation = useCallback(() => {
+    runtime.clearBrowserLocation()
+  }, [runtime])
+
   const value = useMemo<AgentContextValue>(() => {
     const connState = deriveConnState(machineState)
     const micState = deriveMicState(machineState, runtime.pushToTalk)
@@ -785,6 +1035,13 @@ export function AgentProvider({
       micDenied: machineState.micDenied,
       authExpired: machineState.authExpired,
       pushToTalk: runtime.pushToTalk,
+      locationStatus: machineState.locationStatus,
+      locationCoords: machineState.locationCoords,
+      locationGrantId: machineState.locationGrantId,
+      locationRequestPending: machineState.locationRequestPending,
+      locationError: machineState.locationError,
+      requestBrowserLocation,
+      clearBrowserLocation,
       spacebarShortcutEnabled,
       setSpacebarShortcutEnabled,
       beginTalking,
@@ -799,6 +1056,8 @@ export function AgentProvider({
   }, [
     machineState,
     runtime.pushToTalk,
+    requestBrowserLocation,
+    clearBrowserLocation,
     spacebarShortcutEnabled,
     beginTalking,
     endTalking,

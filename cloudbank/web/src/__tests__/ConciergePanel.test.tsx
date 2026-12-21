@@ -24,6 +24,7 @@ const BANNED_TECHNICAL_TOKENS = [
   'everyday_banking_agent',
   'savings_agent',
   'mortgage_agent',
+  'rewards_agent',
   '16 kHz',
   'Worklet',
   'phase:',
@@ -549,5 +550,71 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     expect(responsiveToggle).toHaveAttribute('aria-pressed', 'true')
     expect(responsiveToggle).toHaveAccessibleName('Concierge chat')
     assertVisibleTextInAriaLabels()
+  })
+
+  it('displays Local Rewards specialist pill and persists turn-bound MapsSourcesBlock with 10+ sources and weather links across history', async () => {
+    render(<App />)
+    const ws = sockets[sockets.length - 1]!
+    await act(async () => {
+      ws.open()
+      ws.deliver({ type: 'ready', sessionId: 'sess-rewards-panel' })
+    })
+
+    const elevenSources = [
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        title: `Local Venue ${idx + 1} on Google Maps`,
+        uri: `https://maps.google.com/?cid=70000000${idx + 1}`,
+        kind: 'place',
+      })),
+      {
+        title: 'Manchester weather on Google Search',
+        uri: 'https://www.google.com/search?q=weather+Manchester',
+        kind: 'weather',
+      },
+    ]
+
+    await act(async () => {
+      ws.deliver({ type: 'transcript', text: 'Weekend plan?', isFinal: true })
+      ws.deliver({
+        type: 'ui_state',
+        tier: 1,
+        state: {
+          seq: 1,
+          page: 'rewards',
+          rewards_view: 'itinerary',
+          rewards_city: 'Manchester',
+          maps_sources: elevenSources,
+        },
+      })
+      ws.deliver({
+        type: 'text',
+        partial: false,
+        text: 'Here is a weekend plan using Google Maps data.',
+      })
+      ws.deliver({ type: 'turn_complete', turnIndex: 1 })
+    })
+
+    expect(screen.getByTestId('active-specialist-pill')).toHaveTextContent('Local Rewards')
+    const blocks1 = screen.getAllByTestId('maps-sources-block')
+    expect(blocks1).toHaveLength(1)
+    expect(blocks1[0]).toHaveTextContent(
+      'AI responses may use Google Maps data. Review the linked Google Maps sources below.',
+    )
+    expect(within(blocks1[0]!).getAllByRole('link')).toHaveLength(11)
+    expect(
+      within(blocks1[0]!).getByRole('link', { name: /Manchester weather on Google Search/i }),
+    ).toHaveAttribute('href', 'https://www.google.com/search?q=weather+Manchester')
+
+    // Follow-up turn on a different domain preserves historical turn's MapsSourcesBlock!
+    await act(async () => {
+      ws.deliver({ type: 'transcript', text: 'Check my balance', isFinal: true })
+      ws.deliver({ type: 'ui_state', tier: 1, state: { seq: 2, page: 'home' } })
+      ws.deliver({ type: 'text', partial: false, text: 'Your balance is £4,250.75.' })
+      ws.deliver({ type: 'turn_complete', turnIndex: 2 })
+    })
+
+    const blocksAfterFollowUp = screen.getAllByTestId('maps-sources-block')
+    expect(blocksAfterFollowUp).toHaveLength(1)
+    expect(within(blocksAfterFollowUp[0]!).getAllByRole('link')).toHaveLength(11)
   })
 })

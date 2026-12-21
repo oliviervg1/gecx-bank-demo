@@ -15,6 +15,7 @@ import {
   type ServerSearchSuggestionsMsg,
 } from '../agent/protocol'
 import type { SessionPhase } from '../agent/sessionMachine'
+import { MapsSourcesList } from '../components/MapsSourcesList'
 import type { CustomerSnapshot } from '../data/fixture'
 import { useFixture } from '../data/useFixture'
 import { prefersReducedMotion } from '../util/motion'
@@ -26,7 +27,8 @@ export function buildStarterPrompts(fixture: CustomerSnapshot): string[] {
       'Give me a quick look at my spending this month.',
       'How much could I borrow for my first home?',
       `When will I reach my ${savings.goal_name} target?`,
-      'Which recurring subscriptions am I paying for?',
+      'Where can I get my local rewards discount nearby?',
+      'Help me support local businesses this weekend.',
     ]
   }
 
@@ -49,7 +51,8 @@ export function buildStarterPrompts(fixture: CustomerSnapshot): string[] {
     'Give me a quick look at my spending this month.',
     `Show me what putting £${extraWholePounds} a month extra into savings does.`,
     mortgageOverpayPrompt,
-    'Compare my fixed-rate renewal options.',
+    'Where can I get my local rewards discount nearby?',
+    'Help me support local businesses this weekend.',
   ]
 }
 
@@ -62,6 +65,9 @@ function resolveSpecialistLabel(activeAgentName: string, latestPage?: string): s
   }
   if (activeAgentName === 'mortgage_agent' || latestPage === 'mortgage') {
     return 'Mortgages'
+  }
+  if (activeAgentName === 'rewards_agent' || latestPage === 'rewards') {
+    return 'Local Rewards'
   }
   return null
 }
@@ -558,6 +564,16 @@ export function ConciergePanel({ headingLevel = 'h2' }: ConciergePanelProps = {}
                     <SearchSuggestionsBlock
                       suggestions={turn.searchSuggestions}
                       turnText={turn.text}
+                    />
+                  </div>
+                )}
+
+                {turn.mapsSources && turn.mapsSources.length > 0 && (
+                  <div className="w-full max-w-[88%]">
+                    <MapsSourcesList
+                      sources={turn.mapsSources}
+                      testId="maps-sources-block"
+                      disclosureText="AI responses may use Google Maps data. Review the linked Google Maps sources below."
                     />
                   </div>
                 )}

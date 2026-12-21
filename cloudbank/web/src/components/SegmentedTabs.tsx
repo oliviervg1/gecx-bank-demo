@@ -70,7 +70,7 @@ export function SegmentedTabs<T extends string>({
             onClick={() => onSelect(tab.id)}
             onKeyDown={(e) => handleKeyDown(e, idx)}
             className={
-              'min-h-9 px-1 pt-1 pb-1.5 text-[0.8125rem] border-b-2 transition-colors inline-flex items-center ' +
+              'min-h-11 px-1 pt-1 pb-1.5 text-[0.8125rem] border-b-2 transition-colors inline-flex items-center ' +
               (active
                 ? 'border-brand-green text-brand-green font-semibold'
                 : 'border-transparent text-brand-muted hover:text-brand-text')

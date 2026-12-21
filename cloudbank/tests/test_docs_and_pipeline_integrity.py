@@ -35,6 +35,7 @@ ALLOWED_EXTERNAL_IDENTIFIERS = frozenset(
         "InputAudioConfig",
         "InvalidStatus",
         "KeyError",
+        "McpToolset",
         "NotAllowedError",
         "NotSupportedError",
         "RunSession",
@@ -269,21 +270,27 @@ def test_docs_backticked_identifiers_and_links_exist_in_non_test_codebase() -> N
             assert ".00" not in line, (
                 f"QA Expected reply quotes '.00' instead of whole pounds: {line}"
             )
+    assert (DOCS_DIR / "tools" / "assist_rewards.md").is_file()
     for internal_tok in (
         "root_agent",
         "everyday_banking_agent",
         "savings_agent",
         "mortgage_agent",
+        "rewards_agent",
         "route_banking_intent",
         "assist_everyday_banking",
         "assist_savings",
         "assist_mortgages",
+        "assist_rewards",
         "search_help",
+        "google_maps",
         "capture_utterance",
         "agent_transfer",
         "release_line",
         "ui_view_state",
         "customer_snapshot",
+        "customer_location",
+        "maps_sources",
         "handoff_context",
         "target_agent",
         "BidiRunSession",
@@ -896,6 +903,98 @@ def test_deploy_cloud_run_sh_guards_confirmation_env_yaml_and_two_step_url_lock(
             {},
             "requires --yes",
         ),
+        (
+            [
+                "--service-account",
+                valid_sa,
+                "--iap-domains",
+                "example.com",
+                "--maps-static-signing-secret",
+                "cloudbank-maps-sign",
+                "--yes",
+            ],
+            {},
+            "requires --maps-static-api-key-secret",
+        ),
+        (
+            [
+                "--service-account",
+                valid_sa,
+                "--iap-domains",
+                "example.com",
+                "--maps-static-api-key-secret",
+                "bad/secret",
+                "--yes",
+            ],
+            {},
+            "invalid --maps-static-api-key-secret",
+        ),
+        (
+            [
+                "--service-account",
+                valid_sa,
+                "--iap-domains",
+                "example.com",
+                "--maps-static-api-key-secret",
+                "cloudbank-maps-key",
+                "--maps-static-signing-secret",
+                "<placeholder>",
+                "--yes",
+            ],
+            {},
+            "invalid --maps-static-signing-secret",
+        ),
+        (
+            [
+                "--service-account",
+                valid_sa,
+                "--iap-domains",
+                "example.com",
+                "--maps-static-api-key-secret",
+                "shared-secret",
+                "--maps-static-signing-secret",
+                "shared-secret",
+                "--yes",
+            ],
+            {},
+            "must be distinct secrets",
+        ),
+        (
+            [
+                "--service-account",
+                valid_sa,
+                "--iap-domains",
+                "example.com",
+                "--maps-static-api-key-secret",
+                "shared-secret",
+                "--iap-oauth-client-id",
+                "12345-client.apps.example.com",
+                "--iap-oauth-secret-name",
+                "shared-secret",
+                "--yes",
+            ],
+            {},
+            "must be distinct secrets",
+        ),
+        (
+            [
+                "--service-account",
+                valid_sa,
+                "--iap-domains",
+                "example.com",
+                "--maps-static-api-key-secret",
+                "distinct-maps-key",
+                "--maps-static-signing-secret",
+                "shared-secret",
+                "--iap-oauth-client-id",
+                "12345-client.apps.example.com",
+                "--iap-oauth-secret-name",
+                "shared-secret",
+                "--yes",
+            ],
+            {},
+            "must be distinct secrets",
+        ),
     ]
     for args_case, env_case, expected_err in refusal_cases:
         res = run_deploy(args_case, env_overrides=env_case)
@@ -1124,3 +1223,107 @@ def test_deploy_cloud_run_sh_guards_confirmation_env_yaml_and_two_step_url_lock(
     )
     assert r_bad_https_host.returncode != 0
     assert "malformed hostname" in r_bad_https_host.stderr
+
+    # 8. Optional --maps-static-api-key-secret and --maps-static-signing-secret use --update-secrets
+    #    (never --set-secrets), bind per-secret secretAccessor, and never write secrets to env YAML!
+    deployed_marker.unlink()
+    gcloud_log.unlink()
+    for f in captured_env_dir.iterdir():
+        f.unlink()
+    r_maps_both = run_deploy(
+        [
+            "--service-account",
+            valid_sa,
+            "--iap-domains",
+            "example.com",
+            "--maps-static-api-key-secret",
+            "cloudbank-maps-key",
+            "--maps-static-signing-secret",
+            "cloudbank-maps-sign",
+            "--yes",
+        ],
+        env_overrides={
+            "FAKE_CLOUD_RUN_URLS": json.dumps(
+                ["https://cloudbank-123456789012.europe-west1.run.app"]
+            )
+        },
+    )
+    assert r_maps_both.returncode == 0, r_maps_both.stderr
+    maps_calls = [
+        json.loads(line)
+        for line in gcloud_log.read_text(encoding="utf-8").splitlines()
+    ]
+    secret_bindings = [
+        c["args"]
+        for c in maps_calls
+        if c["args"][:2] == ["secrets", "add-iam-policy-binding"]
+    ]
+    assert len(secret_bindings) == 2
+    assert secret_bindings[0][2] == "cloudbank-maps-key"
+    assert secret_bindings[1][2] == "cloudbank-maps-sign"
+    for binding_args in secret_bindings:
+        assert f"--member=serviceAccount:{valid_sa}" in binding_args
+        assert "--role=roles/secretmanager.secretAccessor" in binding_args
+        assert "--condition=None" in binding_args
+        assert "--quiet" in binding_args
+    assert not any(
+        c["args"][:2] == ["projects", "add-iam-policy-binding"]
+        and "--role=roles/secretmanager.secretAccessor" in c["args"]
+        for c in maps_calls
+    )
+    maps_deploy_call = next(
+        c["args"] for c in maps_calls if c["args"][:2] == ["run", "deploy"]
+    )
+    assert (
+        "--update-secrets=PROXY_MAPS_STATIC_API_KEY=cloudbank-maps-key:latest,"
+        "PROXY_MAPS_STATIC_SIGNING_SECRET=cloudbank-maps-sign:latest"
+        in maps_deploy_call
+    )
+    assert not any(a.startswith("--set-secrets") for a in maps_deploy_call)
+    maps_env = yaml.safe_load(
+        (captured_env_dir / "env_0.yaml").read_text(encoding="utf-8")
+    )
+    assert "PROXY_MAPS_STATIC_API_KEY" not in maps_env
+    assert "PROXY_MAPS_STATIC_SIGNING_SECRET" not in maps_env
+
+    # 9. Passing only --maps-static-api-key-secret binds only that secret via --update-secrets
+    deployed_marker.unlink()
+    gcloud_log.unlink()
+    for f in captured_env_dir.iterdir():
+        f.unlink()
+    r_maps_key_only = run_deploy(
+        [
+            "--service-account",
+            valid_sa,
+            "--iap-domains",
+            "example.com",
+            "--maps-static-api-key-secret",
+            "cloudbank-maps-key",
+            "--yes",
+        ],
+        env_overrides={
+            "FAKE_CLOUD_RUN_URLS": json.dumps(
+                ["https://cloudbank-123456789012.europe-west1.run.app"]
+            )
+        },
+    )
+    assert r_maps_key_only.returncode == 0, r_maps_key_only.stderr
+    key_only_calls = [
+        json.loads(line)
+        for line in gcloud_log.read_text(encoding="utf-8").splitlines()
+    ]
+    key_only_bindings = [
+        c["args"]
+        for c in key_only_calls
+        if c["args"][:2] == ["secrets", "add-iam-policy-binding"]
+    ]
+    assert len(key_only_bindings) == 1
+    assert key_only_bindings[0][2] == "cloudbank-maps-key"
+    key_only_deploy = next(
+        c["args"] for c in key_only_calls if c["args"][:2] == ["run", "deploy"]
+    )
+    assert (
+        "--update-secrets=PROXY_MAPS_STATIC_API_KEY=cloudbank-maps-key:latest"
+        in key_only_deploy
+    )
+    assert not any(a.startswith("--set-secrets") for a in key_only_deploy)

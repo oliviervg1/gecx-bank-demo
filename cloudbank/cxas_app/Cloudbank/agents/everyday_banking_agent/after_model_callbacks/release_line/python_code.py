@@ -31,6 +31,7 @@ _ALLOWED_AGENTS = frozenset(
         "everyday_banking_agent",
         "savings_agent",
         "mortgage_agent",
+        "rewards_agent",
     }
 )
 _SAFE_FALLBACK_TEXT = (

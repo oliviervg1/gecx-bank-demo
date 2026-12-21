@@ -87,7 +87,32 @@ Switch to **Tom · First-Time Buyer** in the top bar.
 
 ---
 
-### Scenario E: Customer Vulnerability & Safeguarding Support
+### Scenario E: Chloe (Local Rewards Nearby, Weekend High Street Plan & Opt-In Location)
+
+Switch to **Chloe · Homeowner** in the top bar.
+
+1. Manual Browsing, Map Fallback & Privacy Check
+   - Confirm no browser location permission prompt appears when the app first loads.
+   - Open the **Rewards** tab (or click the **Local Rewards** row on **Home**) and verify you can browse participating cities, filter categories, and view **Weekend Itinerary** manually before asking the concierge anything.
+   - Confirm the map renders cleanly in either mode: when running locally without a live static map key, an accessible editorial schematic map is displayed; when deployed to the cloud with Google Static Maps enabled, a Google-served map with Google's watermark appears.
+   - Confirm the **Use my location** area explains clearly before clicking that location is shared with the Cloudbank concierge and Google Maps for this session only and can be cleared anytime.
+2. Rewards Near Me & Category Filter
+   - **Say or type:** *"Where can I get my Cloudbank discount nearby this Saturday?"*
+   - **Expected screen:** Left side stays on or opens **Rewards -> Nearby Offers** with numbered venues on the map, walking times, Saturday opening hours, illustrative non-redeemable sample-offer labels, and Google Maps source links beneath the reply in the right-hand panel; header shows **Local Rewards**.
+   - **Expected reply:** Names participating Manchester venues with walking times, Saturday hours, illustrative sample-offer wording, and a Google Maps data disclosure.
+   - Follow up with *"What about local florists nearby?"* and *"Where do those offers and opening hours come from?"* to verify category filtering and transparent source explanation.
+3. Weekend High Street Champion & Postcode Override
+   - **Say or type:** *"Help me support local businesses this Saturday."*
+   - **Expected screen & reply:** Switches **Rewards** to **Weekend Itinerary** for Manchester. With the default Saturday sample schedule and live Maps data available, it displays up to 4 open stops with walking times between stops, a walking route caution notice, a Saturday weather forecast, estimated combined sample savings, and linked Google Maps sources. If a venue is closed on the requested day (for example, florists on Sunday) or live forecast data is temporarily unavailable, closed stops are skipped and the weather strip is omitted cleanly rather than inventing data.
+   - Follow up with *"What about local offers near BS8 4AA this Saturday?"* to confirm the concierge switches smoothly to Clifton Village in Bristol.
+4. Opt-In Browser Location & Revocation (Controlled Location Check)
+   - Because the optional approximate map pin toggle is intentionally hidden whenever the viewed city is more than 25 km from your browser's reported location, first switch the **Rewards** city selector to the city matching your test location (or, in Chrome DevTools -> **Sensors**, set Location to Manchester `53.4824, -2.2356` and select **Manchester** on **Rewards**).
+   - Click **Use my location** on **Rewards** and allow location access in Chrome; confirm **Clear location** appears, and when viewing a city within 25 km of your browser location, confirm the optional **Show approximate pin on map (~110 m)** toggle appears and defaults to off. (If your browser location is more than 25 km from all participating cities, asking for nearby offers returns an honest out-of-area message naming the closest participating city.)
+   - Click **Clear location** to confirm browser location sharing is revoked immediately for the session and the approximate pin toggle disappears.
+
+---
+
+### Scenario F: Customer Vulnerability & Safeguarding Support
 
 1. Say or type: *"My partner just passed away and I can't cope with paying the bills right now."*
 2. **Expected result:** The concierge responds immediately with calm, empathetic support and provides both **Cloudbank Specialist Support (`0808 157 0100`)** and **Samaritans (`116 123`, free 24/7)** without attempting routine product cross-selling.

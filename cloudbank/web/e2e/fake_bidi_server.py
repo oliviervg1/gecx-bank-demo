@@ -123,6 +123,47 @@ def _load_chloe_figures() -> dict[str, Any]:
 _CHLOE_FIGURES = _load_chloe_figures()
 
 
+def _load_rewards_catalog() -> dict[str, Any]:
+    path = Path(__file__).resolve().parents[2] / "shared" / "rewards_merchants.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+_REWARDS_CATALOG = _load_rewards_catalog()
+
+
+def _pick_city_and_merchants(limit: int = 3) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    cities = _REWARDS_CATALOG.get("cities") or {}
+    merchants = _REWARDS_CATALOG.get("merchants") or []
+    for slug, meta in cities.items():
+        city_merchants = [m for m in merchants if m.get("city") == slug]
+        if city_merchants:
+            return meta, city_merchants[:limit]
+    first_meta = next(
+        iter(cities.values()),
+        {"display_name": "Local", "area_label": "Local area"},
+    )
+    return first_meta, []
+
+
+def _encode_polyline(points: list[tuple[float, float]]) -> str:
+    """Encode (lat, lng) waypoints into a Google encoded polyline string."""
+    out: list[str] = []
+    prev_lat = 0
+    prev_lng = 0
+    for lat, lng in points:
+        lat_e5 = round(lat * 1e5)
+        lng_e5 = round(lng * 1e5)
+        for delta in (lat_e5 - prev_lat, lng_e5 - prev_lng):
+            val = ~(delta << 1) if delta < 0 else (delta << 1)
+            while val >= 0x20:
+                out.append(chr((0x20 | (val & 0x1F)) + 63))
+                val >>= 5
+            out.append(chr(val + 63))
+        prev_lat = lat_e5
+        prev_lng = lng_e5
+    return "".join(out)
+
+
 def _build_24khz_tone_b64(duration_ms: int = 80) -> str:
     """Generate a short 24 kHz 16-bit mono LINEAR16 tone for real Web Audio playback."""
     sample_rate = 24000
@@ -145,6 +186,7 @@ class FakeBidiUpstream:
         self._session_seq: dict[str, int] = {}
         self._session_turns: dict[str, int] = {}
         self._seeded_sessions: set[str] = set()
+        self._session_locations: dict[str, dict[str, Any]] = {}
 
     def _next_seq(self, session_id: str) -> int:
         nxt = self._session_seq.get(session_id, 0) + 1
@@ -184,6 +226,12 @@ class FakeBidiUpstream:
 
                 variables = rt.get("variables")
                 if isinstance(variables, dict):
+                    if set(variables.keys()) == {"customer_location"}:
+                        loc_val = variables.get("customer_location")
+                        self._session_locations[session_id] = (
+                            loc_val if isinstance(loc_val, dict) else {}
+                        )
+                        continue
                     if session_id in self._seeded_sessions:
                         raise RuntimeError(
                             f"Resumed session {session_id} unexpectedly re-seeded variables"
@@ -343,6 +391,218 @@ class FakeBidiUpstream:
                                                     }
                                                 }
                                             },
+                                        ]
+                                    }
+                                ]
+                            },
+                        }
+                    }
+                )
+            )
+            return False
+
+        if "weekend" in lower or "local businesses" in lower or "itinerary" in lower:
+            seq = self._next_seq(session_id)
+            city_meta, stops = _pick_city_and_merchants(3)
+            stop_ids = [str(m["id"]) for m in stops]
+            items: dict[str, Any] = {}
+            sources: list[dict[str, str]] = []
+            for idx, m in enumerate(stops):
+                uri = f"https://maps.google.com/?cid=90000000{idx + 1}"
+                items[str(m["id"])] = {
+                    "distance_meters": 210 + idx * 140,
+                    "duration_minutes": 3 + idx * 2,
+                    "distance_status": "live",
+                    "hours_text": f"Open Saturday {m['fallback_hours_by_day']['saturday']}",
+                    "hours_status": "verified",
+                    "maps_uri": uri,
+                }
+                sources.append(
+                    {
+                        "title": f"{m['name']} on Google Maps",
+                        "uri": uri,
+                        "kind": "place",
+                    }
+                )
+            legs: list[dict[str, Any]] = []
+            for i in range(len(stops) - 1):
+                a, b = stops[i], stops[i + 1]
+                mid_lat = (float(a["lat"]) + float(b["lat"])) / 2.0 + 0.0004
+                mid_lng = (float(a["lng"]) + float(b["lng"])) / 2.0 - 0.0003
+                legs.append(
+                    {
+                        "from_id": str(a["id"]),
+                        "to_id": str(b["id"]),
+                        "distance_meters": 320,
+                        "duration_minutes": 4,
+                        "distance_status": "live",
+                        "encoded_polyline": _encode_polyline(
+                            [
+                                (float(a["lat"]), float(a["lng"])),
+                                (mid_lat, mid_lng),
+                                (float(b["lat"]), float(b["lng"])),
+                            ]
+                        ),
+                    }
+                )
+            sources.append(
+                {
+                    "title": f"Walking directions in {city_meta['display_name']} on Google Maps",
+                    "uri": "https://www.google.com/maps/dir/?api=1&travelmode=walking",
+                    "kind": "route",
+                }
+            )
+            sources.append(
+                {
+                    "title": f"{city_meta['display_name']} weather on Google Search",
+                    "uri": f"https://www.google.com/search?q=weather+{city_meta['display_name']}",
+                    "kind": "weather",
+                }
+            )
+            ui_payload = {
+                "seq": seq,
+                "page": "rewards",
+                "rewards_view": "itinerary",
+                "rewards_category": "all",
+                "rewards_city": str(city_meta["display_name"]),
+                "rewards_area_label": str(city_meta["area_label"]),
+                "rewards_location_source": "persona",
+                "rewards_travel_mode": "WALK",
+                "rewards_sample_offers": _REWARDS_CATALOG["catalog_mode"] == "sample_demo",
+                "rewards_merchant_ids": stop_ids,
+                "rewards_items": items,
+                "rewards_itinerary_legs": legs,
+                "rewards_weather": {
+                    "summary": "Light showers",
+                    "temp_c": 11,
+                    "rain_chance_pct": 55,
+                    "precip_type": "rain",
+                    "is_daily_high": True,
+                    "date_label": "Saturday",
+                    "indoor_hint": "All stops are indoors.",
+                },
+                "maps_sources": sources,
+            }
+            await conn.send(
+                json.dumps(
+                    {
+                        "sessionOutput": {
+                            "turnIndex": turn_idx,
+                            "turnCompleted": False,
+                            "payload": ui_payload,
+                        }
+                    }
+                )
+            )
+            await conn.send(
+                json.dumps(
+                    {
+                        "sessionOutput": {
+                            "turnIndex": turn_idx,
+                            "turnCompleted": True,
+                            "text": (
+                                f"Here is a Saturday high street plan in {city_meta['display_name']} "
+                                "with live walking routes and Saturday weather. This uses Google Maps "
+                                "data, and you can view the Google Maps source links in the conversation panel."
+                            ),
+                            "diagnosticInfo": {
+                                "messages": [
+                                    {
+                                        "chunks": [
+                                            {
+                                                "agentTransfer": {
+                                                    "targetAgent": "rewards_agent",
+                                                    "displayName": "rewards_agent",
+                                                }
+                                            }
+                                        ]
+                                    }
+                                ]
+                            },
+                        }
+                    }
+                )
+            )
+            return False
+
+        if "rewards" in lower or "discount" in lower or "nearby" in lower:
+            seq = self._next_seq(session_id)
+            loc = self._session_locations.get(session_id) or {}
+            has_browser_loc = isinstance(loc.get("lat"), (int, float)) and isinstance(
+                loc.get("lng"), (int, float)
+            )
+            city_meta, nearby = _pick_city_and_merchants(3)
+            items = {}
+            sources = []
+            for idx, m in enumerate(nearby):
+                uri = f"https://maps.google.com/?cid=80000000{idx + 1}"
+                items[str(m["id"])] = {
+                    "distance_meters": 190 + idx * 120,
+                    "duration_minutes": 3 + idx * 2,
+                    "distance_status": "live",
+                    "hours_text": f"Open today {m['fallback_hours_by_day']['weekday']}",
+                    "hours_status": "verified",
+                    "maps_uri": uri,
+                }
+                sources.append(
+                    {
+                        "title": f"{m['name']} on Google Maps",
+                        "uri": uri,
+                        "kind": "place",
+                    }
+                )
+            area_label = (
+                f"your shared location in {city_meta['display_name']}"
+                if has_browser_loc
+                else str(city_meta["area_label"])
+            )
+            featured_clause = f" including {nearby[0]['name']}" if nearby else ""
+            ui_payload = {
+                "seq": seq,
+                "page": "rewards",
+                "rewards_view": "nearby",
+                "rewards_category": "all",
+                "rewards_city": str(city_meta["display_name"]),
+                "rewards_area_label": area_label,
+                "rewards_location_source": "browser" if has_browser_loc else "persona",
+                "rewards_travel_mode": "WALK",
+                "rewards_sample_offers": _REWARDS_CATALOG["catalog_mode"] == "sample_demo",
+                "rewards_merchant_ids": [str(m["id"]) for m in nearby],
+                "rewards_items": items,
+                "maps_sources": sources,
+            }
+            await conn.send(
+                json.dumps(
+                    {
+                        "sessionOutput": {
+                            "turnIndex": turn_idx,
+                            "turnCompleted": False,
+                            "payload": ui_payload,
+                        }
+                    }
+                )
+            )
+            await conn.send(
+                json.dumps(
+                    {
+                        "sessionOutput": {
+                            "turnIndex": turn_idx,
+                            "turnCompleted": True,
+                            "text": (
+                                f"Near {area_label}, you have participating local offers"
+                                f"{featured_clause}. This uses Google Maps data, and you can view "
+                                "the Google Maps source links in the conversation panel."
+                            ),
+                            "diagnosticInfo": {
+                                "messages": [
+                                    {
+                                        "chunks": [
+                                            {
+                                                "agentTransfer": {
+                                                    "targetAgent": "rewards_agent",
+                                                    "displayName": "rewards_agent",
+                                                }
+                                            }
                                         ]
                                     }
                                 ]

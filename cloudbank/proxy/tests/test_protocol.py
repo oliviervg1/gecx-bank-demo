@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import traceback
 from typing import Any
 
 import pytest
@@ -14,6 +15,7 @@ from proxy import protocol
 from proxy.protocol import (
     MAX_AUDIO_B64_LEN,
     AudioFrame,
+    ClientLocation,
     ClientMsg,
     ClientProtocolError,
     ClientStart,
@@ -140,12 +142,17 @@ def test_every_client_msg_round_trips_and_validates_against_ws_protocol_schema()
         ),
         AudioFrame(type="audio", data=even_pcm_b64),
         ClientText(type="text", text="How much did I spend this month?"),
+        ClientLocation(type="location", lat=53.4824, lng=-2.2356),
+        ClientLocation(type="location", lat=53, lng=-2, resetOverride=True),
+        ClientLocation(type="location", lat=None, lng=None),
         ClientStop(type="stop"),
     ]
 
     for msg in cases:
         raw = serialize_client_msg(msg)
         decoded = json.loads(raw)
+        if isinstance(msg, ClientLocation):
+            assert "lat" in decoded and "lng" in decoded
         validator.validate(decoded)
         round_tripped = parse_client_msg(raw)
         assert round_tripped == msg
@@ -201,6 +208,117 @@ def test_every_server_msg_round_trips_and_validates_against_ws_protocol_schema()
                     "page": "spending",
                     "view": "overview",
                     "anomaly_by_vendor": {"Netflix": "unrecognised"},
+                },
+                "tier": 1,
+            },
+        ),
+        (
+            ServerUiState(
+                state={
+                    "seq": 4,
+                    "page": "rewards",
+                    "rewards_view": "itinerary",
+                    "rewards_category": "all",
+                    "rewards_city": "Manchester",
+                    "rewards_area_label": "Northern Quarter, Manchester",
+                    "rewards_location_source": "browser",
+                    "rewards_travel_mode": "WALK",
+                    "rewards_sample_offers": True,
+                    "rewards_merchant_ids": ["manchester-chapter-one-books"],
+                    "rewards_items": {
+                        "manchester-chapter-one-books": {
+                            "distance_meters": 180,
+                            "duration_minutes": 3,
+                            "distance_status": "live",
+                            "hours_text": "Open Saturday 09:00-19:00",
+                            "hours_status": "verified",
+                            "maps_uri": "https://maps.google.com/?cid=1234567890",
+                        }
+                    },
+                    "rewards_itinerary_legs": [
+                        {
+                            "from_id": "manchester-chapter-one-books",
+                            "to_id": "manchester-frog-flowers",
+                            "distance_meters": 290,
+                            "duration_minutes": 4,
+                            "distance_status": "live",
+                            "encoded_polyline": "_p~iF~ps|U_ulLnnqC",
+                        }
+                    ],
+                    "rewards_weather": {
+                        "summary": "Light rain",
+                        "temp_c": 11,
+                        "rain_chance_pct": 60,
+                        "date_label": "Saturday",
+                        "indoor_hint": "All stops are indoors.",
+                    },
+                    "maps_sources": [
+                        {
+                            "title": "Chapter One Books on Google Maps",
+                            "uri": "https://maps.google.com/?cid=1234567890",
+                            "kind": "place",
+                        },
+                        {
+                            "title": "Weather on Google Search",
+                            "uri": "https://www.google.com/search?q=weather+Manchester",
+                            "kind": "weather",
+                        },
+                    ],
+                },
+                tier=1,
+            ),
+            {
+                "type": "ui_state",
+                "state": {
+                    "seq": 4,
+                    "page": "rewards",
+                    "rewards_view": "itinerary",
+                    "rewards_category": "all",
+                    "rewards_city": "Manchester",
+                    "rewards_area_label": "Northern Quarter, Manchester",
+                    "rewards_location_source": "browser",
+                    "rewards_travel_mode": "WALK",
+                    "rewards_sample_offers": True,
+                    "rewards_merchant_ids": ["manchester-chapter-one-books"],
+                    "rewards_items": {
+                        "manchester-chapter-one-books": {
+                            "distance_meters": 180,
+                            "duration_minutes": 3,
+                            "distance_status": "live",
+                            "hours_text": "Open Saturday 09:00-19:00",
+                            "hours_status": "verified",
+                            "maps_uri": "https://maps.google.com/?cid=1234567890",
+                        }
+                    },
+                    "rewards_itinerary_legs": [
+                        {
+                            "from_id": "manchester-chapter-one-books",
+                            "to_id": "manchester-frog-flowers",
+                            "distance_meters": 290,
+                            "duration_minutes": 4,
+                            "distance_status": "live",
+                            "encoded_polyline": "_p~iF~ps|U_ulLnnqC",
+                        }
+                    ],
+                    "rewards_weather": {
+                        "summary": "Light rain",
+                        "temp_c": 11,
+                        "rain_chance_pct": 60,
+                        "date_label": "Saturday",
+                        "indoor_hint": "All stops are indoors.",
+                    },
+                    "maps_sources": [
+                        {
+                            "title": "Chapter One Books on Google Maps",
+                            "uri": "https://maps.google.com/?cid=1234567890",
+                            "kind": "place",
+                        },
+                        {
+                            "title": "Weather on Google Search",
+                            "uri": "https://www.google.com/search?q=weather+Manchester",
+                            "kind": "weather",
+                        },
+                    ],
                 },
                 "tier": 1,
             },
@@ -290,3 +408,44 @@ def test_rejects_malformed_client_frames_and_odd_byte_pcm() -> None:
         odd_b64 = base64.b64encode(odd_bytes).decode("ascii")
         with pytest.raises(ValueError, match="even byte length"):
             parse_client_msg(json.dumps({"type": "audio", "data": odd_b64}))
+
+
+def test_rejects_malformed_client_location_frames_without_leaking_coordinates() -> None:
+    huge_int = 10**400
+    bad_frames = [
+        '{"type":"location"}',
+        '{"type":"location","lat":53.482491}',
+        '{"type":"location","lat":53.482491,"lng":null}',
+        '{"type":"location","lat":null,"lng":-2.235619}',
+        '{"type":"location","lat":true,"lng":0}',
+        '{"type":"location","lat":53.482491,"lng":false}',
+        '{"type":"location","lat":"53.482491","lng":-2.235619}',
+        '{"type":"location","lat":90.001,"lng":-2.235619}',
+        '{"type":"location","lat":-90.001,"lng":-2.235619}',
+        '{"type":"location","lat":53.482491,"lng":180.001}',
+        '{"type":"location","lat":53.482491,"lng":-180.001}',
+        f'{{"type":"location","lat":{huge_int},"lng":-2.235619}}',
+        f'{{"type":"location","lat":53.482491,"lng":-{huge_int}}}',
+        '{"type":"location","lat":53.482491,"lng":-2.235619,"resetOverride":"yes"}',
+        '{"type":"location","lat":53.482491,"lng":-2.235619,"extra":1}',
+        '{"type":"location","lat":53.482491,"lng":-2.235619',  # malformed JSON with coords
+    ]
+    for raw in bad_frames:
+        with pytest.raises(ClientProtocolError) as exc_info:
+            parse_client_msg(raw)
+        exc = exc_info.value
+        assert exc.__cause__ is None
+        formatted = "".join(traceback.format_exception(exc))
+        for sensitive in ("53.482491", "-2.235619", "90.001", "180.001"):
+            assert sensitive not in exc.client_message
+            assert sensitive not in str(exc)
+            assert sensitive not in formatted
+
+    with pytest.raises(ValueError):
+        ClientLocation(type="location", lat=float("nan"), lng=0.0)
+    with pytest.raises(ValueError):
+        ClientLocation(type="location", lat=0.0, lng=float("inf"))
+    with pytest.raises(ValueError):
+        ClientLocation(type="location", lat=huge_int, lng=0)
+    with pytest.raises(ValueError):
+        ClientLocation(type="location", lat=0, lng=-huge_int)

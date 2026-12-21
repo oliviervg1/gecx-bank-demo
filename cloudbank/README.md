@@ -4,7 +4,7 @@ This directory contains the CX Agent Studio (GECX) (`CXAS`) bundle, canonical sh
 
 ## 1. Hub-and-Spoke Agent Topology
 
-`root_agent` is the entry concierge and sole parent in an acyclic 4-agent tree (`S007`). Sub-agents declare `"childAgents": []` and omit `modelSettings` so every agent inherits `gemini-composite-v2` (`temperature: 1.0`) and `en-GB-Chirp3-HD-Aoede` from `cxas_app/Cloudbank/app.json`.
+`root_agent` is the entry concierge and sole parent in an acyclic 5-agent tree (`S007`). Sub-agents declare `"childAgents": []`, keep `toolsets` detached behind Python controller facades, and omit `modelSettings` so every agent inherits `gemini-composite-v2` (`temperature: 1.0`) and `en-GB-Chirp3-HD-Aoede` from `cxas_app/Cloudbank/app.json`.
 
 ```mermaid
 flowchart LR
@@ -12,14 +12,18 @@ flowchart LR
     Root -->|"target_agent = everyday_banking_agent"| Everyday["everyday_banking_agent<br/>(assist_everyday_banking + search_help)"]
     Root -->|"target_agent = savings_agent"| Savings["savings_agent<br/>(assist_savings)"]
     Root -->|"target_agent = mortgage_agent"| Mortgage["mortgage_agent<br/>(assist_mortgages)"]
+    Root -->|"target_agent = rewards_agent"| Rewards["rewards_agent<br/>(assist_rewards + google_maps MCP)"]
     Everyday <-->|"switch_intent + handoff_context"| Savings
     Savings <-->|"switch_intent"| Mortgage
     Everyday <-->|"switch_intent"| Mortgage
+    Rewards <-->|"switch_intent"| Everyday
+    Rewards <-->|"switch_intent"| Savings
+    Rewards <-->|"switch_intent"| Mortgage
 ```
 
 ### Micro-Agent Anatomy
 
-Every agent pairs a concise slot-extraction `instruction.txt` with a single exposed Python controller (sharing pure helpers spliced from `cxas_shared/controller_common.py`) and two byte-identical model callbacks (`8` synced callback files across the `4` agents):
+Every agent pairs a concise slot-extraction `instruction.txt` with a single exposed Python controller (sharing pure helpers spliced from `cxas_shared/controller_common.py`) and two byte-identical model callbacks (`10` synced callback files across the `5` agents):
 
 ```mermaid
 flowchart TD
@@ -35,12 +39,13 @@ flowchart TD
 
 | Agent Directory | Exposed Controller | Wrapped / Hidden Tools | Responsibility | Silent Route Targets |
 | :--- | :--- | :--- | :--- | :--- |
-| `agents/root_agent/` | `route_banking_intent` | `end_session` | Greeting, `Home`/`Profile` navigation, capability summary, 2-strike unclear recovery, domain classification, farewell. | `everyday_banking_agent`, `savings_agent`, `mortgage_agent` |
-| `agents/everyday_banking_agent/` | `assist_everyday_banking` | `search_help`, `end_session` | Current account balance, 3-month spending, category/vendor drilldown, subscriptions, anomaly check (`yes`/`no`), UK cancellation search + savings redirect offer. | `savings_agent`, `mortgage_agent` |
-| `agents/savings_agent/` | `assist_savings` | `end_session` | Savings pot balance, AER vs gross rate, monthly contribution, compound goal projections (consuming `handoff_context.freed_monthly_pence`). | `everyday_banking_agent`, `mortgage_agent` |
-| `agents/mortgage_agent/` | `assist_mortgages` | `end_session` | Mortgage summary, next payment, 10% ERC-free allowance, overpayment amortisation savings, integer-bisection fixed-rate renewals, renter readiness (`accounts.mortgage` omitted). | `everyday_banking_agent`, `savings_agent` |
+| `agents/root_agent/` | `route_banking_intent` | `end_session` | Greeting, `Home`/`Profile` navigation, capability summary, 2-strike unclear recovery, domain classification, farewell. | `everyday_banking_agent`, `savings_agent`, `mortgage_agent`, `rewards_agent` |
+| `agents/everyday_banking_agent/` | `assist_everyday_banking` | `search_help`, `end_session` | Current account balance, 3-month spending, category/vendor drilldown, subscriptions, anomaly check (`yes`/`no`), UK cancellation search + savings redirect offer. | `savings_agent`, `mortgage_agent`, `rewards_agent` |
+| `agents/savings_agent/` | `assist_savings` | `end_session` | Savings pot balance, AER vs gross rate, monthly contribution, compound goal projections (consuming `handoff_context.freed_monthly_pence`). | `everyday_banking_agent`, `mortgage_agent`, `rewards_agent` |
+| `agents/mortgage_agent/` | `assist_mortgages` | `end_session` | Mortgage summary, next payment, 10% ERC-free allowance, overpayment amortisation savings, integer-bisection fixed-rate renewals, renter readiness (`accounts.mortgage` omitted). | `everyday_banking_agent`, `savings_agent`, `rewards_agent` |
+| `agents/rewards_agent/` | `assist_rewards` | `google_maps` (`McpToolset`), `end_session` | Nearby independent local offers, category/location overrides, weekend high street walking itineraries with street polylines and wall-clock weather, source disclosure. | `everyday_banking_agent`, `savings_agent`, `mortgage_agent` |
 
-See [`docs/tools/README.md`](../docs/tools/README.md) for function-symbol specifications of all four Python controllers.
+See [`docs/tools/README.md`](../docs/tools/README.md) for function-symbol specifications of all five Python controllers.
 
 ## 3. Turn Lifecycle & Callback Chain
 
@@ -71,7 +76,7 @@ sequenceDiagram
     end
 ```
 
-| Order | Hook | Callback Path (synced from `cxas_shared/callbacks/` across all 4 agents) | Purpose |
+| Order | Hook | Callback Path (synced from `cxas_shared/callbacks/` across all 5 agents) | Purpose |
 | :--- | :--- | :--- | :--- |
 | **1** | `before_model_callbacks` | `before_model_callbacks/capture_utterance/python_code.py` | Isolates `hide_tool` calls (`end_session`, `transfer_to_agent`, `search_help` + post-tool `returned_tool`), short-circuits after `call_complete == "released"`, checks `pass_count <= 8` before Tier 1 return, validates `target_agent` against `_ALLOWED_AGENTS` for silent `Part.from_agent_transfer`, serializes `json.dumps(view)` before stamping `ui_emitted_seq` on Tier 1 `partial=True` `Part.from_json`, and fails closed on unexpected errors. |
 | **2** | `after_model_callbacks[0]` | `after_model_callbacks/release_line/python_code.py` | Unified post-model guard: strips forbidden `transfer_to_agent`, `end_session`, and `search_help` calls even in mixed multi-call responses, handles state-only `target_agent` defense-in-depth transfers, guards against `llm_response.partial`, strips case-insensitive `[Diagnosis context: ...]` notes and closed/unclosed `<untrusted_web_snippet>` blocks, ensures spoken fallback text before appending Tier 2 `Part.from_json` or `Part.from_end_session`, and latches `call_complete == "released"`. |
@@ -87,15 +92,17 @@ All `OBJECT` variables declare `{"type": "OBJECT", "required": []}` with no `pro
 | `demo_date` | `STRING` | `cloudbank/proxy` (`ClientStart.demoDate`) | `global_instruction.txt`, Controllers | Validated statement anchor date (`YYYY-MM-DD`, default `2026-11-24`). |
 | `time_of_day` | `STRING` | `cloudbank/proxy` (`ClientStart.timeOfDay`) | `route_banking_intent` | `morning`, `afternoon` (default), or `evening`. |
 | `customer_snapshot` | `OBJECT` | `cloudbank/proxy` (`shared/personas/*.json`) | Spoke controllers | Server-loaded persona fixture in integer `*_pence` and `*_bps` (skipped only on verified active session resumes). |
-| `target_agent` | `STRING` | All 4 controllers | `capture_utterance`, `release_line` | Next agent ID for silent callback transfer (`""` once consumed). |
-| `handoff_context` | `OBJECT` | `assist_everyday_banking` | `assist_savings`, `assist_mortgages` | One-shot `{from_agent, vendor, freed_monthly_pence}` preserved across domain `switch_intent` hops and cleared on local or `Home`/`Profile` turns. |
-| `ui_view_state` | `OBJECT` | All 4 controllers | `capture_utterance`, `release_line`, `relay.py` | Monotonic `{seq, page, ...}` screen state (including per-merchant `anomaly_by_vendor`) synchronised to React. |
+| `customer_location` | `OBJECT` | `cloudbank/proxy` (`ClientLocation`) | `assist_rewards` | Optional session-scoped browser coordinates `{lat, lng, source: "browser", clear_override_id?}` or `{}` when revoked. |
+| `target_agent` | `STRING` | All 5 controllers | `capture_utterance`, `release_line` | Next agent ID for silent callback transfer (`""` once consumed). |
+| `handoff_context` | `OBJECT` | `assist_everyday_banking` | `assist_savings`, `assist_mortgages` | One-shot `{from_agent, vendor, freed_monthly_pence}` preserved across Everyday Banking / Savings / Mortgages hops; explicitly cleared to `{}` on `REWARDS` pivots (alongside spoke pending flags), `Home`/`Profile` navigation, or local consumption. |
+| `ui_view_state` | `OBJECT` | All 5 controllers | `capture_utterance`, `release_line`, `relay.py` | Monotonic `{seq, page, ...}` screen state (including per-merchant `anomaly_by_vendor` and rewards map/itinerary fields) synchronised to React. |
 | `ui_emitted_seq` | `STRING` | `capture_utterance`, `release_line` | `capture_utterance`, `release_line` | Highest `ui_view_state.seq` emitted on the session (`"0"` initial). |
-| `unclear_count` | `STRING` | All 4 controllers | All 4 controllers | Shared 2-strike counter (`"0"` / `"1"`, resets to `"0"` and clears pending flags on Strike 2 without hanging up). |
+| `unclear_count` | `STRING` | All 5 controllers | All 5 controllers | Shared 2-strike counter (`"0"` / `"1"`, resets to `"0"` and clears pending flags on Strike 2 without hanging up). |
 | `everyday_state` | `OBJECT` | `assist_everyday_banking` | `assist_everyday_banking` | Tracks `pending_anomaly_vendor`, `anomaly_by_vendor`, `pending_redirect_offer`, `last_discussed_subscription`. |
 | `mortgage_state` | `OBJECT` | `assist_mortgages` | `assist_mortgages` | Tracks `pending_savings_pivot` for renter deposit-timeline follow-up turns. |
+| `rewards_state` | `OBJECT` | `assist_rewards` | `assist_rewards` | Tracks sticky `override_location` and `last_cleared_override_id` for location precedence. |
 | `pass_turn_id` / `pass_count` | `STRING` | `capture_utterance` | `capture_utterance`, Controllers | Per-invocation loop guard (`_MAX_PASSES = 8`). |
-| `call_complete` | `STRING` | All 4 controllers, callbacks | `capture_utterance`, `release_line` | `""` -> `"true"` (farewell staged) -> `"released"` (`end_session` emitted). |
+| `call_complete` | `STRING` | All 5 controllers, callbacks | `capture_utterance`, `release_line` | `""` -> `"true"` (farewell staged) -> `"released"` (`end_session` emitted). |
 | `escalation_reason` | `STRING` | Controllers, callbacks | `capture_utterance`, `release_line` | Reason attached to `Part.from_end_session` (e.g. `CALL_COMPLETED`). |
 
 ## 5. Frozen Cross-Runtime Contracts (`shared/`)
@@ -114,6 +121,9 @@ flowchart LR
     Schema3 --> WebProto["web/src/__tests__/protocol.test.ts"]
     Hosts["shared/official_help_hosts.json"] --> SyncShared
     Hosts --> ProxyRelay
+    Rewards["shared/rewards_merchants.json"] --> SyncShared
+    Rewards --> ProxyMaps["proxy/src/proxy/maps_static_url.py"]
+    Rewards --> WebRewards["web/src/data/rewardsCatalog.ts"]
     Tags["shared/composite_v2_tags.json"] --> Audit["scripts/audit_agent.py"]
     Tags --> ProxyRelay
     Parity["shared/parity_vectors.json"] --> PyParity["tests/test_parity_vectors.py"]
@@ -126,9 +136,9 @@ flowchart LR
 | :--- | :--- | :--- |
 | **1. Sync, Static Lint & Voice Audit** | `sync_shared.py --check`, `cxas lint`, `audit_agent.py`, `ruff check .`, `pyright` | Shared callback/eval sync, schema/prompt/callback rules (`T012`, `E001`-`E011`), `0` warnings, Ruff & Pyright checks, Composite v2 readiness. |
 | **2. Offline Python & Proxy Suites** | `uv run --locked pytest -v` (`cloudbank/` & `proxy/`) | Byte-identical callbacks, AST helper parity, `protobuf.Struct` coercion, controller state matrix, server-owned personas, `ws_protocol.schema.json`, loopback/host/semaphore guards. |
-| **3. Web Unit, Parity & Build Suite** | `npm test && npm run typecheck && npm run lint && npm run build` | Bundled TypeScript `AudioWorklet` resampling, `sessionMachine.ts` (`ptt` & `continuous`), exact parity vectors, React 19 + Tailwind v4 5-tab UI sync, zero-warning ESLint. |
+| **3. Web Unit, Parity & Build Suite** | `npm test && npm run typecheck && npm run lint && npm run build` | Bundled TypeScript `AudioWorklet` resampling, `sessionMachine.ts` (`ptt` & `continuous`), exact parity vectors, React 19 + Tailwind v4 6-tab UI sync, zero-warning ESLint. |
 | **4. Live Proxy Playwright + axe-core E2E** | `make e2e` (`npm run test:e2e`) | Real Chromium over Vite preview + direct `PROXY_STATIC_DIR` single-origin `proxy.main` + loopback `BidiRunSession` test server: Tier 1 UI sync, strict HTTP CSP (`0` violations), `AudioWorklet` voice capture, `GoAway` resume, viewport `<Toast>`, keyboard/voice floor modes, and `0` WCAG 2.1 AA violations. |
-| **5. Platform NAIVE Goldens & Sims** | `python scripts/run_golden_evals.py sync` / `run` | Multi-segment turn ordering (`toolCall -> agentResponse -> agentTransfer`) and goal-oriented `SimulationEvals` in `evals/`. |
+| **5. Platform NAIVE Goldens & Simulations** | `python scripts/run_golden_evals.py sync` / `run` (goldens); CXAS evaluation tools (`SimulationEvals`) | Multi-segment NAIVE golden turn ordering (`toolCall -> agentResponse -> agentTransfer`) synced and executed by `run_golden_evals.py` from `evals/goldens/`; goal-oriented `SimulationEvals` scenarios live in `evals/simulations/` for CXAS simulation evaluation runs (not executed by `run_golden_evals.py`). |
 
 ### DO / DO NOT Cheatsheet
 

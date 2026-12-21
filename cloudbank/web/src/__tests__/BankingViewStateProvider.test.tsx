@@ -114,12 +114,125 @@ describe('BankingViewStateProvider & unified ui_view_state sync', () => {
     expect(captured?.navigationAnnouncement).toBe('Showing Savings')
 
     await act(async () => {
+      captured?.applyServerUiState({
+        seq: 4,
+        page: 'rewards',
+        rewards_view: 'itinerary',
+        rewards_city: 'Bristol',
+        rewards_area_label: 'Clifton & Harbourside, Bristol',
+        rewards_location_source: 'browser',
+        rewards_travel_mode: 'DRIVE',
+        rewards_sample_offers: true,
+        rewards_merchant_ids: ['bristol-primrose-cafe'],
+        rewards_items: {
+          'bristol-primrose-cafe': {
+            distance_meters: 420,
+            duration_minutes: 6,
+            distance_status: 'live',
+            hours_text: 'Open today 08:30-16:30',
+            hours_status: 'verified',
+            maps_uri: 'https://maps.google.com/?cid=1000001',
+          },
+        },
+        rewards_itinerary_legs: [
+          {
+            from_id: 'bristol-primrose-cafe',
+            to_id: 'bristol-clifton-flowers',
+            distance_meters: 300,
+            duration_minutes: 4,
+            distance_status: 'live',
+          },
+        ],
+        rewards_weather: {
+          summary: 'Partly cloudy',
+          temp_c: 13,
+          rain_chance_pct: 20,
+          date_label: 'Saturday',
+          indoor_hint: 'Good walking weather.',
+        },
+        maps_sources: [
+          {
+            title: 'Primrose Cafe on Google Maps',
+            uri: 'https://maps.google.com/?cid=1000001',
+            kind: 'place',
+          },
+        ],
+      })
+    })
+    expect(capturedPage).toBe('rewards')
+    expect(captured?.rewardsView).toBe('itinerary')
+    expect(captured?.rewardsCity).toBe('Bristol')
+    expect(captured?.rewardsWeather?.temp_c).toBe(13)
+    expect(captured?.rewardsHasLiveAgentData).toBe(true)
+    expect(captured?.navigationAnnouncement).toBe('Showing Rewards: Weekend Itinerary')
+
+    // F5: Manual category/view/city switch clears ALL dependent live rewards fields
+    await act(async () => {
+      captured?.setRewardsCategory('florists')
+    })
+    expect(captured?.rewardsCategory).toBe('florists')
+    expect(captured?.rewardsHasLiveAgentData).toBe(false)
+    expect(captured?.rewardsItems).toEqual({})
+    expect(captured?.rewardsAreaLabel).toBe('')
+    expect(captured?.rewardsTravelMode).toBe('WALK')
+    expect(captured?.rewardsItineraryLegs).toEqual([])
+    expect(captured?.rewardsMapsSources).toEqual([])
+
+    // Re-apply live browser-location rewards, then invalidate on location change/revoke (F5)
+    await act(async () => {
+      captured?.applyServerUiState({
+        seq: 5,
+        page: 'rewards',
+        rewards_view: 'nearby',
+        rewards_city: 'Bristol',
+        rewards_area_label: 'your shared location',
+        rewards_location_source: 'browser',
+        rewards_travel_mode: 'WALK',
+        rewards_merchant_ids: ['bristol-primrose-cafe'],
+        rewards_items: {
+          'bristol-primrose-cafe': {
+            distance_meters: 210,
+            duration_minutes: 3,
+            distance_status: 'live',
+            hours_text: 'Open today 08:30-16:30',
+            hours_status: 'verified',
+            maps_uri: 'https://maps.google.com/?cid=1000001',
+          },
+        },
+        maps_sources: [
+          {
+            title: 'Primrose Cafe on Google Maps',
+            uri: 'https://maps.google.com/?cid=1000001',
+            kind: 'place',
+          },
+        ],
+      })
+    })
+    expect(captured?.rewardsHasLiveAgentData).toBe(true)
+    await act(async () => {
+      captured?.invalidateLiveRewardsForLocationChange()
+    })
+    expect(captured?.rewardsHasLiveAgentData).toBe(false)
+    expect(captured?.rewardsItems).toEqual({})
+    expect(captured?.rewardsAreaLabel).toBe('')
+    expect(captured?.rewardsMapsSources).toEqual([])
+    expect(captured?.rewardsCity).toBe('Bristol')
+
+    await act(async () => {
+      captured?.setRewardsCity('Leeds')
+    })
+    expect(captured?.rewardsCity).toBe('Leeds')
+    expect(captured?.rewardsWeather).toBeNull()
+
+    await act(async () => {
       captured?.resetUiState()
     })
     expect(capturedPage).toBe('home')
     expect(captured?.extraMonthlyPence).toBe(0)
     expect(captured?.anomalyStatus).toBe('')
     expect(captured?.anomalyByVendor).toEqual({})
+    expect(captured?.rewardsCity).toBe('')
+    expect(captured?.rewardsWeather).toBeNull()
     expect(captured?.navigationAnnouncement).toBe('')
   })
 })

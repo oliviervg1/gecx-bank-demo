@@ -4,9 +4,15 @@ Responsibilities:
 1. Send initial `BidiSessionClientMessage.config` and server-owned seed
    `realtimeInput.variables` on new sessions (skipping variable re-seeding on
    verified resumed sessions), then emit `ServerReady(sessionId=...)`.
-2. Relay browser `audio` and `text` frames to `BidiRunSession` `realtimeInput`,
-   emitting non-closing `ServerError` frames on invalid client payloads and
-   disconnecting with `1008` once malformed strikes reach `5`.
+2. Relay browser `audio`, `text`, and opt-in `location` frames to `BidiRunSession`
+   `realtimeInput`: `location` updates round coordinates to 4 decimals (~11 m),
+   enforce a strict throttle interval across active updates with a TaskGroup-managed
+   coalesced flush loop that preserves consistent FIFO ordering for both `audio`
+   and `text`, persist opaque `clear_override_id` reset tokens immediately on
+   receipt for verified resume, bypass throttling immediately on location
+   revocation (`lat=null, lng=null`), emit non-closing `ServerError` frames on
+   invalid client payloads, and disconnect with `1008` once malformed strikes
+   reach `5`.
 3. Stream a 10-second `16 kHz` `LINEAR16` silence keepalive so upstream does not
    drop quiet turns, while enforcing speech/transcript/output-only
    `max_idle_seconds` (default `900` seconds) and `max_session_seconds`
@@ -24,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import collections
 import contextlib
 import functools
 import json
@@ -32,7 +39,8 @@ import math
 import re
 import time
 import urllib.parse
-from collections.abc import AsyncIterator, Iterator, Mapping
+import uuid
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -44,6 +52,7 @@ from .protocol import (
     AudioFrame,
     BinaryFrameError,
     BrowserDisconnectError,
+    ClientLocation,
     ClientProtocolError,
     ClientStart,
     ClientStop,
@@ -341,6 +350,14 @@ _CANDIDATE_ANGLE_TAG_RE = re.compile(
     r"(?<![A-Za-z0-9])</?\s*([A-Za-z][A-Za-z-]*(?:\s+[A-Za-z][A-Za-z-]*){0,4})\s*/?>(?![A-Za-z0-9])"
 )
 _URL_CONTROL_OR_SPACE_RE = re.compile(r"[\x00-\x20\x7f]")
+_MAPS_URI_FORBIDDEN_RE = re.compile(r"(?:\.\.|%2[eE]|\\|[<>\s\x00-\x1f\x7f])")
+
+DEFAULT_LOCATION_THROTTLE_SECONDS = 2.0
+_MAX_PENDING_TURN_FRAMES = 64
+
+
+def _location_monotonic() -> float:
+    return time.monotonic()
 
 
 def _pick(mapping: Mapping[str, Any], camel: str, snake: str) -> Any:
@@ -524,6 +541,81 @@ def is_allowed_citation_url(raw_url: str) -> bool:
     return True
 
 
+def _validate_google_maps_url_base(raw_url: str) -> str | None:
+    """Validate strict HTTPS Google Maps/Search URL structure and return exact host."""
+    if not isinstance(raw_url, str):
+        return None
+    if len(raw_url) < 24 or len(raw_url) > 512:
+        return None
+    if _MAPS_URI_FORBIDDEN_RE.search(raw_url) is not None:
+        return None
+
+    try:
+        parsed = urllib.parse.urlsplit(raw_url)
+        port = parsed.port
+    except ValueError:
+        return None
+
+    if parsed.scheme != "https":
+        return None
+    if parsed.username is not None or parsed.password is not None or port is not None:
+        return None
+
+    hostname = parsed.hostname
+    if not hostname or parsed.netloc != hostname or hostname.endswith("."):
+        return None
+
+    raw_path = parsed.path or ""
+    unquoted_path = urllib.parse.unquote(raw_path)
+    if "\\" in unquoted_path:
+        return None
+    if ".." in raw_path.split("/") or ".." in unquoted_path.split("/"):
+        return None
+    return hostname
+
+
+def is_allowed_maps_link_url(raw_url: str) -> bool:
+    """Return True strictly for Google Maps deep links matching ui_view_state.schema.json."""
+    host = _validate_google_maps_url_base(raw_url)
+    if host is None:
+        return False
+    if host == "maps.google.com":
+        return raw_url.startswith(
+            ("https://maps.google.com/", "https://maps.google.com?")
+        )
+    if host == "www.google.com":
+        return raw_url == "https://www.google.com/maps" or raw_url.startswith(
+            ("https://www.google.com/maps/", "https://www.google.com/maps?")
+        )
+    if host == "maps.app.goo.gl":
+        return raw_url.startswith(
+            ("https://maps.app.goo.gl/", "https://maps.app.goo.gl?")
+        )
+    return False
+
+
+def is_allowed_maps_attribution_url(raw_url: str) -> bool:
+    """Return True strictly for Google Maps/Search attribution links (separate from help citations)."""
+    host = _validate_google_maps_url_base(raw_url)
+    if host is None:
+        return False
+    if host == "maps.google.com":
+        return raw_url.startswith(
+            ("https://maps.google.com/", "https://maps.google.com?")
+        )
+    if host == "www.google.com":
+        return raw_url == "https://www.google.com/maps" or raw_url.startswith(
+            (
+                "https://www.google.com/maps/",
+                "https://www.google.com/maps?",
+                "https://www.google.com/search?",
+            )
+        )
+    if host == "maps.app.goo.gl":
+        return raw_url.startswith("https://maps.app.goo.gl/")
+    return False
+
+
 def _strip_diagnosis_blocks(text: str) -> str:
     """Strip bracket-balanced `[diagnosis context: ...]` notes case-insensitively."""
     cursor = 0
@@ -603,6 +695,88 @@ def _frame_has_meaningful_activity(frame: Mapping[str, Any]) -> bool:
     return False
 
 
+def _coerce_exact_int(val: Any) -> int | None:
+    """Coerce an int or integral finite float (from protobuf Struct) to exact int."""
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float) and math.isfinite(val) and val.is_integer():
+        return int(val)
+    return None
+
+
+def _normalize_rewards_items(raw_items: Any) -> dict[str, dict[str, Any]] | None:
+    if not isinstance(raw_items, dict):
+        return None
+    normalized: dict[str, dict[str, Any]] = {}
+    for mid, raw_entry in raw_items.items():
+        if not isinstance(mid, str) or not isinstance(raw_entry, dict):
+            return None
+        entry: dict[str, Any] = {}
+        for k, v in raw_entry.items():
+            if k in ("distance_meters", "duration_minutes"):
+                coerced = _coerce_exact_int(v)
+                if coerced is None:
+                    return None
+                entry[k] = coerced
+            elif k == "maps_uri":
+                if not isinstance(v, str) or not is_allowed_maps_link_url(v):
+                    return None
+                entry[k] = v
+            else:
+                entry[k] = v
+        normalized[mid] = entry
+    return normalized
+
+
+def _normalize_rewards_itinerary_legs(raw_legs: Any) -> list[dict[str, Any]] | None:
+    if not isinstance(raw_legs, list):
+        return None
+    normalized: list[dict[str, Any]] = []
+    for raw_leg in raw_legs:
+        if not isinstance(raw_leg, dict):
+            return None
+        leg: dict[str, Any] = {}
+        for k, v in raw_leg.items():
+            if k in ("distance_meters", "duration_minutes"):
+                coerced = _coerce_exact_int(v)
+                if coerced is None:
+                    return None
+                leg[k] = coerced
+            else:
+                leg[k] = v
+        normalized.append(leg)
+    return normalized
+
+
+def _normalize_rewards_weather(raw_weather: Any) -> dict[str, Any] | None:
+    if not isinstance(raw_weather, dict):
+        return None
+    weather: dict[str, Any] = {}
+    for k, v in raw_weather.items():
+        if k in ("temp_c", "rain_chance_pct"):
+            coerced = _coerce_exact_int(v)
+            if coerced is None:
+                return None
+            weather[k] = coerced
+        else:
+            weather[k] = v
+    return weather
+
+
+def _validate_maps_sources(raw_sources: Any) -> bool:
+    if not isinstance(raw_sources, list):
+        return False
+    for item in raw_sources:
+        if not isinstance(item, dict):
+            return False
+        uri = item.get("uri")
+        if not isinstance(uri, str) or not is_allowed_maps_attribution_url(uri):
+            return False
+    return True
+
+
 def _normalize_ui_view_state(raw: Any) -> tuple[int, dict[str, Any]] | None:
     """Coerce protobuf Struct floats on ui_view_state and validate against schema."""
     if isinstance(raw, str):
@@ -613,27 +787,36 @@ def _normalize_ui_view_state(raw: Any) -> tuple[int, dict[str, Any]] | None:
     if not isinstance(raw, dict):
         return None
 
-    raw_seq = raw.get("seq")
-    if (
-        isinstance(raw_seq, bool)
-        or not isinstance(raw_seq, (int, float))
-        or not math.isfinite(raw_seq)
-    ):
-        return None
-    seq_int = math.trunc(float(raw_seq))
-    if seq_int < 1:
+    seq_int = _coerce_exact_int(raw.get("seq"))
+    if seq_int is None or seq_int < 1:
         return None
 
     cleaned: dict[str, Any] = {}
     for key, val in raw.items():
         if key in _UI_INT_FIELDS:
-            if (
-                isinstance(val, bool)
-                or not isinstance(val, (int, float))
-                or not math.isfinite(val)
-            ):
+            coerced = _coerce_exact_int(val)
+            if coerced is None:
                 return None
-            cleaned[key] = math.trunc(float(val))
+            cleaned[key] = coerced
+        elif key == "rewards_items":
+            norm_items = _normalize_rewards_items(val)
+            if norm_items is None:
+                return None
+            cleaned[key] = norm_items
+        elif key == "rewards_itinerary_legs":
+            norm_legs = _normalize_rewards_itinerary_legs(val)
+            if norm_legs is None:
+                return None
+            cleaned[key] = norm_legs
+        elif key == "rewards_weather":
+            norm_weather = _normalize_rewards_weather(val)
+            if norm_weather is None:
+                return None
+            cleaned[key] = norm_weather
+        elif key == "maps_sources":
+            if not _validate_maps_sources(val):
+                return None
+            cleaned[key] = val
         else:
             cleaned[key] = val
     cleaned["seq"] = seq_int
@@ -667,6 +850,9 @@ class Relay:
     keepalive_interval_seconds: float = 10.0
     max_idle_seconds: float = 900.0
     max_session_seconds: float = 3600.0
+    location_throttle_seconds: float = DEFAULT_LOCATION_THROTTLE_SECONDS
+    initial_clear_override_id: str | None = None
+    on_clear_override_id_change: Callable[[str | None], None] | None = None
 
     ended_cleanly: bool = field(default=False, init=False)
     _max_ui_seq: int = field(default=0, init=False)
@@ -681,9 +867,18 @@ class Relay:
     _last_upstream_send_monotonic: float = field(
         default_factory=time.monotonic, init=False
     )
+    _last_location_send_monotonic: float | None = field(default=None, init=False)
+    _last_clear_override_id: str | None = field(default=None, init=False)
+    _pending_location: tuple[float, float] | None = field(default=None, init=False)
+    _pending_location_event: asyncio.Event = field(default_factory=asyncio.Event, init=False)
+    _pending_turn_frames: collections.deque[dict[str, Any]] = field(
+        default_factory=collections.deque, init=False
+    )
+    _location_send_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
 
     def _stop_siblings(self) -> None:
         self._closing.set()
+        self._pending_location_event.set()
         current = asyncio.current_task()
         for task in self._tasks:
             if task is not current and not task.done():
@@ -697,6 +892,12 @@ class Relay:
         self._session_started_monotonic = now
         self._last_activity_monotonic = now
         self._last_upstream_send_monotonic = now
+        self._last_location_send_monotonic = None
+        self._last_clear_override_id = self.initial_clear_override_id
+        self._pending_location = None
+        self._pending_location_event = asyncio.Event()
+        self._pending_turn_frames = collections.deque()
+        self._location_send_lock = asyncio.Lock()
 
         resuming = (
             self.is_resume
@@ -741,6 +942,7 @@ class Relay:
         async with asyncio.TaskGroup() as tg:
             self._tasks.append(tg.create_task(self._pump_upstream_to_browser()))
             self._tasks.append(tg.create_task(self._pump_browser_to_upstream()))
+            self._tasks.append(tg.create_task(self._location_flush_loop()))
             self._tasks.append(tg.create_task(self._keepalive_loop()))
             self._tasks.append(tg.create_task(self._idle_watchdog_loop()))
 
@@ -862,15 +1064,175 @@ class Relay:
                     self.ended_cleanly = True
                     break
                 if isinstance(msg, AudioFrame):
-                    await self._send_upstream({"realtimeInput": {"audio": msg.data}})
+                    await self._forward_or_queue_turn_frame(
+                        {"realtimeInput": {"audio": msg.data}}, is_text=False
+                    )
                 elif isinstance(msg, ClientText):
                     self._last_activity_monotonic = time.monotonic()
-                    await self._send_upstream({"realtimeInput": {"text": msg.text}})
+                    await self._forward_or_queue_turn_frame(
+                        {"realtimeInput": {"text": msg.text}}, is_text=True
+                    )
+                elif isinstance(msg, ClientLocation):
+                    await self._handle_client_location(msg)
                 elif isinstance(msg, ClientStart):
                     pass
         finally:
+            self._pending_location = None
+            self._pending_turn_frames.clear()
             await self.upstream.close()
             self._stop_siblings()
+
+    def _set_clear_override_id(self, clear_id: str | None) -> None:
+        self._last_clear_override_id = clear_id
+        if self.on_clear_override_id_change is not None:
+            self.on_clear_override_id_change(clear_id)
+
+    def _enqueue_pending_turn_frame_locked(
+        self, payload: dict[str, Any], *, is_text: bool
+    ) -> bool:
+        if len(self._pending_turn_frames) >= _MAX_PENDING_TURN_FRAMES:
+            # Prefer evicting the oldest queued audio frame so explicit text is retained.
+            evicted = False
+            for idx, existing in enumerate(self._pending_turn_frames):
+                if "audio" in existing.get("realtimeInput", {}):
+                    del self._pending_turn_frames[idx]
+                    evicted = True
+                    break
+            if not evicted:
+                return False
+        self._pending_turn_frames.append(payload)
+        return True
+
+    async def _forward_or_queue_turn_frame(
+        self, payload: dict[str, Any], *, is_text: bool
+    ) -> None:
+        async with self._location_send_lock:
+            if self._pending_location is not None:
+                queued = self._enqueue_pending_turn_frame_locked(
+                    payload, is_text=is_text
+                )
+                if not queued and is_text:
+                    await self.browser.send_text(
+                        serialize_server_msg(
+                            ServerError(
+                                message="too many queued messages",
+                                field="text",
+                            )
+                        )
+                    )
+                return
+            await self._send_upstream(payload)
+
+    async def _drain_pending_turn_frames_locked(self) -> None:
+        while self._pending_turn_frames and not self._closing.is_set():
+            frame = self._pending_turn_frames.popleft()
+            await self._send_upstream(frame)
+
+    async def _send_rounded_location_locked(
+        self,
+        rounded_lat: float,
+        rounded_lng: float,
+        now: float,
+    ) -> None:
+        loc_payload: dict[str, Any] = {
+            "lat": rounded_lat,
+            "lng": rounded_lng,
+            "source": "browser",
+        }
+        if self._last_clear_override_id is not None:
+            loc_payload["clear_override_id"] = self._last_clear_override_id
+
+        self._last_location_send_monotonic = now
+        await self._send_upstream(
+            {"realtimeInput": {"variables": {"customer_location": loc_payload}}}
+        )
+        await self._drain_pending_turn_frames_locked()
+
+    async def _location_flush_loop(self) -> None:
+        """Flush coalesced location updates strictly at throttle expiry inside TaskGroup."""
+        while not self._closing.is_set():
+            await self._pending_location_event.wait()
+            if self._closing.is_set():
+                return
+
+            async with self._location_send_lock:
+                if (
+                    self._pending_location is None
+                    or self._last_location_send_monotonic is None
+                ):
+                    self._pending_location_event.clear()
+                    continue
+                remaining = self.location_throttle_seconds - (
+                    _location_monotonic() - self._last_location_send_monotonic
+                )
+
+            if remaining > 0:
+                try:
+                    async with asyncio.timeout(remaining):
+                        await self._closing.wait()
+                        return
+                except TimeoutError:
+                    pass
+
+            async with self._location_send_lock:
+                if self._closing.is_set():
+                    return
+                if self._pending_location is None:
+                    self._pending_location_event.clear()
+                    continue
+                now = _location_monotonic()
+                if (
+                    self._last_location_send_monotonic is not None
+                    and (now - self._last_location_send_monotonic)
+                    < self.location_throttle_seconds
+                ):
+                    continue
+                rounded_lat, rounded_lng = self._pending_location
+                self._pending_location = None
+                self._pending_location_event.clear()
+                await self._send_rounded_location_locked(rounded_lat, rounded_lng, now)
+
+    async def _handle_client_location(self, msg: ClientLocation) -> None:
+        """Forward privacy-rounded browser geolocation or immediate revocation upstream."""
+        async with self._location_send_lock:
+            # Revocation ALWAYS bypasses throttling, cancels coalesced coords, and drains queued frames.
+            if msg.lat is None and msg.lng is None:
+                self._pending_location = None
+                self._pending_location_event.clear()
+                self._last_location_send_monotonic = None
+                self._set_clear_override_id(None)
+                await self._send_upstream(
+                    {"realtimeInput": {"variables": {"customer_location": {}}}}
+                )
+                await self._drain_pending_turn_frames_locked()
+                return
+
+            if msg.lat is None or msg.lng is None:
+                return
+
+            # Mint and persist opaque reset ID immediately upon explicit user click so even a
+            # disconnect before throttle flush or a passive arrival at expiry preserves the reset.
+            if msg.resetOverride:
+                self._set_clear_override_id(str(uuid.uuid4()))
+
+            rounded_lat = round(float(msg.lat), 4)
+            rounded_lng = round(float(msg.lng), 4)
+            if rounded_lat == 0.0:
+                rounded_lat = 0.0
+            if rounded_lng == 0.0:
+                rounded_lng = 0.0
+
+            now = _location_monotonic()
+            if self._last_location_send_monotonic is not None:
+                elapsed = now - self._last_location_send_monotonic
+                if elapsed < self.location_throttle_seconds:
+                    self._pending_location = (rounded_lat, rounded_lng)
+                    self._pending_location_event.set()
+                    return
+
+            self._pending_location = None
+            self._pending_location_event.clear()
+            await self._send_rounded_location_locked(rounded_lat, rounded_lng, now)
 
     async def _pump_upstream_to_browser(self) -> None:
         try:

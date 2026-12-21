@@ -184,7 +184,7 @@ conversations:
               intent: "UNCLEAR"
               topic_hint:
                 $matchType: "ignore"
-        agent: "Sorry, I did not quite catch that. Would you like help with everyday banking, savings, or mortgages?"
+        agent: "Sorry, I did not quite catch that. Would you like help with everyday banking, savings, mortgages, or local rewards?"
 
       - user: "Static on the line... testing, three four."
         tool_calls:
@@ -193,7 +193,7 @@ conversations:
               intent: "UNCLEAR"
               topic_hint:
                 $matchType: "ignore"
-        agent: "I have opened your Home summary on screen. I can help with everyday banking and spending, your savings pot and goal projections, or your mortgage payments, overpayments, and fixed-rate renewal options. Which area would you like to explore?"
+        agent: "I have opened your Home summary on screen. I can help with everyday banking and spending, your savings pot and goal projections, your mortgage payments, overpayments, and fixed-rate renewal options, or local partner rewards and weekend high street plans. Which area would you like to explore?"
 
       - user: "All good for now, goodbye."
         tool_calls:

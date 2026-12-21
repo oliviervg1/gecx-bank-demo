@@ -101,11 +101,12 @@ def _to_pence(raw: float | int) -> int:
 
 
 def _capabilities_message() -> str:
-    """Return the shared three-product capabilities summary."""
+    """Return the shared four-product capabilities summary."""
     return (
         "I can help with everyday banking and spending, your savings pot and goal "
-        "projections, or your mortgage payments, overpayments, and fixed-rate renewal "
-        "options. Which area would you like to explore?"
+        "projections, your mortgage payments, overpayments, and fixed-rate renewal "
+        "options, or local partner rewards and weekend high street plans. "
+        "Which area would you like to explore?"
     )
 
 

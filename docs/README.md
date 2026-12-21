@@ -1,6 +1,6 @@
 # Cloudbank Documentation Hub
 
-Welcome to the documentation for the Cloudbank Multi-Product Retail Banking Reference Application built on [CX Agent Studio](https://docs.cloud.google.com/gemini-enterprise-cx/cx-agent-studio) (`GECX`).
+Welcome to the documentation for the Cloudbank Multi-Product Retail Banking Reference Application built on [CX Agent Studio](https://docs.cloud.google.com/gemini-enterprise-cx/cx-agent-studio) (part of Gemini for customer experience (GCX)).
 
 ## Documentation Tree
 
@@ -17,7 +17,8 @@ docs/
 │   ├── route_banking_intent.md                      # Root concierge classifier, navigation, and 2-strike unclear spec
 │   ├── assist_everyday_banking.md                   # Spending, vendor anomaly state, allowlisted search_help, and pivot spec
 │   ├── assist_savings.md                            # Savings pot AER summary and monthly compound projection spec
-│   └── assist_mortgages.md                          # Mortgage overpayments, integer-bisection renewals, and renter spec
+│   ├── assist_mortgages.md                          # Mortgage overpayments, integer-bisection renewals, and renter spec
+│   └── assist_rewards.md                            # Local rewards, Google Maps MCP orchestration, and pilot swap runbook
 └── guides/
     ├── gecx_for_beginners.md                        # 5-minute everyday-analogy introduction (zero unexplained jargon)
     ├── developer_workflow_and_cicd_guide.md         # Makefile setup, verification gates, manage_app.py, push.sh, and CI
@@ -28,7 +29,7 @@ docs/
 
 ### 1. New to GECX / Product & Executive Stakeholders
 1. [GECX for Beginners](guides/gecx_for_beginners.md): Understand how the concierge desk, specialist desks, and calculator work together in five minutes.
-2. [Retail Banking Flows](architecture/banking_flows.md): Visualise the customer journeys across Everyday Banking, Savings, Mortgages, and Customer Safeguarding.
+2. [Retail Banking Flows](architecture/banking_flows.md): Visualise the customer journeys across Everyday Banking, Savings, Mortgages, Local Rewards, and Customer Safeguarding.
 3. [End-to-End Walkthrough](architecture/end_to_end_walkthrough.md): Follow Chloe's 6-turn hero conversation turn by turn.
 
 ### 2. Software & Agent Engineers
@@ -61,6 +62,7 @@ docs/
 | **Gross Rate** | The contractual nominal annual interest rate (`gross_rate_bps`) divided by 12 (`rate_bps / 120,000`) in Cloudbank's month-by-month compound savings simulator before tax. |
 | **Half-Up Rounding** | Standard financial integer rounding (`(n * 2 + d) // (2 * d)`) where exact `.5` pence fractions round up to the nearest penny identically in Python and TypeScript. |
 | **LTV** | Loan-to-Value: the ratio of a mortgage loan to the property price (for example, an `85%` LTV mortgage requires a `15%` deposit). |
+| **MCP Toolset** | Model Context Protocol toolset (`McpToolset`) in CX Agent Studio. Cloudbank attaches Google's hosted Maps MCP endpoint (`https://mapstools.googleapis.com/mcp`) behind `assist_rewards` for live place lookup, street-level walking and driving routes, and local weather forecasts. |
 | **NAIVE Golden Evaluation** | A deterministic turn-by-turn CX Agent Studio (GECX) evaluation mode where each turn's tool calls, spoken expectations, and silent agent handoffs are asserted in chronological order without simulated persona improvisation. |
 | **PTT** | Push-to-Talk: default Cloudbank microphone mode where speech is captured while holding **Hold to talk** or **Spacebar**, or toggled via accessible Click / **Enter** (`aria-pressed`), preventing room-speaker echo (`?ptt=0` switches to continuous listening mode). |
 | **SVR** | Standard Variable Rate: the lender's default revert interest rate that applies once an introductory 2-year or 5-year fixed-rate mortgage deal expires. |

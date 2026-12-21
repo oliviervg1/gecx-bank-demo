@@ -9,7 +9,7 @@
 `assist_savings` owns savings pot summaries, AER vs gross contractual interest rate inquiries, and month-by-month compound goal completion projections.
 
 Core invariants:
-- Hop-safe `handoff_context` consumption: preserves `context.state["handoff_context"]` when `switch_intent` performs a corrective hop to another product spoke (`EVERYDAY_BANKING` or `MORTGAGES`), clears stale `handoff_context` on `NAVIGATE_HOME` and `NAVIGATE_PROFILE`, and consumes then clears `context.state["handoff_context"] = {}` on local savings turns. When `query_type in ("", "projection")` and `extra_monthly_amount <= 0`, it applies `freed_monthly_pence` from a subscription discussed in Everyday Banking and attributes the vendor name in `agent_action`.
+- Hop-safe `handoff_context` consumption: preserves `context.state["handoff_context"]` when `switch_intent` performs a corrective hop to `EVERYDAY_BANKING` or `MORTGAGES`, clears `context.state["handoff_context"] = {}` on `REWARDS` pivots (an intentional exception to cross-spoke preservation) and on `NAVIGATE_HOME` / `NAVIGATE_PROFILE`, and consumes then clears `context.state["handoff_context"] = {}` on local savings turns. When `query_type in ("", "projection")` and `extra_monthly_amount <= 0`, it applies `freed_monthly_pence` from a subscription discussed in Everyday Banking and attributes the vendor name in `agent_action`.
 - Exact integer compounding (`gross_rate_bps` vs `aer_bps`): simulates up to `600` months using `_half_up(pot * gross_rate_bps, 120_000)` per month while quoting `aer_bps` in speech, matching `cloudbank/web/src/util/savingsMath.ts` (`BigInt` `halfUp`) and `cloudbank/shared/parity_vectors.json` penny-for-penny.
 - Validated calendar dates & unified navigation: validates `demo_date` via `datetime.date` (`2000 <= year <= 2100`, defaulting to `(2026, 11, 24)`) and uses shared helpers synced from `cloudbank/cxas_shared/controller_common.py` for `NAVIGATE_HOME`, `NAVIGATE_PROFILE`, `CAPABILITIES`, and `FAREWELL`.
 
@@ -19,6 +19,7 @@ Core invariants:
 flowchart TD
     Entry["assist_savings(query_type, extra_monthly_amount, custom_target_amount, switch_intent)"] --> Switch{"switch_intent != ''?"}
     Switch -->|"EVERYDAY_BANKING / MORTGAGES"| Stage["Preserve handoff_context and stage target_agent (with loop guard)"]
+    Switch -->|"REWARDS"| RewardsStage["Clear handoff_context = {} and stage target_agent = rewards_agent"]
     Switch -->|"NAVIGATE_HOME / NAVIGATE_PROFILE / CAPABILITIES / FAREWELL"| LocalNav["_handle_switch_intent() locally"]
     Switch -->|"Empty"| Consume["Capture & clear handoff_context = {}, convert floats via _to_pence()"]
     Consume --> Norm["Normalise customer_snapshot & validate demo_date"]
@@ -40,6 +41,7 @@ def assist_savings(
         "",
         "EVERYDAY_BANKING",
         "MORTGAGES",
+        "REWARDS",
         "NAVIGATE_HOME",
         "NAVIGATE_PROFILE",
         "CAPABILITIES",
@@ -53,7 +55,7 @@ def assist_savings(
 | `query_type` | `Literal["", "summary", "projection", "interest_rate"]` | No (default `""`) | Savings question type (`"summary"`, `"projection"`, or `"interest_rate"`). |
 | `extra_monthly_amount` | `float` | No (default `0.0`) | Additional monthly savings contribution in pounds spoken by the caller, or `0.0` when omitted. |
 | `custom_target_amount` | `float` | No (default `0.0`) | Custom savings goal target in pounds spoken by the caller, or `0.0` to use the existing pot target. |
-| `switch_intent` | `Literal[...]` | No (default `""`) | Cross-product pivot or local navigation (`"EVERYDAY_BANKING"`, `"MORTGAGES"`, `"NAVIGATE_HOME"`, `"NAVIGATE_PROFILE"`, `"CAPABILITIES"`, `"FAREWELL"`). |
+| `switch_intent` | `Literal[...]` | No (default `""`) | Cross-product pivot or local navigation (`"EVERYDAY_BANKING"`, `"MORTGAGES"`, `"REWARDS"`, `"NAVIGATE_HOME"`, `"NAVIGATE_PROFILE"`, `"CAPABILITIES"`, `"FAREWELL"`). |
 
 ## 4. Sub-Flow Details & Session State Reads/Writes
 
@@ -70,10 +72,10 @@ def assist_savings(
 | Variable | Direction | Purpose |
 | :--- | :--- | :--- |
 | `customer_snapshot` | Read | Reads `savings` (`name`, `goal_name`, `balance_pence`, `gross_rate_bps`, `aer_bps`, `monthly_contribution_pence`, `goal_target_pence`). |
-| `handoff_context` | Read / Write | Preserved on domain `switch_intent` hops; cleared on `NAVIGATE_HOME` / `NAVIGATE_PROFILE`; consumed and cleared to `{}` on local savings turns. |
+| `handoff_context` | Read / Write | Preserved on `EVERYDAY_BANKING` / `MORTGAGES` hops; cleared to `{}` on `REWARDS` pivots, `NAVIGATE_HOME` / `NAVIGATE_PROFILE`, and local savings turns. |
 | `demo_date` / `first_name` | Read | Computes completion month/year from statement date and personalises farewells. |
 | `pass_count` | Read | Bounds cross-spoke pivots (`int(pass_count) > 4` stops ping-pong loops). |
 | `ui_view_state` | Read / Write | Emits `{page: "savings", extra_monthly_pence, custom_target_pence?}` (or `home`/`profile`). |
-| `target_agent` | Write | Stages `everyday_banking_agent` or `mortgage_agent` on cross-spoke pivots. |
+| `target_agent` | Write | Stages `everyday_banking_agent`, `mortgage_agent`, or `rewards_agent` on cross-spoke pivots. |
 | `unclear_count` | Read / Write | Shared 2-strike non-terminating unclear counter. |
 | `call_complete` / `escalation_reason` | Write | Set on `switch_intent="FAREWELL"`. |

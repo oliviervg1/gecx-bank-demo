@@ -88,6 +88,7 @@ def assist_everyday_banking(
         "",
         "SAVINGS",
         "MORTGAGES",
+        "REWARDS",
         "NAVIGATE_HOME",
         "NAVIGATE_PROFILE",
         "CAPABILITIES",
@@ -115,8 +116,8 @@ def assist_everyday_banking(
         anomaly_confirmed: "yes" when the caller confirms recognising a flagged
             charge, or "no" when they state they do not recognise it.
         switch_intent: Cross-product or navigation action ("SAVINGS",
-            "MORTGAGES", "NAVIGATE_HOME", "NAVIGATE_PROFILE", "CAPABILITIES",
-            or "FAREWELL").
+            "MORTGAGES", "REWARDS", "NAVIGATE_HOME", "NAVIGATE_PROFILE",
+            "CAPABILITIES", or "FAREWELL").
 
     Returns:
         A single-key dict with ``agent_action`` carrying the spoken reply.
@@ -248,11 +249,12 @@ def _to_pence(raw: float | int) -> int:
 
 
 def _capabilities_message() -> str:
-    """Return the shared three-product capabilities summary."""
+    """Return the shared four-product capabilities summary."""
     return (
         "I can help with everyday banking and spending, your savings pot and goal "
-        "projections, or your mortgage payments, overpayments, and fixed-rate renewal "
-        "options. Which area would you like to explore?"
+        "projections, your mortgage payments, overpayments, and fixed-rate renewal "
+        "options, or local partner rewards and weekend high street plans. "
+        "Which area would you like to explore?"
     )
 
 
@@ -585,6 +587,7 @@ def _handle_switch_intent(
             "CAPABILITIES",
             "SAVINGS",
             "MORTGAGES",
+            "REWARDS",
         )
     ):
         resolved_on_switch = "confirmed" if confirmed == "yes" else "unrecognised"
@@ -632,6 +635,19 @@ def _handle_switch_intent(
                 "agent_action": f"Sure, tell me what you would like to check on your {label}."
             }
         return _stage_spoke_pivot(target, label, everyday)
+
+    if switch_intent == "REWARDS":
+        if int(context.state.get("pass_count") or "0") > 4:
+            return {
+                "agent_action": "Sure, tell me what you would like to check on your local partner rewards."
+            }
+        context.state["unclear_count"] = "0"
+        context.state["handoff_context"] = {}
+        everyday["pending_anomaly_vendor"] = ""
+        everyday["pending_redirect_offer"] = False
+        context.state["everyday_state"] = everyday
+        context.state["target_agent"] = "rewards_agent"
+        return {"agent_action": "Customer wants to explore local partner rewards."}
 
     return _handle_empty_or_unclear({}, everyday)
 
@@ -1698,7 +1714,7 @@ def _handle_empty_or_unclear(
     """Apply the 2-strike unclear ladder, re-asking pending prompts on strike 1 and clearing on strike 2."""
     pending_vendor = str(everyday.get("pending_anomaly_vendor") or "")
     strike_one_prompt = (
-        "Sorry, I did not quite catch that. Would you like to check everyday banking and spending, your savings pot, or your mortgage?"
+        "Sorry, I did not quite catch that. Would you like to check everyday banking and spending, your savings pot, your mortgage, or local rewards?"
     )
     if pending_vendor:
         strike_one_prompt = f"Just checking on that flagged {pending_vendor} charge on your screen: do you recognise it?"

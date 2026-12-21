@@ -292,7 +292,137 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     await expect(page.getByRole('heading', { name: 'Spending › Subscriptions' })).toBeVisible()
   })
 
-  test('passes WCAG 2.1 AA axe-core scans across all 5 tabs, SVG charts, renter Tom, and Mobile View', async ({
+  test('supports 6-tab Rewards browsing, opt-in geolocation + revocation, live SVG itinerary sync, Maps attribution, and 390px tab fit', async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(['geolocation'])
+    await context.setGeolocation({ latitude: 53.4824, longitude: -2.2356 })
+
+    // Verify zero automatic geolocation call occurs on startup!
+    await page.addInitScript(() => {
+      const geo = navigator.geolocation
+      const orig = geo.getCurrentPosition.bind(geo)
+      ;(window as Window & { __geoCallCount?: number }).__geoCallCount = 0
+      geo.getCurrentPosition = (
+        success: PositionCallback,
+        error?: PositionErrorCallback | null,
+        options?: PositionOptions,
+      ) => {
+        const w = window as Window & { __geoCallCount?: number }
+        w.__geoCallCount = (w.__geoCallCount ?? 0) + 1
+        return orig(success, error, options)
+      }
+    })
+
+    await page.goto('/')
+    await expect(page.locator('[data-concierge-pill="true"]')).toContainText('Hold to talk')
+    const startupGeoCalls = await page.evaluate(
+      () => (window as Window & { __geoCallCount?: number }).__geoCallCount ?? 0,
+    )
+    expect(startupGeoCalls).toBe(0)
+
+    // Manual browsing on Rewards tab before any assistant turn
+    const primaryNav = page.getByRole('navigation', { name: 'Primary banking navigation' })
+    await primaryNav.getByRole('button', { name: 'Rewards' }).click()
+    await expect(page).toHaveTitle('Cloudbank — Local Rewards')
+    await expect(page.getByRole('heading', { name: 'Local Rewards' })).toBeVisible()
+    await expect(page.getByTestId('rewards-svg-fallback-map')).toBeVisible()
+
+    // Opt-in browser geolocation via explicit click -> Clear location revokes cleanly
+    await page.getByTestId('use-my-location-btn').click()
+    await expect(page.getByTestId('clear-location-btn')).toBeVisible()
+    const afterClickGeoCalls = await page.evaluate(
+      () => (window as Window & { __geoCallCount?: number }).__geoCallCount ?? 0,
+    )
+    expect(afterClickGeoCalls).toBe(1)
+
+    // Ask for nearby rewards while browser location is active -> live sync + attribution links
+    const input = page.getByLabel('Ask your Cloudbank concierge')
+    await input.fill('Where can I get my local rewards discount nearby?')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await expect(page.getByTestId('active-specialist-pill')).toHaveText('Local Rewards')
+    await expect(page.getByTestId('maps-sources-block')).toBeVisible()
+    await expect(page.getByTestId('maps-sources-block')).toContainText(
+      'AI responses may use Google Maps data',
+    )
+    await expect(page.getByTestId('conversation-stream')).toContainText('your shared location')
+
+    // Revoke browser location
+    await page.getByTestId('clear-location-btn').click()
+    await expect(page.getByTestId('clear-location-btn')).toHaveCount(0)
+
+    // Ask for weekend itinerary -> live SVG polyline + weather strip + beta walking warning + WCAG AA
+    await input.fill('Help me support local businesses this weekend.')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await expect(page.getByRole('tab', { name: 'Weekend Itinerary' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    await expect(page.getByTestId('rewards-svg-polyline').first()).toBeVisible()
+    await expect(page.getByTestId('rewards-weather-strip')).toBeVisible()
+    await expect(page.getByTestId('rewards-walking-beta-notice')).toBeVisible()
+    await expect(page.getByTestId('maps-sources-block')).toHaveCount(2)
+    await expectZeroAxeViolations(page, 'Split Workbench - Rewards Weekend Itinerary (Live)')
+
+    // 390px mobile viewport: all 6 tabs fit cleanly with >= 44px height, zero label clipping,
+    // zero horizontal overflow, and Rewards controls meet the 44px touch target floor.
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/?layout=mobile')
+    const mobileNav = page.getByRole('navigation', { name: 'Primary banking navigation' })
+    const navButtons = mobileNav.getByRole('button')
+    await expect(navButtons).toHaveCount(6)
+    const tabMetrics = await mobileNav.evaluate((nav) => {
+      const navOverflows = nav.scrollWidth > nav.clientWidth + 1
+      const buttons = Array.from(nav.querySelectorAll('button')).map((btn) => {
+        const rect = btn.getBoundingClientRect()
+        const label = btn.querySelector('span:last-of-type')
+        const labelClipped = label ? label.scrollWidth > label.clientWidth + 1 : false
+        return {
+          text: btn.textContent?.trim() ?? '',
+          height: rect.height,
+          buttonOverflows: btn.scrollWidth > btn.clientWidth + 1,
+          labelClipped,
+        }
+      })
+      return { navOverflows, buttons }
+    })
+    expect(tabMetrics.navOverflows).toBe(false)
+    for (const metric of tabMetrics.buttons) {
+      expect(metric.height, `Tab "${metric.text}" height >= 44px`).toBeGreaterThanOrEqual(44)
+      expect(metric.buttonOverflows, `Tab "${metric.text}" no overflow`).toBe(false)
+      expect(metric.labelClipped, `Tab "${metric.text}" label not clipped`).toBe(false)
+    }
+
+    await mobileNav.getByRole('button', { name: 'Rewards' }).click()
+    await expect(page.getByRole('heading', { name: 'Local Rewards' })).toBeVisible()
+    const rewardsControlHeights = await page.evaluate(() => {
+      const targets = [
+        document.querySelector('[data-testid="use-my-location-btn"]'),
+        ...Array.from(
+          document.querySelectorAll('[aria-label="Choose a participating city"] button'),
+        ),
+        ...Array.from(
+          document.querySelectorAll('[aria-label="Local rewards view"] [role="tab"]'),
+        ),
+        ...Array.from(
+          document.querySelectorAll('[aria-label="Filter local rewards by category"] button'),
+        ),
+        ...Array.from(document.querySelectorAll('[aria-label="Local rewards offers"] a')),
+      ].filter((el): el is HTMLElement => el instanceof HTMLElement)
+      return targets.map((el) => ({
+        text: el.textContent?.trim() ?? '',
+        height: el.getBoundingClientRect().height,
+      }))
+    })
+    expect(rewardsControlHeights.length).toBeGreaterThan(0)
+    for (const ctrl of rewardsControlHeights) {
+      expect(ctrl.height, `Control "${ctrl.text}" height >= 44px`).toBeGreaterThanOrEqual(44)
+    }
+    await expectZeroAxeViolations(page, 'Mobile View (?layout=mobile) - Rewards')
+  })
+
+  test('passes WCAG 2.1 AA axe-core scans across all 6 tabs, SVG charts, renter Tom, and Mobile View', async ({
     page,
   }) => {
     // 15 sequential full-DOM AxeBuilder scans need headroom beyond the 30s per-test default on slower runners.
@@ -356,7 +486,15 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     await expect(page.getByTestId('renter-readiness-view')).toBeVisible()
     await expectZeroAxeViolations(page, 'Split Workbench - Mortgage Renter Readiness (Tom)')
 
-    // 5. Profile (including live Toast)
+    // 5. Rewards (Nearby Offers + Weekend Itinerary)
+    await primaryNav.getByRole('button', { name: 'Rewards' }).click()
+    await expect(page.getByRole('heading', { name: 'Local Rewards' })).toBeVisible()
+    await expectZeroAxeViolations(page, 'Split Workbench - Rewards Nearby Offers')
+    await page.getByRole('tab', { name: 'Weekend Itinerary' }).click()
+    await expect(page.getByTestId('rewards-itinerary-panel')).toBeVisible()
+    await expectZeroAxeViolations(page, 'Split Workbench - Rewards Weekend Itinerary')
+
+    // 6. Profile (including live Toast)
     await primaryNav.getByRole('button', { name: 'Profile' }).click()
     await expect(page.getByRole('heading', { name: 'Tom Harding' })).toBeVisible()
     await page.getByRole('button', { name: 'Freeze card' }).click()
@@ -420,8 +558,13 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     expect(headers['cache-control']).toBe('no-cache')
     expect(headers['content-security-policy']).toContain("script-src 'self'")
     expect(headers['content-security-policy']).toContain("connect-src 'self'")
+    expect(headers['content-security-policy']).toContain(
+      "img-src 'self' data: https://maps.googleapis.com",
+    )
     expect(headers['content-security-policy']).toContain("frame-ancestors 'none'")
-    expect(headers['permissions-policy']).toBe('microphone=(self), camera=(), geolocation=()')
+    expect(headers['permissions-policy']).toBe(
+      'microphone=(self), camera=(), geolocation=(self)',
+    )
     expect(headers['x-content-type-options']).toBe('nosniff')
     expect(headers['referrer-policy']).toBe('strict-origin-when-cross-origin')
     expect(headers['x-frame-options']).toBe('DENY')

@@ -17,8 +17,15 @@ function Probe() {
 }
 
 describe('PageProvider', () => {
-  it('exposes all 5 page IDs in tab order', () => {
-    expect(ALL_PAGES).toEqual(['home', 'spending', 'savings', 'mortgage', 'profile'])
+  it('exposes all 6 page IDs in tab order', () => {
+    expect(ALL_PAGES).toEqual([
+      'home',
+      'spending',
+      'savings',
+      'mortgage',
+      'rewards',
+      'profile',
+    ])
   })
 
   it('defaults to home and tracks forward/back tab index transitions', () => {

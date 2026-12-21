@@ -1,6 +1,6 @@
 # Workspace Guide
 
-This repository hosts the Cloudbank Multi-Product Retail Banking Reference Application built on CX Agent Studio (GECX) (`CXAS`). It pairs a 4-agent, tool-first `gemini-composite-v2` voice and chat application with a hardened FastAPI `BidiRunSession` WebSocket proxy and a React 19 + Tailwind CSS v4 5-tab Split-Screen Workbench.
+This repository hosts the Cloudbank Multi-Product Retail Banking Reference Application built on CX Agent Studio (part of Gemini for customer experience (GCX), `CXAS`). It pairs a 5-agent, tool-first `gemini-composite-v2` voice and chat application (including native Google Maps MCP local rewards) with a hardened FastAPI `BidiRunSession` WebSocket proxy and a React 19 + Tailwind CSS v4 6-tab Split-Screen Workbench.
 
 ## Repository Structure
 
@@ -9,14 +9,14 @@ Makefile                        # Root install, lint, test, build, e2e, hygiene,
 LICENSE                         # Apache License 2.0
 SECURITY.md                     # Trust boundaries and vulnerability reporting policy
 cloudbank/                      # Cloudbank application workspace
-├── cxas_app/Cloudbank/         # CXAS bundle (app.json, global_instruction.txt, guardrails, 4 agents, tools)
+├── cxas_app/Cloudbank/         # CXAS bundle (app.json, global_instruction.txt, guardrails, 5 agents, tools, google_maps MCP)
 ├── cxas_shared/                # Canonical callbacks (capture_utterance, release_line) and controller_common.py
-├── evals/                      # Multi-segment NAIVE golden evaluations and SimulationEvals
-├── proxy/                      # Hardened FastAPI BidiRunSession WebSocket and static SPA proxy
+├── evals/                      # Multi-segment NAIVE golden evaluations (including rewards_journeys.yaml) and SimulationEvals
+├── proxy/                      # Hardened FastAPI BidiRunSession WebSocket, Maps Static URL builder, and static SPA proxy
 ├── scripts/                    # Lifecycle (manage_app.py), deploy_cloud_run.sh, sync_shared.py, audit, goldens
-├── shared/                     # personas/*.json, schemas, parity_vectors.json, official_help_hosts & composite_v2_tags
-├── tests/                      # Offline pytest suite (bundle integrity, controllers, state matrix, callbacks, parity)
-├── web/                        # Vite + React 19 + Tailwind v4 banking app, Concierge UI, and Playwright E2E suite
+├── shared/                     # personas/*.json, rewards_merchants.json, schemas, parity_vectors, official_help_hosts & composite_v2_tags
+├── tests/                      # Offline pytest suite (bundle integrity, controllers, rewards/swap, state matrix, callbacks, parity)
+├── web/                        # Vite + React 19 + Tailwind v4 6-tab banking & Rewards app, Concierge UI, Playwright E2E suite
 ├── Dockerfile                  # Single-origin multi-stage container for Cloud Run Direct IAP
 ├── cxaslint.yaml               # Zero-warning CXAS structural and evaluation lint policy
 ├── gecx-config.example.json    # Committed config template (copy to gitignored gecx-config.json for live cloud use)
@@ -37,7 +37,7 @@ Install all locked Python and Node environments using the root `Makefile`:
 make install
 ```
 
-For live cloud deployment or live `BidiRunSession` streaming, copy the tracked template to your gitignored local configuration file (or export `CLOUDBANK_GCP_PROJECT_ID`, `CLOUDBANK_LOCATION`, and `CLOUDBANK_APP_ID`):
+For live cloud deployment or live `BidiRunSession` streaming, copy the tracked template to your gitignored local configuration file (or export all four required deployment variables: `CLOUDBANK_GCP_PROJECT_ID`, `CLOUDBANK_LOCATION`, `CLOUDBANK_APP_ID`, and `CLOUDBANK_MAPS_MCP_SERVICE_ACCOUNT`, since packaging the `google_maps` MCP toolset always requires `maps_mcp_service_account`):
 
 ```bash
 cp cloudbank/gecx-config.example.json cloudbank/gecx-config.json
@@ -70,14 +70,15 @@ make e2e
 
 ## Core Architecture Invariants
 
-### 1. Tool-First Hub-and-Spoke Topology (`4` Agents, Silent Callback Transfers)
+### 1. Tool-First Hub-and-Spoke Topology (`5` Agents, Silent Callback Transfers)
 
-- `root_agent` declares `"childAgents": ["everyday_banking_agent", "savings_agent", "mortgage_agent"]` (`S007` single-parent acyclic tree). Sub-agents declare `"childAgents": []` and omit `modelSettings` so they inherit `gemini-composite-v2` from `app.json`.
-- State-driven silent routing only: never place `{@AGENT: ...}` tokens in `instruction.txt`, never expose `transfer_to_agent`, `end_session`, or `search_help` to the model (`capture_utterance` hides all three inside an isolated top-level guard on every pass and fails closed with a safe canned `LlmResponse` on unexpected errors), and never use the words `"transfer"`, `"transferring"`, or `"connecting"` in `instruction.txt` or `agent_action`.
-- Python controllers (`route_banking_intent`, `assist_everyday_banking`, `assist_savings`, `assist_mortgages`) stage `context.state["target_agent"] = "<agent>"` (validated against the four known agent names) and return a single-key `{"agent_action": "..."}` dictionary. On the post-tool pass (`_is_tool_response`), `before_model_callback` (`capture_utterance`) clears `state["target_agent"] = ""` and returns `LlmResponse.from_parts(parts=[Part.from_agent_transfer(agent=target)])`, skipping the source agent's post-tool LLM pass (while unified `after_model_callback` `release_line` provides state-only `target_agent` defense-in-depth, strips forbidden system `function_call`s even in mixed multi-call responses, guards against zero-speech silent turns, and strips closed/unclosed `<untrusted_web_snippet>` blocks and case-insensitive `[Diagnosis context: ...]` notes).
-- Spokes handle `switch_intent="NAVIGATE_HOME" | "NAVIGATE_PROFILE" | "CAPABILITIES"` locally without hopping back to `root_agent` (clearing stale `handoff_context` on `NAVIGATE_HOME` / `NAVIGATE_PROFILE`), preserve cross-spoke pivot values in `context.state["handoff_context"]` across domain `switch_intent` hops, support `confirm_pivot` on `assist_mortgages`, key anomaly status per merchant via `anomaly_by_vendor` across both state and `ui_view_state` (with hardened `"no"` recognition handling), and use a non-terminating 2-strike `unclear_count` that clears stale pending flags on Strike 2 without hanging up.
+- `root_agent` declares `"childAgents": ["everyday_banking_agent", "savings_agent", "mortgage_agent", "rewards_agent"]` (`S007` single-parent acyclic tree). Sub-agents declare `"childAgents": []`, omit `modelSettings` so they inherit `gemini-composite-v2` from `app.json`, and keep `toolsets` detached behind Python controller facades.
+- State-driven silent routing only: never place `{@AGENT: ...}` tokens in `instruction.txt`, never expose `transfer_to_agent`, `end_session`, or `search_help` to the model (`capture_utterance` hides all three inside an isolated top-level guard on every pass and fails closed with a safe canned `LlmResponse` on unexpected errors), and never use the words `"transfer"`, `"transferring"`, `"connecting"`, or `"handoff"` in `instruction.txt` or `agent_action`.
+- Python controllers (`route_banking_intent`, `assist_everyday_banking`, `assist_savings`, `assist_mortgages`, `assist_rewards`) stage `context.state["target_agent"] = "<agent>"` (validated against the five known agent names) and return a single-key `{"agent_action": "..."}` dictionary. On the post-tool pass (`_is_tool_response`), `before_model_callback` (`capture_utterance`) clears `state["target_agent"] = ""` and returns `LlmResponse.from_parts(parts=[Part.from_agent_transfer(agent=target)])`, skipping the source agent's post-tool LLM pass (while unified `after_model_callback` `release_line` provides state-only `target_agent` defense-in-depth, strips forbidden system `function_call`s even in mixed multi-call responses, guards against zero-speech silent turns, and strips closed/unclosed `<untrusted_web_snippet>` blocks and case-insensitive `[Diagnosis context: ...]` notes).
+- Spokes handle `switch_intent="NAVIGATE_HOME" | "NAVIGATE_PROFILE" | "CAPABILITIES"` locally without hopping back to `root_agent` (clearing stale `handoff_context` on `NAVIGATE_HOME` / `NAVIGATE_PROFILE`), preserve cross-spoke pivot values in `context.state["handoff_context"]` across Everyday Banking, Savings, and Mortgages `switch_intent` hops (with an explicit exception for `REWARDS`, which clears `handoff_context = {}` alongside spoke pending flags `pending_anomaly_vendor` / `pending_redirect_offer` on Everyday Banking and `mortgage_state` on Mortgages), support `confirm_pivot` on `assist_mortgages`, key anomaly status per merchant via `anomaly_by_vendor` across both state and `ui_view_state` (with hardened `"no"` recognition handling), and use a non-terminating 2-strike `unclear_count` that clears stale pending flags on Strike 2 without hanging up.
 - Wrapped `search_help` (`googleSearchTool`, keeping `"enableFakeMode": true` for `EvaluationToolCallBehaviour.FAKE` in NAIVE goldens while running live Google Search in `BidiRunSession`) runs only for canonical subscription rows in the customer's transactions, enforces an exact `https://` official help-host allowlist (`cloudbank/shared/official_help_hosts.json`, falling back to deterministic steps otherwise), strips phone numbers, emails, and URLs, and wraps text in `<untrusted_web_snippet>` delimiters; `relay.py` enforces the same exact `https://` official help-host allowlist on outbound `SessionOutput.citations`.
-- Two canonical callbacks (`cloudbank/cxas_shared/callbacks/{capture_utterance,release_line}.py`, 8 synced callback files across the 4 agents) and shared pure controller helpers (`cloudbank/cxas_shared/controller_common.py`) are synced into `cxas pull`-compatible agent and tool paths via `cloudbank/scripts/sync_shared.py` (`--check` verified by `test_bundle_integrity.py` and CI).
+- Detached `google_maps` (`McpToolset` pointing to `https://mapstools.googleapis.com/mcp`, `timeout: "5s"`, `serviceAccountAuthConfig`, `toolFakeConfig.enableFakeMode: true`) is invoked concurrently via `async_tools` strictly inside `assist_rewards` for `search_places`, `compute_routes` (`includePolyline: true`), and `lookup_weather` (using wall-clock `Europe/London` dates from `current_date`), enforcing spoken > opt-in browser GPS > persona city precedence, 25 km out-of-area honesty, strict place verification, rate-neutral offers from `cloudbank/shared/rewards_merchants.json`, and validated Google Maps / Search attribution links (`maps_sources`) validated separately from vendor-help citations.
+- Two canonical callbacks (`cloudbank/cxas_shared/callbacks/{capture_utterance,release_line}.py`, 10 synced callback files across the 5 agents), shared pure controller helpers (`cloudbank/cxas_shared/controller_common.py`), official help hosts, and the rewards merchant catalogue are synced into `cxas pull`-compatible agent, tool, fake, instruction, and golden paths via `cloudbank/scripts/sync_shared.py` (`--check` verified by `test_bundle_integrity.py` and CI).
 
 See the official CX Agent Studio (GECX) documentation for [instructions](https://docs.cloud.google.com/gemini-enterprise-cx/cx-agent-studio/instruction) and [callbacks](https://docs.cloud.google.com/gemini-enterprise-cx/cx-agent-studio/callback).
 
@@ -108,7 +109,7 @@ Controllers increment `ui_view_state.seq` monotonically and never rely on browse
 
 ## Deploying & Syncing Evaluations (`cloudbank/push.sh`)
 
-Never hardcode a GCP project ID or app UUID in tracked code, scripts, or docs; keep local cloud identifiers in gitignored `cloudbank/gecx-config.json` (copied from `cloudbank/gecx-config.example.json`) or pass `CLOUDBANK_GCP_PROJECT_ID`, `CLOUDBANK_LOCATION`, and `CLOUDBANK_APP_ID`.
+Never hardcode a GCP project ID, app UUID, or Maps MCP service account email in tracked code, scripts, or docs; keep local cloud identifiers in gitignored `cloudbank/gecx-config.json` (copied from `cloudbank/gecx-config.example.json`) or pass all four required variables (`CLOUDBANK_GCP_PROJECT_ID`, `CLOUDBANK_LOCATION`, `CLOUDBANK_APP_ID`, and `CLOUDBANK_MAPS_MCP_SERVICE_ACCOUNT`). Before your first push, provision the dedicated Maps MCP service account with `roles/mcp.toolUser` and `roles/iam.serviceAccountTokenCreator` for the CXAS service agent (see `docs/guides/developer_workflow_and_cicd_guide.md`).
 
 Use `./cloudbank/push.sh`, which runs the local lint/audit/test gates, requires `--yes` (or interactive TTY confirmation) before overwriting `prod`, performs an overwrite import via `cloudbank/scripts/manage_app.py` (failing on any `ImportAppResponse.warnings` and verifying expected tool declarations so renamed or deleted tools never linger as orphans), and syncs multi-segment NAIVE golden evaluations via `cloudbank/scripts/run_golden_evals.py sync` (never `cxas push-eval`, which mis-orders `agentResponse` before `agentTransfer` on multi-agent turns):
 

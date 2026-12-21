@@ -1,0 +1,424 @@
+import { use, useMemo, useState } from 'react'
+import { ChevronLeft, ChevronRight, LocateFixed, MapPin, X } from 'lucide-react'
+import { AgentContext } from '../../agent/AgentProvider'
+import { useBankingViewState } from '../../agent/BankingViewStateProvider'
+import type { RewardsViewId } from '../../agent/protocol'
+import { MapsSourcesList } from '../../components/MapsSourcesList'
+import {
+  SegmentedTabPanels,
+  SegmentedTabs,
+  type SegmentedTabItem,
+} from '../../components/SegmentedTabs'
+import {
+  REWARDS_CATALOG,
+  buildManualItinerary,
+  formatOfferSummary,
+  getMerchantById,
+  getMerchantsForCity,
+  getRewardsCityList,
+  haversineMeters,
+  resolveCitySlug,
+  type RewardsCatalog,
+  type RewardsMerchant,
+} from '../../data/rewardsCatalog'
+import { usePersona } from '../../personas/PersonaProvider'
+import { RewardsItineraryView } from './RewardsItineraryView'
+import { RewardsMap } from './RewardsMap'
+import { RewardsOfferList } from './RewardsOfferList'
+
+const REWARDS_TABS: ReadonlyArray<SegmentedTabItem<RewardsViewId>> = [
+  { id: 'nearby', label: 'Nearby Offers' },
+  { id: 'itinerary', label: 'Weekend Itinerary' },
+]
+
+// Matches POST /api/maps/static-url 6-marker ceiling so map pins and list rows stay 1:1 aligned.
+const MAX_VISIBLE_REWARDS_MERCHANTS = 6
+const ORIGIN_RELEVANCE_RADIUS_METERS = 25_000
+
+interface RewardsPageProps {
+  catalog?: RewardsCatalog
+}
+
+export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}) {
+  const { persona } = usePersona()
+  const agent = use(AgentContext)
+  const {
+    rewardsView,
+    rewardsCategory,
+    rewardsCity,
+    rewardsAreaLabel,
+    rewardsLocationSource,
+    rewardsTravelMode,
+    rewardsSampleOffers,
+    rewardsOutOfAreaNote,
+    rewardsMerchantIds,
+    rewardsSelectedMerchantId,
+    rewardsItems,
+    rewardsItineraryLegs,
+    rewardsWeather,
+    rewardsMapsSources,
+    rewardsHasLiveAgentData,
+    setRewardsView,
+    setRewardsCategory,
+    setRewardsCity,
+    selectRewardsMerchant,
+  } = useBankingViewState()
+
+  const [pinOptInGrantId, setPinOptInGrantId] = useState<number | null>(null)
+  const [pageState, setPageState] = useState<{ key: string; page: number }>({
+    key: '',
+    page: 0,
+  })
+
+  const cityList = useMemo(() => getRewardsCityList(catalog), [catalog])
+  const activeCitySlug = useMemo(
+    () => resolveCitySlug(rewardsCity, persona, catalog),
+    [rewardsCity, persona, catalog],
+  )
+  const activeCityMeta = catalog.cities[activeCitySlug]
+  const cityDisplayName = activeCityMeta?.display_name ?? rewardsCity ?? 'Local'
+  const activeAreaLabel = rewardsAreaLabel || activeCityMeta?.area_label || cityDisplayName
+
+  const allDisplayedMerchants = useMemo<RewardsMerchant[]>(() => {
+    if (rewardsHasLiveAgentData) {
+      const resolved: RewardsMerchant[] = []
+      for (const id of rewardsMerchantIds) {
+        const m = getMerchantById(id, catalog)
+        if (m) resolved.push(m)
+      }
+      return resolved
+    }
+    if (rewardsView === 'itinerary') {
+      return buildManualItinerary(activeCitySlug, catalog)
+    }
+    return getMerchantsForCity(activeCitySlug, rewardsCategory, catalog)
+  }, [
+    rewardsHasLiveAgentData,
+    rewardsMerchantIds,
+    rewardsView,
+    activeCitySlug,
+    rewardsCategory,
+    catalog,
+  ])
+
+  const listContextKey = `${rewardsHasLiveAgentData ? 'live' : 'manual'}:${rewardsView}:${activeCitySlug}:${rewardsCategory}:${allDisplayedMerchants.map((m) => m.id).join(',')}`
+  const totalPages = Math.max(
+    1,
+    Math.ceil(allDisplayedMerchants.length / MAX_VISIBLE_REWARDS_MERCHANTS),
+  )
+  const rawPage = pageState.key === listContextKey ? pageState.page : 0
+  const currentPage = Math.min(rawPage, totalPages - 1)
+  const pageStart = currentPage * MAX_VISIBLE_REWARDS_MERCHANTS
+  const visibleMerchants = useMemo(
+    () => allDisplayedMerchants.slice(pageStart, pageStart + MAX_VISIBLE_REWARDS_MERCHANTS),
+    [allDisplayedMerchants, pageStart],
+  )
+
+  const locationStatus = agent?.locationStatus ?? 'unchanged'
+  const locationCoords = agent?.locationCoords ?? null
+  const locationGrantId = agent?.locationGrantId ?? null
+  const locationRequestPending = agent?.locationRequestPending ?? false
+  const locationError = agent?.locationError ?? null
+
+  const activeGrantId =
+    locationStatus === 'set' &&
+    locationCoords !== null &&
+    typeof locationGrantId === 'number' &&
+    locationGrantId > 0
+      ? locationGrantId
+      : null
+
+  // Only offer the optional approximate map pin when browser location applies to the viewed area
+  // (requiring 25 km proximity for both live browser-origin views and manual browsing).
+  const isWithinViewedArea =
+    locationCoords !== null &&
+    (visibleMerchants.length > 0
+      ? visibleMerchants.some(
+          (m) =>
+            haversineMeters(locationCoords.lat, locationCoords.lng, m.lat, m.lng) <=
+            ORIGIN_RELEVANCE_RADIUS_METERS,
+        )
+      : activeCityMeta
+        ? haversineMeters(
+            locationCoords.lat,
+            locationCoords.lng,
+            activeCityMeta.center_lat,
+            activeCityMeta.center_lng,
+          ) <= ORIGIN_RELEVANCE_RADIUS_METERS
+        : false)
+
+  const isOriginRelevantToViewedArea =
+    activeGrantId !== null &&
+    (!rewardsHasLiveAgentData || rewardsLocationSource === 'browser') &&
+    isWithinViewedArea
+
+  const showOriginPin =
+    isOriginRelevantToViewedArea &&
+    activeGrantId !== null &&
+    pinOptInGrantId === activeGrantId
+
+  const hasLiveRoutes = Object.keys(rewardsItems).length > 0 || rewardsItineraryLegs.length > 0
+  const isSampleOffers = rewardsHasLiveAgentData
+    ? rewardsSampleOffers
+    : catalog.catalog_mode === 'sample_demo'
+  const offerSummary = formatOfferSummary(catalog, allDisplayedMerchants)
+
+  return (
+    <div className="pb-6">
+      {/* Editorial Page Header */}
+      <div className="pt-4 pb-3 border-b border-brand-divider">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-[0.6875rem] uppercase tracking-[0.08em] text-brand-muted font-medium">
+            {activeAreaLabel}
+          </div>
+          {isSampleOffers && (
+            <span
+              data-testid="rewards-sample-badge"
+              className="text-[0.6875rem] font-semibold text-brand-gold-text"
+            >
+              {offerSummary} (illustrative, not redeemable)
+            </span>
+          )}
+        </div>
+        <h1
+          tabIndex={-1}
+          className="text-[1.5rem] font-bold tracking-[-0.02em] text-brand-text mt-1 leading-tight"
+        >
+          Local Rewards
+        </h1>
+
+        {/* Opt-in, informed, revocable browser geolocation control */}
+        {agent?.requestBrowserLocation && agent.clearBrowserLocation && (
+          <div className="mt-3 space-y-2" data-testid="rewards-location-bar">
+            <div className="flex flex-wrap items-center gap-2">
+              {locationStatus === 'set' ? (
+                <>
+                  <button
+                    type="button"
+                    data-testid="use-my-location-btn"
+                    disabled={locationRequestPending}
+                    onClick={agent.requestBrowserLocation}
+                    className="min-h-11 inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-brand-green bg-[#faf9f6] text-[0.75rem] font-semibold text-brand-green hover:bg-white transition-colors disabled:opacity-50"
+                  >
+                    <LocateFixed size={14} aria-hidden="true" />
+                    <span>
+                      {locationRequestPending ? 'Updating location…' : 'Update location'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="clear-location-btn"
+                    onClick={() => {
+                      setPinOptInGrantId(null)
+                      agent.clearBrowserLocation?.()
+                    }}
+                    className="min-h-11 inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-brand-border-strong bg-white text-[0.75rem] font-medium text-brand-text hover:border-brand-green transition-colors"
+                  >
+                    <X size={13} aria-hidden="true" />
+                    <span>Clear location</span>
+                  </button>
+                  {isOriginRelevantToViewedArea && activeGrantId !== null && (
+                    <button
+                      type="button"
+                      data-testid="toggle-origin-pin-btn"
+                      aria-pressed={showOriginPin}
+                      onClick={() =>
+                        setPinOptInGrantId((prev) =>
+                          prev === activeGrantId ? null : activeGrantId,
+                        )
+                      }
+                      className={
+                        'min-h-11 inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-[0.75rem] font-medium transition-colors ' +
+                        (showOriginPin
+                          ? 'border-brand-green bg-brand-green text-white'
+                          : 'border-brand-border-strong bg-white text-brand-text hover:border-brand-green')
+                      }
+                    >
+                      <MapPin size={13} aria-hidden="true" />
+                      <span>
+                        {showOriginPin
+                          ? 'Approximate map pin: On (~110 m)'
+                          : 'Show approximate pin on map (~110 m)'}
+                      </span>
+                    </button>
+                  )}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="use-my-location-btn"
+                  disabled={locationRequestPending}
+                  onClick={agent.requestBrowserLocation}
+                  className="min-h-11 inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-brand-border-strong bg-[#faf9f6] text-[0.75rem] font-semibold text-brand-green hover:bg-white hover:border-brand-green transition-colors disabled:opacity-50"
+                >
+                  <LocateFixed size={14} aria-hidden="true" />
+                  <span>{locationRequestPending ? 'Locating…' : 'Use my location'}</span>
+                </button>
+              )}
+            </div>
+            <p
+              data-testid="rewards-location-disclosure"
+              className="text-[0.75rem] text-brand-muted leading-snug"
+            >
+              {locationStatus === 'set'
+                ? 'Sharing your browser location with the Cloudbank concierge and Google Maps for this session to find nearby venues and routes. Your approximate map pin stays off unless enabled above. Clear anytime or name any UK area in chat.'
+                : 'Optional for this session: share your browser location with the Cloudbank concierge and Google Maps to find nearby venues and routes. Your approximate map pin stays off unless you enable it. Clear anytime or name any UK area in chat.'}
+            </p>
+            {locationError && (
+              <p
+                role="status"
+                data-testid="rewards-location-error"
+                className="text-[0.75rem] text-brand-danger leading-snug"
+              >
+                {locationError}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Dynamic city switcher from active rewards_merchants.json */}
+        {cityList.length > 1 && (
+          <div
+            role="group"
+            aria-label="Choose a participating city"
+            className="mt-3 flex flex-wrap gap-1.5"
+          >
+            {cityList.map(({ slug, meta }) => {
+              const active = slug === activeCitySlug
+              return (
+                <button
+                  key={slug}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setRewardsCity(meta.display_name)}
+                  className={
+                    'min-h-11 px-3 py-2 rounded-lg border text-[0.75rem] font-medium transition-colors ' +
+                    (active
+                      ? 'border-brand-green bg-[#faf9f6] text-brand-green font-semibold'
+                      : 'border-brand-divider bg-white text-brand-muted hover:text-brand-text hover:border-brand-border-strong')
+                  }
+                >
+                  {meta.display_name}
+                </button>
+              )
+            })}
+          </div>
+        )}
+
+        {/* Segmented toggle: Nearby Offers vs Weekend Itinerary */}
+        <SegmentedTabs
+          idPrefix="rewards"
+          ariaLabel="Local rewards view"
+          tabs={REWARDS_TABS}
+          activeId={rewardsView}
+          onSelect={setRewardsView}
+        />
+      </div>
+
+      {/* Out-of-area guidance note */}
+      {rewardsOutOfAreaNote && (
+        <div
+          role="status"
+          data-testid="rewards-out-of-area-note"
+          className="py-3 border-b border-brand-divider text-[0.8125rem] text-brand-text leading-snug"
+        >
+          {rewardsOutOfAreaNote}
+        </div>
+      )}
+
+      {/* Map (direct Google Static Map when configured, editorial SVG fallback otherwise) */}
+      <RewardsMap
+        merchants={visibleMerchants}
+        mode={rewardsView}
+        travelMode={rewardsTravelMode}
+        itineraryLegs={rewardsItineraryLegs}
+        selectedMerchantId={rewardsSelectedMerchantId}
+        originCoords={locationCoords}
+        showOriginPin={showOriginPin}
+        areaLabel={activeAreaLabel}
+        hasLiveRoutes={hasLiveRoutes}
+      />
+
+      {/* Active view panel */}
+      <SegmentedTabPanels
+        idPrefix="rewards"
+        tabs={REWARDS_TABS}
+        activeId={rewardsView}
+        renderPanel={(tabId) =>
+          tabId === 'itinerary' ? (
+            <RewardsItineraryView
+              stops={visibleMerchants}
+              itemsById={rewardsItems}
+              legs={rewardsItineraryLegs}
+              weather={rewardsWeather}
+              selectedMerchantId={rewardsSelectedMerchantId}
+              onSelectMerchant={selectRewardsMerchant}
+              sampleOffers={isSampleOffers}
+              cityDisplayName={cityDisplayName}
+            />
+          ) : (
+            <RewardsOfferList
+              merchants={visibleMerchants}
+              itemsById={rewardsItems}
+              activeCategory={rewardsCategory}
+              onSelectCategory={setRewardsCategory}
+              selectedMerchantId={rewardsSelectedMerchantId}
+              onSelectMerchant={selectRewardsMerchant}
+              travelMode={rewardsTravelMode}
+              sampleOffers={isSampleOffers}
+              cityDisplayName={cityDisplayName}
+            />
+          )
+        }
+      />
+
+      {/* Consistent pagination when a city has more than 6 venues so list rows and map pins stay 1:1 aligned */}
+      {totalPages > 1 && (
+        <div
+          data-testid="rewards-pagination"
+          className="mt-3 pt-2 flex flex-wrap items-center justify-between gap-2 text-[0.75rem] text-brand-muted"
+        >
+          <span className="tabular-nums">
+            Showing {pageStart + 1}–{pageStart + visibleMerchants.length} of{' '}
+            {allDisplayedMerchants.length} venues
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={currentPage <= 0}
+              onClick={() =>
+                setPageState({ key: listContextKey, page: Math.max(0, currentPage - 1) })
+              }
+              className="min-h-11 inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-brand-border-strong bg-white text-[0.75rem] font-medium text-brand-text hover:border-brand-green disabled:opacity-40"
+            >
+              <ChevronLeft size={14} aria-hidden="true" />
+              <span>Previous</span>
+            </button>
+            <button
+              type="button"
+              disabled={currentPage >= totalPages - 1}
+              onClick={() =>
+                setPageState({
+                  key: listContextKey,
+                  page: Math.min(totalPages - 1, currentPage + 1),
+                })
+              }
+              className="min-h-11 inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-brand-border-strong bg-white text-[0.75rem] font-medium text-brand-text hover:border-brand-green disabled:opacity-40"
+            >
+              <span>Next</span>
+              <ChevronRight size={14} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Persistent Google Maps attribution disclosure & source links on the Rewards surface */}
+      <MapsSourcesList
+        sources={rewardsMapsSources}
+        testId="rewards-page-maps-sources"
+        className="mt-4 pt-3 border-t border-brand-divider space-y-2"
+        disclosureText="Live venue hours, walking routes, and weather may use Google Maps data. Review the linked sources below."
+      />
+    </div>
+  )
+}

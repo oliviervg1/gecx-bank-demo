@@ -1,0 +1,9 @@
+{
+  "name": "assist_rewards",
+  "displayName": "assist_rewards",
+  "pythonFunction": {
+    "name": "assist_rewards",
+    "pythonCode": "tools/assist_rewards/python_function/python_code.py",
+    "description": "Find participating local partner offers nearby, build weekend high street itineraries with live Google Maps walking routes, opening hours, and weather, explain offer sources, and synchronise the Rewards screen."
+  }
+}

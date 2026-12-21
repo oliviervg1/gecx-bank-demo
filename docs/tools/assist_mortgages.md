@@ -19,7 +19,8 @@ Core invariants:
 ```mermaid
 flowchart TD
     Entry["assist_mortgages(query_type, monthly_overpayment, lump_sum_overpayment, confirm_pivot, switch_intent)"] --> Switch{"switch_intent != ''?"}
-    Switch -->|"EVERYDAY_BANKING / SAVINGS"| Stage["Preserve handoff_context and stage target_agent (with loop guard)"]
+    Switch -->|"EVERYDAY_BANKING / SAVINGS"| Stage["Preserve handoff_context, clear mortgage_state, and stage target_agent (with loop guard)"]
+    Switch -->|"REWARDS"| RewardsStage["Clear handoff_context = {} and mortgage_state = {}, stage target_agent = rewards_agent"]
     Switch -->|"NAVIGATE_HOME / NAVIGATE_PROFILE / CAPABILITIES / FAREWELL"| LocalNav["_handle_switch_intent() locally + clear pending_savings_pivot"]
     Switch -->|"Empty"| PivotReply{"pending_savings_pivot and confirm_pivot in (yes, no)?"}
     PivotReply -->|"yes"| ToSav["Clear pending_savings_pivot and stage savings_agent"]
@@ -53,6 +54,7 @@ def assist_mortgages(
         "",
         "EVERYDAY_BANKING",
         "SAVINGS",
+        "REWARDS",
         "NAVIGATE_HOME",
         "NAVIGATE_PROFILE",
         "CAPABILITIES",
@@ -67,7 +69,7 @@ def assist_mortgages(
 | `monthly_overpayment` | `float` | No (default `0.0`) | Proposed extra monthly overpayment in pounds spoken by the caller, or `0.0` when omitted. |
 | `lump_sum_overpayment` | `float` | No (default `0.0`) | Proposed one-off lump-sum overpayment in pounds spoken by the caller, or `0.0` when omitted. |
 | `confirm_pivot` | `Literal["", "yes", "no"]` | No (default `""`) | `"yes"` to accept the First Home Deposit savings projection offer for renters, `"no"` to decline cleanly, or `""` otherwise. |
-| `switch_intent` | `Literal[...]` | No (default `""`) | Cross-product pivot or local navigation (`"EVERYDAY_BANKING"`, `"SAVINGS"`, `"NAVIGATE_HOME"`, `"NAVIGATE_PROFILE"`, `"CAPABILITIES"`, `"FAREWELL"`). |
+| `switch_intent` | `Literal[...]` | No (default `""`) | Cross-product pivot or local navigation (`"EVERYDAY_BANKING"`, `"SAVINGS"`, `"REWARDS"`, `"NAVIGATE_HOME"`, `"NAVIGATE_PROFILE"`, `"CAPABILITIES"`, `"FAREWELL"`). |
 
 ## 4. Sub-Flow Details & Session State Reads/Writes
 
@@ -85,11 +87,11 @@ def assist_mortgages(
 | Variable | Direction | Purpose |
 | :--- | :--- | :--- |
 | `customer_snapshot` | Read | Reads `mortgage` (when homeowner) or `user.annual_income_pence` + `savings` (when renter). |
-| `handoff_context` | Read / Write | Preserved across `switch_intent` hops; consumed for default monthly overpayment and cleared to `{}` on local turns. |
+| `handoff_context` | Read / Write | Preserved across `EVERYDAY_BANKING` / `SAVINGS` hops; cleared to `{}` on `REWARDS` pivots, `NAVIGATE_HOME` / `NAVIGATE_PROFILE`, and local turns (consumed for default monthly overpayment first). |
 | `demo_date` / `first_name` | Read | Resolves clamped next monthly payment date and personalises farewells. |
 | `pass_count` | Read | Bounds cross-spoke pivots (`int(pass_count) > 4` stops ping-pong loops). |
-| `mortgage_state` | Read / Write | Tracks `pending_savings_pivot` for renter deposit-timeline follow-up turns. |
+| `mortgage_state` | Read / Write | Tracks `pending_savings_pivot` for renter deposit-timeline follow-up turns; cleared to `{}` on all cross-spoke pivots (`EVERYDAY_BANKING`, `SAVINGS`, `REWARDS`). |
 | `ui_view_state` | Read / Write | Emits `{page: "mortgage", subview, monthly_overpayment_pence?, lump_sum_overpayment_pence?}` (or `home`/`profile`). |
-| `target_agent` | Write | Stages `everyday_banking_agent` or `savings_agent` on cross-spoke pivots. |
+| `target_agent` | Write | Stages `everyday_banking_agent`, `savings_agent`, or `rewards_agent` on cross-spoke pivots. |
 | `unclear_count` | Read / Write | Shared 2-strike non-terminating unclear counter (incremented on unmatched pending turns as well). |
 | `call_complete` / `escalation_reason` | Write | Set on `switch_intent="FAREWELL"`. |

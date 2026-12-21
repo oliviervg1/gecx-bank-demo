@@ -5,6 +5,8 @@ import wsProtocolSchema from '../../../shared/ws_protocol.schema.json'
 import {
   MAX_AUDIO_B64_LEN,
   MAX_CLIENT_TEXT_CHARS,
+  isAllowedMapsAttributionUrl,
+  isAllowedMapsLinkUrl,
   parseServerMsg,
   parseUiViewStatePayload,
   serializeClientMsg,
@@ -45,6 +47,9 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
       }),
       { type: 'audio', data: 'AAAA' },
       { type: 'text', text: 'Show my savings pot' },
+      { type: 'location', lat: 53.4824, lng: -2.2356 },
+      { type: 'location', lat: 53.4824, lng: -2.2356, resetOverride: true },
+      { type: 'location', lat: null, lng: null },
       { type: 'stop' },
     ]
 
@@ -226,5 +231,140 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
     )
     expect(resumed.sessionId).toBe('sess-goaway')
     expect(resumed.lastUiSeq).toBe(5)
+  })
+
+  it('parses full rewards ui_view_state payloads, validates Maps URL allowlists, and rejects malformed ClientLocation frames', () => {
+    const rewardsState = parseUiViewStatePayload({
+      seq: 5,
+      page: 'rewards',
+      rewards_view: 'itinerary',
+      rewards_category: 'all',
+      rewards_city: 'Manchester',
+      rewards_area_label: 'Northern Quarter, Manchester',
+      rewards_location_source: 'browser',
+      rewards_travel_mode: 'WALK',
+      rewards_sample_offers: true,
+      rewards_merchant_ids: ['manchester-chapter-one-books', 'manchester-frog-flowers'],
+      rewards_selected_merchant_id: 'manchester-chapter-one-books',
+      rewards_items: {
+        'manchester-chapter-one-books': {
+          distance_meters: 190,
+          duration_minutes: 3,
+          distance_status: 'live',
+          hours_text: 'Open Saturday 09:00-19:00',
+          hours_status: 'verified',
+          maps_uri: 'https://maps.google.com/?cid=1234567890',
+        },
+      },
+      rewards_itinerary_legs: [
+        {
+          from_id: 'manchester-chapter-one-books',
+          to_id: 'manchester-frog-flowers',
+          distance_meters: 290,
+          duration_minutes: 4,
+          distance_status: 'live',
+          encoded_polyline: '_p~iF~ps|U_ulLnnqC',
+        },
+      ],
+      rewards_weather: {
+        summary: 'Light rain',
+        temp_c: 11,
+        rain_chance_pct: 60,
+        precip_type: 'rain',
+        is_daily_high: true,
+        date_label: 'Saturday',
+        indoor_hint: 'All stops are indoors.',
+      },
+      maps_sources: [
+        {
+          title: 'Chapter One Books on Google Maps',
+          uri: 'https://maps.google.com/?cid=1234567890',
+          kind: 'place',
+        },
+        {
+          title: 'Weather on Google Search',
+          uri: 'https://www.google.com/search?q=weather+Manchester',
+          kind: 'weather',
+        },
+      ],
+    })
+    expect(
+      validateServer({ type: 'ui_state', tier: 1, state: rewardsState }),
+      ajv.errorsText(validateServer.errors),
+    ).toBe(true)
+
+    expect(isAllowedMapsLinkUrl('https://maps.google.com/?cid=1234567890')).toBe(true)
+    expect(isAllowedMapsLinkUrl('https://www.google.com/search?q=weather+Manchester')).toBe(false)
+    expect(isAllowedMapsAttributionUrl('https://www.google.com/search?q=weather+Manchester')).toBe(
+      true,
+    )
+    expect(isAllowedMapsAttributionUrl('https://www.google.com/maps#frag1234567890')).toBe(false)
+    expect(isAllowedMapsAttributionUrl('https://evil.example/maps/?cid=1234567890')).toBe(false)
+
+    expect(() =>
+      parseUiViewStatePayload({
+        seq: 5,
+        page: 'rewards',
+        rewards_weather: {
+          summary: 'Light snow',
+          temp_c: 1,
+          rain_chance_pct: 80,
+          precip_type: 'tornado',
+          date_label: 'Saturday',
+          indoor_hint: 'All stops are indoors.',
+        },
+      }),
+    ).toThrow(/precip_type/)
+    expect(() =>
+      parseUiViewStatePayload({
+        seq: 5,
+        page: 'rewards',
+        rewards_weather: {
+          summary: 'Light snow',
+          temp_c: 1,
+          rain_chance_pct: 80,
+          is_daily_high: 'true',
+          date_label: 'Saturday',
+          indoor_hint: 'All stops are indoors.',
+        },
+      }),
+    ).toThrow(/is_daily_high/)
+
+    expect(() =>
+      parseUiViewStatePayload({
+        seq: 6,
+        page: 'rewards',
+        rewards_items: {
+          'manchester-chapter-one-books': {
+            distance_meters: 190.5,
+            duration_minutes: 3,
+            distance_status: 'live',
+            hours_text: 'Open',
+            hours_status: 'verified',
+          },
+        },
+      }),
+    ).toThrow(/distance_meters/)
+
+    expect(() =>
+      parseUiViewStatePayload({
+        seq: 7,
+        page: 'rewards',
+        maps_sources: [
+          {
+            title: 'Bad',
+            uri: 'https://evil.example/maps/?cid=1234567890',
+            kind: 'place',
+          },
+        ],
+      }),
+    ).toThrow(/maps_sources/)
+
+    expect(() => serializeClientMsg({ type: 'location', lat: 53.48, lng: null })).toThrow(
+      /location frame/,
+    )
+    expect(() => serializeClientMsg({ type: 'location', lat: 95, lng: 0 })).toThrow(
+      /location frame/,
+    )
   })
 })

@@ -614,4 +614,536 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       'Your KFC Bristol charge was confirmed.',
     )
   })
+
+  it('infers rewards_agent and attaches maps_sources across Tier 1 (before text), Tier 2 (after non-partial text), Tier 3, and clears pending on interrupt', () => {
+    const ready = connectedReadyState('sess-rewards')
+    const placeSource = {
+      title: 'Venue on Google Maps',
+      uri: 'https://maps.google.com/?cid=1234567890',
+      kind: 'place' as const,
+    }
+    const weatherSource = {
+      title: 'Weather on Google Search',
+      uri: 'https://www.google.com/search?q=weather+Manchester',
+      kind: 'weather' as const,
+    }
+
+    // 1. Tier 1 arrives BEFORE assistant text -> stashed in pendingMapsSources -> attached on first text chunk
+    const tier1Early = step(
+      ready,
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'Offers nearby?' },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: {
+          type: 'ui_state',
+          tier: 1,
+          state: { seq: 1, page: 'rewards', maps_sources: [placeSource] },
+        },
+      },
+    ).state
+    expect(tier1Early.activeAgentName).toBe('rewards_agent')
+    expect(tier1Early.pendingMapsSources).toEqual([placeSource])
+
+    const tier1WithText = step(
+      tier1Early,
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Here are offers nearby.', partial: false },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 1 } },
+    ).state
+    expect(tier1WithText.turns[1]?.mapsSources).toEqual([placeSource])
+    expect(tier1WithText.pendingMapsSources).toBeNull()
+
+    // 2. Tier 2 arrives AFTER a non-partial assistant text chunk -> MUST attach directly (never dropped!)
+    const tier2AfterNonPartial = step(
+      tier1WithText,
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'Weekend plan?' },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Here is a weekend itinerary.', partial: false },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: {
+          type: 'ui_state',
+          tier: 2,
+          state: {
+            seq: 2,
+            page: 'rewards',
+            rewards_view: 'itinerary',
+            maps_sources: [placeSource, weatherSource],
+          },
+        },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 2 } },
+    ).state
+    expect(tier2AfterNonPartial.turns[3]?.mapsSources).toEqual([placeSource, weatherSource])
+
+    // 3. Tier 3 arrives on turnCompleted after text -> attaches cleanly
+    const tier3Late = step(
+      tier2AfterNonPartial,
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'Florists?' },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Here are florists.', partial: true },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: {
+          type: 'ui_state',
+          tier: 3,
+          state: { seq: 3, page: 'rewards', maps_sources: [placeSource] },
+        },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 3 } },
+    ).state
+    expect(tier3Late.turns[5]?.mapsSources).toEqual([placeSource])
+
+    // 4. Early pendingMapsSources is cleared on interrupt so it does not leak onto a later turn
+    const interrupted = step(
+      tier3Late,
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'Interrupted turn' },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: {
+          type: 'ui_state',
+          tier: 1,
+          state: { seq: 4, page: 'rewards', maps_sources: [placeSource] },
+        },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'interrupt' } },
+    ).state
+    expect(interrupted.pendingMapsSources).toBeNull()
+    expect(interrupted.currentResponseHasAssistantTurn).toBe(false)
+  })
+
+  it('replays active location or pending revocation on verified same-session resume strictly BEFORE queued text', () => {
+    const ready = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-loc-order' } },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+    ).state
+
+    // GoAway -> clear while connecting -> submit text -> verified same-ID resume replays revoke BEFORE text
+    const queued = step(
+      ready,
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'go_away', sessionId: 'sess-loc-order' } },
+      { type: 'LOCATION_CLEARED' },
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'Show offers' },
+    )
+    expect(queued.state.locationStatus).toBe('revoked')
+    expect(queued.state.pendingLocationSync).toBe(true)
+
+    const onReady = reduceSessionMachine(queued.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: queued.state.connectionEpoch,
+      msg: { type: 'ready', sessionId: 'sess-loc-order' },
+    })
+    expect(onReady.effects[0]).toEqual({
+      type: 'SEND_CLIENT_LOCATION',
+      lat: null,
+      lng: null,
+    })
+    expect(onReady.effects[1]).toEqual({
+      type: 'SEND_CLIENT_TEXT',
+      text: 'Show offers',
+    })
+    expect(onReady.state.pendingLocationSync).toBe(false)
+
+    // Second verified resume of the same session idempotently replays revocation until superseded
+    const secondGoAway = reduceSessionMachine(onReady.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: onReady.state.connectionEpoch,
+      msg: { type: 'go_away', sessionId: 'sess-loc-order' },
+    })
+    const secondReady = reduceSessionMachine(secondGoAway.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: secondGoAway.state.connectionEpoch,
+      msg: { type: 'ready', sessionId: 'sess-loc-order' },
+    })
+    expect(secondReady.effects[0]).toEqual({
+      type: 'SEND_CLIENT_LOCATION',
+      lat: null,
+      lng: null,
+    })
+  })
+
+  it('treats MIC_DENIED with live session as connected for revoke and flushes LOCATION_SYNC_FAILED before next text or capture (F1)', () => {
+    const micDeniedWithLoc = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-mic' } },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+      { type: 'PTT_PRESS' },
+      { type: 'MIC_DENIED' },
+    ).state
+    expect(micDeniedWithLoc.phase).toBe('error')
+    expect(micDeniedWithLoc.micDenied).toBe(true)
+    expect(micDeniedWithLoc.sessionId).toBe('sess-mic')
+
+    // Clearing in MIC_DENIED sends revoke immediately over the live socket
+    const cleared = reduceSessionMachine(micDeniedWithLoc, { type: 'LOCATION_CLEARED' })
+    expect(cleared.effects).toEqual([{ type: 'SEND_CLIENT_LOCATION', lat: null, lng: null }])
+
+    // If send fails on a closing socket, LOCATION_SYNC_FAILED marks pending so next text flushes revoke FIRST
+    const failed = reduceSessionMachine(cleared.state, { type: 'LOCATION_SYNC_FAILED' })
+    expect(failed.state.pendingLocationSync).toBe(true)
+
+    const textSubmit = reduceSessionMachine(failed.state, {
+      type: 'CLIENT_TEXT_SUBMIT',
+      text: 'Where are offers?',
+    })
+    expect(textSubmit.effects[0]).toEqual({
+      type: 'SEND_CLIENT_LOCATION',
+      lat: null,
+      lng: null,
+    })
+    expect(textSubmit.effects.find((e) => e.type === 'SEND_CLIENT_TEXT')).toEqual({
+      type: 'SEND_CLIENT_TEXT',
+      text: 'Where are offers?',
+    })
+
+    // Same for PTT_PRESS during agentSpeaking / thinking / ready when pendingLocationSync is true
+    const failedWhileSpeaking = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-ptt' } },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'AA==' } },
+      { type: 'LOCATION_CLEARED' },
+      { type: 'LOCATION_SYNC_FAILED' },
+    ).state
+    const bargeIn = reduceSessionMachine(failedWhileSpeaking, { type: 'PTT_PRESS' })
+    expect(bargeIn.effects[0]).toEqual({ type: 'SEND_CLIENT_LOCATION', lat: null, lng: null })
+    expect(bargeIn.effects.some((e) => e.type === 'START_MIC_CAPTURE')).toBe(true)
+  })
+
+  it('clears location consent on termination or replacement sessionId while supporting intentional pre-connect opt-in (F2)', () => {
+    const baseReady = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-1' } },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+    ).state
+
+    // 1. session_expired wipes consent; new session never replays old coords
+    const expired = reduceSessionMachine(baseReady, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'session_expired', message: 'Session paused.' },
+    }).state
+    expect(expired.locationStatus).toBe('unchanged')
+    expect(expired.locationCoords).toBeNull()
+    const afterExpiredReady = step(
+      expired,
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: expired.connectionEpoch + 1, msg: { type: 'ready', sessionId: 'sess-fresh' } },
+    )
+    expect(afterExpiredReady.effects.filter((e) => e.type === 'SEND_CLIENT_LOCATION')).toEqual([])
+
+    // 2. end (both immediate and drainingFarewell) wipes consent
+    const ended = reduceSessionMachine(baseReady, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'end' },
+    }).state
+    expect(ended.locationStatus).toBe('unchanged')
+    expect(ended.locationCoords).toBeNull()
+
+    const draining = step(
+      baseReady,
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'AA==' } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'end' } },
+    ).state
+    expect(draining.phase).toBe('drainingFarewell')
+    expect(draining.locationStatus).toBe('unchanged')
+
+    // 3. Replacement sessionId on ready clears prior session consent and never replays old coords
+    const goAway = reduceSessionMachine(baseReady, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'go_away', sessionId: 'sess-1' },
+    }).state
+    const replaced = reduceSessionMachine(goAway, {
+      type: 'SERVER_MESSAGE',
+      epoch: goAway.connectionEpoch,
+      msg: { type: 'ready', sessionId: 'sess-replacement' },
+    })
+    expect(replaced.state.locationStatus).toBe('unchanged')
+    expect(replaced.state.locationCoords).toBeNull()
+    expect(replaced.effects.filter((e) => e.type === 'SEND_CLIENT_LOCATION')).toEqual([])
+
+    // 4. Intentional new opt-in while connecting binds to the new sessionId and sends on ready
+    const optedInConnecting = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+    ).state
+    const onNewReady = reduceSessionMachine(optedInConnecting, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'ready', sessionId: 'sess-opt-in' },
+    })
+    expect(onNewReady.effects[0]).toEqual({
+      type: 'SEND_CLIENT_LOCATION',
+      lat: 53.4824,
+      lng: -2.2356,
+      resetOverride: true,
+    })
+    expect(onNewReady.state.locationSessionId).toBe('sess-opt-in')
+
+    // 5. Pre-connect opt-in followed by clear before any ready sends nothing
+    const clearedBeforeReady = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+      { type: 'LOCATION_CLEARED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-clean' } },
+    )
+    expect(clearedBeforeReady.state.locationStatus).toBe('unchanged')
+    expect(clearedBeforeReady.effects.filter((e) => e.type === 'SEND_CLIENT_LOCATION')).toEqual([])
+  })
+
+  it('clears locationRequestPending on GoAway/reconnect epoch changes (F3) and preserves in-progress maps_sources across verified split-response resume (F10)', () => {
+    const placeSource = {
+      title: 'Split Venue on Google Maps',
+      uri: 'https://maps.google.com/?cid=5555555555',
+      kind: 'place' as const,
+    }
+    const ready = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-split' } },
+    ).state
+
+    // Start geolocation request AND receive Tier 1 ui_state before GoAway interrupts the response
+    const midResponse = step(
+      ready,
+      { type: 'LOCATION_REQUEST_STARTED' },
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'Offers nearby?' },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: {
+          type: 'ui_state',
+          tier: 1,
+          state: { seq: 1, page: 'rewards', maps_sources: [placeSource] },
+        },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'go_away', sessionId: 'sess-split' } },
+    ).state
+    // F3: GoAway clears pending geolocation lock immediately
+    expect(midResponse.locationRequestPending).toBe(false)
+    expect(midResponse.pendingMapsSources).toEqual([placeSource])
+
+    // F10: Verified same-session resume preserves pendingMapsSources so resumed text attaches them
+    const resumed = step(
+      midResponse,
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: midResponse.connectionEpoch,
+        msg: { type: 'ready', sessionId: 'sess-split' },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: midResponse.connectionEpoch,
+        msg: { type: 'text', text: 'Here are the offers nearby.', partial: false },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: midResponse.connectionEpoch,
+        msg: { type: 'turn_complete', turnIndex: 1 },
+      },
+    ).state
+    expect(resumed.turns[1]?.mapsSources).toEqual([placeSource])
+    expect(resumed.pendingMapsSources).toBeNull()
+  })
+
+  it('preserves resetOverride on LOCATION_SYNC_FAILED (F1), requeues suppressed text/capture cleanly (F2), bumps monotonic locationGrantId (F3), and handles continuous-mode GoAway attribution & text precedence (F5)', () => {
+    const ready = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-retry' } },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+    ).state
+    const grantA = ready.locationGrantId
+    expect(grantA).toBe(1)
+
+    // F1: Failed location send preserves resetOverride: true for the retry on same-ID resume
+    const syncFailed = reduceSessionMachine(ready, {
+      type: 'LOCATION_SYNC_FAILED',
+      resetOverride: true,
+    }).state
+    expect(syncFailed.pendingLocationSync).toBe(true)
+    expect(syncFailed.pendingLocationResetOverride).toBe(true)
+
+    // F2: Suppressed text during ready requeues pendingPostConnect and schedules same-ID reconnect without leaving thinking stuck
+    const suppressedText = reduceSessionMachine(syncFailed, {
+      type: 'LOCATION_SYNC_FAILED',
+      resetOverride: true,
+      suppressedAction: { kind: 'text', text: 'Offers near me?' },
+    })
+    expect(suppressedText.state.phase).toBe('connecting')
+    expect(suppressedText.state.resumeSessionId).toBe('sess-retry')
+    expect(suppressedText.state.pendingPostConnect).toEqual({
+      kind: 'text',
+      text: 'Offers near me?',
+    })
+    expect(suppressedText.effects.some((e) => e.type === 'CLEAR_THINKING_WATCHDOG')).toBe(true)
+    expect(suppressedText.effects.some((e) => e.type === 'SCHEDULE_RECONNECT')).toBe(true)
+
+    const onRecoveredReady = reduceSessionMachine(suppressedText.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: suppressedText.state.connectionEpoch,
+      msg: { type: 'ready', sessionId: 'sess-retry' },
+    })
+    expect(onRecoveredReady.effects[0]).toEqual({
+      type: 'SEND_CLIENT_LOCATION',
+      lat: 53.4824,
+      lng: -2.2356,
+      resetOverride: true,
+    })
+    expect(onRecoveredReady.effects[1]).toEqual({
+      type: 'SEND_CLIENT_TEXT',
+      text: 'Offers near me?',
+    })
+
+    // F3: Session expiry clears locationGrantId, and a new grant with identical coords gets a fresh grant ID
+    const afterExpiry = reduceSessionMachine(onRecoveredReady.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: onRecoveredReady.state.connectionEpoch,
+      msg: { type: 'session_expired', message: 'Expired' },
+    }).state
+    expect(afterExpiry.locationGrantId).toBeNull()
+    const freshSessionGrant = step(
+      afterExpiry,
+      { type: 'CONNECT_REQUESTED' },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: afterExpiry.connectionEpoch + 1,
+        msg: { type: 'ready', sessionId: 'sess-b' },
+      },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+    ).state
+    expect(freshSessionGrant.locationGrantId).toBeGreaterThan(grantA!)
+
+    // F5: Continuous mode Tier 1 -> GoAway -> same-ID ready preserves pendingMapsSources for resumed text,
+    // while explicit queued text takes precedence over implicit continuous rearm
+    const contSource = {
+      title: 'Continuous Venue on Google Maps',
+      uri: 'https://maps.google.com/?cid=6666666666',
+      kind: 'place' as const,
+    }
+    const contMidResponse = step(
+      createInitialSessionState('chloe', 'continuous'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-cont' } },
+      { type: 'PTT_PRESS' },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: {
+          type: 'ui_state',
+          tier: 1,
+          state: { seq: 1, page: 'rewards', maps_sources: [contSource] },
+        },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'go_away', sessionId: 'sess-cont' } },
+    ).state
+    expect(contMidResponse.pendingPostConnect).toBeNull()
+    expect(contMidResponse.pendingMapsSources).toEqual([contSource])
+
+    const contResumed = step(
+      contMidResponse,
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: contMidResponse.connectionEpoch,
+        msg: { type: 'ready', sessionId: 'sess-cont' },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: contMidResponse.connectionEpoch,
+        msg: { type: 'text', text: 'Here are your continuous-mode offers.', partial: false },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: contMidResponse.connectionEpoch,
+        msg: { type: 'turn_complete', turnIndex: 1 },
+      },
+    ).state
+    expect(contResumed.phase).toBe('capturing')
+    expect(contResumed.turns[0]?.mapsSources).toEqual([contSource])
+
+    // Explicit queued text during continuous-mode GoAway wins over implicit mic rearm
+    const contQueuedText = step(
+      contResumed,
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: contResumed.connectionEpoch,
+        msg: { type: 'go_away', sessionId: 'sess-cont' },
+      },
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'Switch to Leeds' },
+    ).state
+    const contTextReady = reduceSessionMachine(contQueuedText, {
+      type: 'SERVER_MESSAGE',
+      epoch: contQueuedText.connectionEpoch,
+      msg: { type: 'ready', sessionId: 'sess-cont' },
+    })
+    expect(contTextReady.state.phase).toBe('thinking')
+    expect(contTextReady.effects.some((e) => e.type === 'SEND_CLIENT_TEXT')).toBe(true)
+    expect(contTextReady.effects.some((e) => e.type === 'START_MIC_CAPTURE')).toBe(false)
+
+    // F1: Repeated LOCATION_SYNC_FAILED across ready -> retry caps at MAX_RESUME_ATTEMPTS and clears GPS consent
+    let loopState = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-cap' } },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+    ).state
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const failRes = reduceSessionMachine(loopState, {
+        type: 'LOCATION_SYNC_FAILED',
+        resetOverride: true,
+        suppressedAction: { kind: 'text', text: 'Retry' },
+      })
+      expect(failRes.state.phase).toBe('connecting')
+      expect(failRes.state.locationSyncAttempts).toBe(attempt)
+      expect(failRes.effects.some((e) => e.type === 'SCHEDULE_RECONNECT')).toBe(true)
+      // Server ready resets resumeAttempts, but locationSyncAttempts stays preserved until LOCATION_SYNC_SUCCEEDED!
+      loopState = reduceSessionMachine(failRes.state, {
+        type: 'SERVER_MESSAGE',
+        epoch: failRes.state.connectionEpoch,
+        msg: { type: 'ready', sessionId: 'sess-cap' },
+      }).state
+      expect(loopState.locationSyncAttempts).toBe(attempt)
+    }
+    const exhausted = reduceSessionMachine(loopState, {
+      type: 'LOCATION_SYNC_FAILED',
+      resetOverride: true,
+      suppressedAction: { kind: 'text', text: 'Retry' },
+    })
+    expect(exhausted.state.phase).toBe('error')
+    expect(exhausted.state.locationStatus).toBe('unchanged')
+    expect(exhausted.state.locationCoords).toBeNull()
+    expect(exhausted.state.locationGrantId).toBeNull()
+    expect(exhausted.effects.some((e) => e.type === 'SCHEDULE_RECONNECT')).toBe(false)
+    expect(exhausted.effects.some((e) => e.type === 'CLOSE_WS')).toBe(true)
+
+    // F2: GoAway emits STOP_MIC_CAPTURE so continuous audio cannot stream onto an unverified replacement socket
+    const goAwayWithMic = reduceSessionMachine(contResumed, {
+      type: 'SERVER_MESSAGE',
+      epoch: contResumed.connectionEpoch,
+      msg: { type: 'go_away', sessionId: 'sess-cont' },
+    })
+    expect(goAwayWithMic.effects.some((e) => e.type === 'STOP_MIC_CAPTURE')).toBe(true)
+  })
 })

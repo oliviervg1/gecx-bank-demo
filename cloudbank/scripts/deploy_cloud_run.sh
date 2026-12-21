@@ -61,6 +61,17 @@ Optional parameters:
                                  (`IAP_OAUTH_CLIENT_ID`); requires `--iap-oauth-secret-name`.
   --iap-oauth-secret-name <name> Secret Manager secret holding the custom IAP OAuth client
                                  secret (`IAP_OAUTH_SECRET_NAME`).
+  --maps-static-api-key-secret <name>
+                                 Optional Secret Manager secret holding the HTTP-referrer
+                                 and Static-API-restricted key bound to
+                                 `PROXY_MAPS_STATIC_API_KEY` via `--update-secrets`
+                                 (`MAPS_STATIC_API_KEY_SECRET`).
+  --maps-static-signing-secret <name>
+                                 Optional Secret Manager secret holding the base64url
+                                 HMAC-SHA1 URL signing secret bound to
+                                 `PROXY_MAPS_STATIC_SIGNING_SECRET` via `--update-secrets`
+                                 (`MAPS_STATIC_SIGNING_SECRET`); requires
+                                 `--maps-static-api-key-secret`.
   --max-instances <n>            Cloud Run `--max-instances` (`CLOUDBANK_MAX_INSTANCES`,
                                  default: `1`).
   --concurrency <n>              Cloud Run `--concurrency` (`CLOUDBANK_CONCURRENCY`,
@@ -89,6 +100,8 @@ IAP_DOMAINS_RAW="${IAP_DOMAINS:-}"
 EXTRA_HOSTS_RAW="${CLOUDBANK_EXTRA_ALLOWED_HOSTS:-}"
 OAUTH_CLIENT_ID="${IAP_OAUTH_CLIENT_ID:-}"
 OAUTH_SECRET_NAME="${IAP_OAUTH_SECRET_NAME:-}"
+MAPS_STATIC_API_KEY_SECRET_VAL="${MAPS_STATIC_API_KEY_SECRET:-}"
+MAPS_STATIC_SIGNING_SECRET_VAL="${MAPS_STATIC_SIGNING_SECRET:-}"
 MAX_INSTANCES="${CLOUDBANK_MAX_INSTANCES:-1}"
 CONCURRENCY="${CLOUDBANK_CONCURRENCY:-80}"
 MAX_SESSIONS="${PROXY_MAX_SESSIONS:-4}"
@@ -239,6 +252,24 @@ while [ $# -gt 0 ]; do
       ;;
     --iap-oauth-secret-name=*)
       OAUTH_SECRET_NAME="${1#*=}"
+      shift
+      ;;
+    --maps-static-api-key-secret)
+      [ $# -ge 2 ] || { echo "error: --maps-static-api-key-secret requires a secret name" >&2; exit 1; }
+      MAPS_STATIC_API_KEY_SECRET_VAL="$2"
+      shift 2
+      ;;
+    --maps-static-api-key-secret=*)
+      MAPS_STATIC_API_KEY_SECRET_VAL="${1#*=}"
+      shift
+      ;;
+    --maps-static-signing-secret)
+      [ $# -ge 2 ] || { echo "error: --maps-static-signing-secret requires a secret name" >&2; exit 1; }
+      MAPS_STATIC_SIGNING_SECRET_VAL="$2"
+      shift 2
+      ;;
+    --maps-static-signing-secret=*)
+      MAPS_STATIC_SIGNING_SECRET_VAL="${1#*=}"
       shift
       ;;
     --max-instances)
@@ -392,6 +423,34 @@ if [ -n "${OAUTH_CLIENT_ID}" ] && [[ ! "${OAUTH_CLIENT_ID}" =~ ^[A-Za-z0-9._-]+$
 fi
 if [ -n "${OAUTH_SECRET_NAME}" ] && [[ ! "${OAUTH_SECRET_NAME}" =~ ^[A-Za-z0-9_-]+$ ]]; then
   echo "error: invalid --iap-oauth-secret-name" >&2
+  exit 1
+fi
+
+if [ -n "${MAPS_STATIC_SIGNING_SECRET_VAL}" ] && [ -z "${MAPS_STATIC_API_KEY_SECRET_VAL}" ]; then
+  echo "error: --maps-static-signing-secret requires --maps-static-api-key-secret" >&2
+  exit 1
+fi
+if [ -n "${MAPS_STATIC_API_KEY_SECRET_VAL}" ] && [[ ! "${MAPS_STATIC_API_KEY_SECRET_VAL}" =~ ^[A-Za-z0-9_-]{1,255}$ ]]; then
+  echo "error: invalid --maps-static-api-key-secret" >&2
+  exit 1
+fi
+if [ -n "${MAPS_STATIC_SIGNING_SECRET_VAL}" ] && [[ ! "${MAPS_STATIC_SIGNING_SECRET_VAL}" =~ ^[A-Za-z0-9_-]{1,255}$ ]]; then
+  echo "error: invalid --maps-static-signing-secret" >&2
+  exit 1
+fi
+if [ -n "${MAPS_STATIC_API_KEY_SECRET_VAL}" ] && [ -n "${MAPS_STATIC_SIGNING_SECRET_VAL}" ] && \
+   [ "${MAPS_STATIC_API_KEY_SECRET_VAL}" = "${MAPS_STATIC_SIGNING_SECRET_VAL}" ]; then
+  echo "error: --maps-static-api-key-secret and --maps-static-signing-secret must be distinct secrets" >&2
+  exit 1
+fi
+if [ -n "${MAPS_STATIC_API_KEY_SECRET_VAL}" ] && [ -n "${OAUTH_SECRET_NAME}" ] && \
+   [ "${MAPS_STATIC_API_KEY_SECRET_VAL}" = "${OAUTH_SECRET_NAME}" ]; then
+  echo "error: --maps-static-api-key-secret and --iap-oauth-secret-name must be distinct secrets" >&2
+  exit 1
+fi
+if [ -n "${MAPS_STATIC_SIGNING_SECRET_VAL}" ] && [ -n "${OAUTH_SECRET_NAME}" ] && \
+   [ "${MAPS_STATIC_SIGNING_SECRET_VAL}" = "${OAUTH_SECRET_NAME}" ]; then
+  echo "error: --maps-static-signing-secret and --iap-oauth-secret-name must be distinct secrets" >&2
   exit 1
 fi
 
@@ -652,6 +711,32 @@ if [ -n "${CXAS_ROLE}" ]; then
     --quiet >/dev/null
 fi
 
+MAPS_SECRET_ARGS=()
+MAPS_UPDATE_SECRETS_CSV=""
+if [ -n "${MAPS_STATIC_API_KEY_SECRET_VAL}" ]; then
+  echo "==> Granting per-secret accessor on '${MAPS_STATIC_API_KEY_SECRET_VAL}' to '${SA_EMAIL_VAL}'..."
+  gcloud secrets add-iam-policy-binding "${MAPS_STATIC_API_KEY_SECRET_VAL}" \
+    --project="${PROJECT}" \
+    --member="serviceAccount:${SA_EMAIL_VAL}" \
+    --role="roles/secretmanager.secretAccessor" \
+    --condition=None \
+    --quiet >/dev/null
+  MAPS_UPDATE_SECRETS_CSV="PROXY_MAPS_STATIC_API_KEY=${MAPS_STATIC_API_KEY_SECRET_VAL}:latest"
+fi
+if [ -n "${MAPS_STATIC_SIGNING_SECRET_VAL}" ]; then
+  echo "==> Granting per-secret accessor on '${MAPS_STATIC_SIGNING_SECRET_VAL}' to '${SA_EMAIL_VAL}'..."
+  gcloud secrets add-iam-policy-binding "${MAPS_STATIC_SIGNING_SECRET_VAL}" \
+    --project="${PROJECT}" \
+    --member="serviceAccount:${SA_EMAIL_VAL}" \
+    --role="roles/secretmanager.secretAccessor" \
+    --condition=None \
+    --quiet >/dev/null
+  MAPS_UPDATE_SECRETS_CSV="${MAPS_UPDATE_SECRETS_CSV:+${MAPS_UPDATE_SECRETS_CSV},}PROXY_MAPS_STATIC_SIGNING_SECRET=${MAPS_STATIC_SIGNING_SECRET_VAL}:latest"
+fi
+if [ -n "${MAPS_UPDATE_SECRETS_CSV}" ]; then
+  MAPS_SECRET_ARGS=("--update-secrets=${MAPS_UPDATE_SECRETS_CSV}")
+fi
+
 echo "==> [2/6] Ensuring Artifact Registry Docker repository '${AR_REPO}' exists in '${REGION}'..."
 if ! gcloud artifacts repositories describe "${AR_REPO}" \
   --project="${PROJECT}" \
@@ -733,6 +818,7 @@ CLOUDSDK_CORE_INTERACTIVE_UX_STYLE=OFF gcloud run deploy "${SERVICE_NAME}" \
   --region="${REGION}" \
   --service-account="${SA_EMAIL_VAL}" \
   --env-vars-file="${ENV_FILE}" \
+  ${MAPS_SECRET_ARGS[@]+"${MAPS_SECRET_ARGS[@]}"} \
   --max-instances="${MAX_INSTANCES}" \
   --concurrency="${CONCURRENCY}" \
   --timeout=3600 \

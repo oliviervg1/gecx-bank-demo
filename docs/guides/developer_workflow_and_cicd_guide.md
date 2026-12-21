@@ -46,13 +46,13 @@ make check
 make e2e
 ```
 
-> Zero-Warning Policy: `cxas lint`, Ruff, Pyright, TypeScript, and ESLint (`--max-warnings 0`) treat warnings as blockers. Edit shared callbacks (`capture_utterance`, `release_line`) in `cloudbank/cxas_shared/callbacks/`, shared controller helpers in `cloudbank/cxas_shared/controller_common.py`, official help hosts in `cloudbank/shared/official_help_hosts.json`, and persona fixtures in `cloudbank/shared/personas/*.json`, then run `(cd cloudbank && uv run --locked python scripts/sync_shared.py --write)` so all four agents, controller common regions, and evaluation snapshots stay byte-identical.
+> Zero-Warning Policy: `cxas lint`, Ruff, Pyright, TypeScript, and ESLint (`--max-warnings 0`) treat warnings as blockers. Edit shared callbacks (`capture_utterance`, `release_line`) in `cloudbank/cxas_shared/callbacks/`, shared controller helpers in `cloudbank/cxas_shared/controller_common.py`, official help hosts in `cloudbank/shared/official_help_hosts.json`, local rewards merchants in `cloudbank/shared/rewards_merchants.json`, and persona fixtures in `cloudbank/shared/personas/*.json`, then run `(cd cloudbank && uv run --locked python scripts/sync_shared.py --write)` so all five agents, controller common regions, Google Maps fakes, rewards examples, and evaluation snapshots stay byte-identical.
 
 ---
 
 ## 3. Configuration & Privacy Hygiene (`cloudbank/gecx-config.example.json`)
 
-Never hardcode a GCP project ID, region, or app UUID in tracked code, tests, scripts, or Markdown documentation. Commit only placeholder values in `cloudbank/gecx-config.example.json`, and configure your local environment by copying the template to gitignored `cloudbank/gecx-config.json` (or setting `CLOUDBANK_GCP_PROJECT_ID`, `CLOUDBANK_LOCATION`, and `CLOUDBANK_APP_ID`):
+Never hardcode a GCP project ID, region, app UUID, or Maps MCP service account email in tracked code, tests, scripts, or Markdown documentation. Commit only placeholder values in `cloudbank/gecx-config.example.json`, and configure your local environment by copying the template to gitignored `cloudbank/gecx-config.json` (or setting all four required deployment variables: `CLOUDBANK_GCP_PROJECT_ID`, `CLOUDBANK_LOCATION`, `CLOUDBANK_APP_ID`, and `CLOUDBANK_MAPS_MCP_SERVICE_ACCOUNT`, since packaging the `google_maps` MCP toolset always requires `maps_mcp_service_account`):
 
 ```bash
 cp cloudbank/gecx-config.example.json cloudbank/gecx-config.json
@@ -64,6 +64,7 @@ cp cloudbank/gecx-config.example.json cloudbank/gecx-config.json
   "location": "eu",
   "app_name": "Cloudbank",
   "deployed_app_id": "<your-deployed-app-uuid>",
+  "maps_mcp_service_account": "<your-maps-mcp-service-account>",
   "app_dir": "cxas_app/",
   "model": "gemini-composite-v2",
   "modality": "audio",
@@ -74,7 +75,7 @@ cp cloudbank/gecx-config.example.json cloudbank/gecx-config.json
 }
 ```
 
-`make hygiene` (invoked directly by the `privacy-and-hygiene` job in `.github/workflows/ci.yml` with zero duplicated script logic) verifies that `cloudbank/gecx-config.json` is never tracked in Git, validates that every URL in `cloudbank/uv.lock`, `cloudbank/proxy/uv.lock`, and `cloudbank/web/package-lock.json` points to public PyPI or npmjs hosts, and scans all tracked files (`git ls-files`) for internal domains, shortlinks, legacy product names, or workstation paths.
+`make hygiene` (invoked directly by the `privacy-and-hygiene` job in `.github/workflows/ci.yml` with zero duplicated script logic) verifies that `cloudbank/gecx-config.json` is never tracked in Git, verifies that `cloudbank/gecx-config.example.json` retains `<your-gcp-project-id>` and `<your-maps-mcp-service-account>` placeholders and `cloudbank/shared/rewards_merchants.json` keeps `catalog_mode: "sample_demo"`, validates that every URL in `cloudbank/uv.lock`, `cloudbank/proxy/uv.lock`, and `cloudbank/web/package-lock.json` points to public PyPI or npmjs hosts, and scans all tracked files (`git ls-files`) for internal domains, shortlinks, legacy product names, or workstation paths.
 
 ---
 
@@ -91,7 +92,8 @@ cp cloudbank/gecx-config.example.json cloudbank/gecx-config.json
 ```
 
 Key proxy controls:
-- Vite Upstream Override & Server-Side Auth Injection: `cloudbank/web/vite.config.ts` proxies `/ws/agent` to `ws://127.0.0.1:8765` by default (`VITE_PROXY_TARGET` overrides Vite's server-side upstream URL) and injects `x-proxy-token` server-side whenever `PROXY_AUTH_TOKEN` is set so bearer secrets never enter browser JavaScript. `proxy/__main__.py` honors `PORT` only when `PROXY_PORT` is unset and `K_SERVICE` is non-empty, preserving `8765` in local shells.
+- Vite Upstream Override & Server-Side Auth Injection: `cloudbank/web/vite.config.ts` proxies `/ws/agent` and `/api/maps` to `ws://127.0.0.1:8765` / `http://127.0.0.1:8765` by default (`VITE_PROXY_TARGET` overrides Vite's server-side upstream URL) and injects `x-proxy-token` server-side whenever `PROXY_AUTH_TOKEN` is set so bearer secrets never enter browser JavaScript. When running `vite preview` manually on `http://127.0.0.1:4173`, explicitly include `http://127.0.0.1:4173` in `PROXY_ALLOWED_ORIGINS`. `proxy/__main__.py` honors `PORT` only when `PROXY_PORT` is unset and `K_SERVICE` is non-empty, preserving `8765` in local shells.
+- Stateless Direct Google Static Map URL Builder (`POST /api/maps/static-url`): validates `merchantIds` strictly against server-owned `cloudbank/shared/rewards_merchants.json` (max 6 IDs), bounded street-level polylines, and optional 3-decimal origin (only when explicitly enabled by the user). Returns `200 {"url": null}` (`Cache-Control: no-store`) when `PROXY_MAPS_STATIC_API_KEY` is unset so offline dev and E2E render the editorial SVG fallback cleanly; otherwise returns a direct `https://maps.googleapis.com/maps/api/staticmap?...` URL (optionally HMAC-SHA1 signed via `PROXY_MAPS_STATIC_SIGNING_SECRET`) without proxying or caching map bytes. For live Static Maps during local development, use a separate localhost-only API key restricted strictly to `static-maps-backend.googleapis.com` and `http://localhost:5173/*` / `http://127.0.0.1:5173/*` (never widen the production Cloud Run key's HTTPS referrers to `localhost`).
 - Server-Owned Personas & `(persona, iap_sub)` Session Binding: loads `cloudbank/shared/personas/{persona}.json` on the server, derives `first_name` from `snapshot.user.first_name`, records `(persona, iap_sub)` bindings only after upstream connection succeeds (logging `sub` only), enforces `PROXY_MAX_SESSIONS_PER_USER` (`2` default) in IAP mode, skips variable re-seeding only on verified active resumes for the same `persona` and `iap_sub`, mints a fresh server UUID (`is_resume=False`) when a `sessionId` is unrecognized, cross-user, or post-restart, and seeds `Relay._max_ui_seq` from `lastUiSeq`.
 - Loopback Peer, ASGI Host, Direct IAP, Static CSP, Frame & Lifetime Guards: runs Uvicorn with `proxy_headers=False`, fails closed at startup if `PROXY_ALLOW_REMOTE=1` or non-loopback `PROXY_HOST` lacks `PROXY_AUTH_TOKEN` or a valid `PROXY_IAP_AUDIENCE` (requiring `PROXY_IAP_AUDIENCE` whenever `PROXY_STATIC_DIR` is combined with remote/non-loopback exposure, and enforcing both checks if both are configured), validates HTTP/WebSocket `Host` headers cleanly in `_ProxyTrustedHostMiddleware` (zero `*` wildcard support) before pure ASGI `_ProxyIapMiddleware` (`ES256` `x-goog-iap-jwt-assertion` verification, exempting only exact HTTP `/health`), enforces exact `Origin` (`PROXY_ALLOWED_ORIGINS`), disables `/docs`, `/redoc`, and `/openapi.json` with `redirect_slashes=False`, serves `/` and `/assets/*` (`GET`/`HEAD`) with a startup-validated HTTP Content Security Policy (`frame-ancestors 'none'`) when `PROXY_STATIC_DIR` is set, rejects binary frames (`1003`), caps PCM16 audio frames at `64 KB` (`87,384` base64 chars) and disconnects after `5` malformed frames (`1008`), caps concurrent sessions via `asyncio.Semaphore` (`PROXY_MAX_SESSIONS`), resets `PROXY_MAX_IDLE_SECONDS` (`900 s`) strictly on `ClientText`, non-empty speech transcripts, or `sessionOutput` events, and enforces `PROXY_MAX_SESSION_SECONDS` (`3600 s` default, `3300 s` in Cloud Run).
 - IAP Session-Expiry Detection in `cloudbank/web`: after a pre-`ready` WebSocket close, the browser probes same-origin `/health` with `X-Requested-With: XMLHttpRequest` and `redirect: 'manual'`, halting automatic reconnects and prompting a page reload if Direct IAP responds with `401`, `403`, or an opaque redirect.
@@ -103,11 +105,17 @@ Key proxy controls:
 
 Always deploy through `./cloudbank/push.sh` rather than calling `cxas push` or `cxas push-eval` directly. Provenance for retained lifecycle utilities in `cloudbank/scripts/` is documented in `cloudbank/scripts/VENDORED.md`.
 
+Before your first push, complete these setup and safety prerequisites:
+- **Dedicated target or pre-overwrite backup:** `manage_app.py push` imports with `conflict_strategy="OVERWRITE"` and `run_golden_evals.py sync` replaces server-side evaluations. Point `gecx-config.json` at a dedicated empty CXAS app, or inspect active runs (`list_evaluation_runs`) and pull a backup with `cxas pull --app-dir-name Cloudbank` before overwriting an existing app.
+- **Google Maps Platform terms and IAM:** Confirm applicable Google Maps Platform billing-region and voice-channel terms for your GCP project, enable `mapstools.googleapis.com` (plus `gcloud beta services mcp enable mapstools.googleapis.com` when required in your project), create a dedicated least-privilege Maps MCP service account with `roles/mcp.toolUser` on the project and `roles/iam.serviceAccountTokenCreator` granted to the CX Agent Studio service agent (`service-<PROJECT_NUMBER>@gcp-sa-ces.iam.gserviceaccount.com`), and set `maps_mcp_service_account` in gitignored `cloudbank/gecx-config.json` (or export `CLOUDBANK_MAPS_MCP_SERVICE_ACCOUNT`). `manage_app.py` injects this service account in-memory during packaging and refuses to push if the placeholder remains.
+
+*(If you are only connecting `cloudbank/proxy` and `cloudbank/web` to an already provisioned matching demo, skip `./push.sh` and configure `gcp_project_id`, `location`, and `deployed_app_id` directly.)*
+
 ```bash
 # Deploy to prod target in gecx-config.json (prompts on TTY, or pass --yes in non-interactive shells)
 (cd cloudbank && ./push.sh --yes)
 
-# Deploy to a configured dev target (dev_app_id in gecx-config.json) or explicit app UUID
+# Deploy to a configured dev target (dev_deployed_app_id in gecx-config.json) or explicit app UUID
 (cd cloudbank && ./push.sh dev)
 
 # Deploy, sync goldens, and snapshot an immutable CXAS version
@@ -144,16 +152,21 @@ To host a shared demo without a Global External Application Load Balancer, `clou
 4. Cloud Identity-Aware Proxy API (`iap.googleapis.com`)
 5. Service Usage API (`serviceusage.googleapis.com`)
 6. CX Agent Studio API (`ces.googleapis.com`)
-7. Secret Manager API (`secretmanager.googleapis.com`, required only when passing `--iap-oauth-client-id` and `--iap-oauth-secret-name` for external users outside your Google Workspace organization)
+7. Google Maps MCP API (`mapstools.googleapis.com`, plus `gcloud beta services mcp enable mapstools.googleapis.com` when required in your project) for live Local Rewards places, routes, and weather
+8. Maps Static API (`static-maps-backend.googleapis.com`) when rendering live Google Static Maps on the Rewards screen
+9. Secret Manager API (`secretmanager.googleapis.com`), required when passing `--maps-static-api-key-secret` / `--maps-static-signing-secret` or custom IAP OAuth credentials (`--iap-oauth-client-id` and `--iap-oauth-secret-name`)
+
+For live Google Maps MCP calls from CX Agent Studio, reuse the dedicated least-privilege service account configured before pushing (`maps_mcp_service_account` in gitignored `cloudbank/gecx-config.json` or `CLOUDBANK_MAPS_MCP_SERVICE_ACCOUNT`, with `roles/mcp.toolUser` on `--project` and `roles/iam.serviceAccountTokenCreator` granted to `service-<PROJECT_NUMBER>@gcp-sa-ces.iam.gserviceaccount.com`). For live Static Maps on Cloud Run, provision a separate optional production API key restricted strictly to `static-maps-backend.googleapis.com` and exact HTTPS `.run.app` HTTP referrers (never adding `localhost`), store it in Secret Manager without a trailing newline, and pass `--maps-static-api-key-secret <name>` (plus optional `--maps-static-signing-secret <name>` for server-side URL signing). On a fresh service with no prior Maps secret bindings, omitting both flags uses the offline SVG fallback. Because `deploy_cloud_run.sh` binds `roles/secretmanager.secretAccessor` on those secrets only and applies them with `--update-secrets` to preserve unrelated bindings on the Cloud Run service, omitting the flags on an already-configured service does **not** remove existing `PROXY_MAPS_STATIC_API_KEY` or `PROXY_MAPS_STATIC_SIGNING_SECRET` bindings; to disable Static Maps on an existing service without affecting unrelated secrets, explicitly remove only those two bindings via `gcloud run services update <service> --region=<region> --remove-secrets=PROXY_MAPS_STATIC_API_KEY,PROXY_MAPS_STATIC_SIGNING_SECRET`. Keep a separate localhost-only dev key if you want live Static Maps on `http://localhost:5173`.
 
 Create a dedicated least-privilege runtime service account in that project (`deploy_cloud_run.sh` refuses default Compute Engine `-compute@developer.gserviceaccount.com` and App Engine `@appspot.gserviceaccount.com` service accounts). Because `cloudbank/proxy` sends `x-goog-user-project`, the runtime service account requires both `roles/serviceusage.serviceUsageConsumer` and the CX Agent Studio session role on `--project`: passing `--cxas-role` (for example `--cxas-role roles/ces.client`) binds both roles on `--project`, whereas omitting `--cxas-role` leaves project IAM untouched so you must grant both roles by hand (and if you later point `CLOUDBANK_GCP_PROJECT_ID` at a separate CXAS project manually, grant the CXAS session role in that project by hand as well).
 
 ### Running `deploy_cloud_run.sh`
 
 ```bash
-# Deploy with organization-internal Direct IAP access (prompts on TTY unless --yes is passed)
+# Deploy with organization-internal Direct IAP access and Secret Manager Maps Static API key
 ./cloudbank/scripts/deploy_cloud_run.sh \
   --service-account cloudbank-proxy@<your-gcp-project-id>.iam.gserviceaccount.com \
+  --maps-static-api-key-secret cloudbank-maps-static-api-key \
   --iap-domains example.com \
   --iap-members user:alice@example.com,group:banking-demo@example.com \
   --yes
@@ -173,7 +186,14 @@ What `deploy_cloud_run.sh` enforces:
 - Builds the image via Cloud Build into Artifact Registry and deploys Cloud Run with `--no-allow-unauthenticated`, `--iap`, `--session-affinity`, `--max-instances=1`, `--concurrency=80`, and `--timeout=3600` (keeping Cloud Run's default TCP startup probe so internal probe `Host` headers never collide with `_ProxyTrustedHostMiddleware`).
 - Provisions the IAP Service Agent (`gcloud beta services identity create --service=iap.googleapis.com`), binds `roles/run.invoker` (`--condition=None`), reconciles any additional `.run.app` URLs from `run.googleapis.com/urls` via a second `gcloud run services update --env-vars-file` pass when needed, optionally applies custom IAP OAuth settings, and binds each `--iap-domains` / `--iap-members` principal with `roles/iap.httpsResourceAccessor` (`--resource-type=cloud-run --condition=None`).
 
-> Verification Status: `cloudbank/Dockerfile` and `cloudbank/scripts/deploy_cloud_run.sh` have been verified offline only (via `cloudbank/tests/test_docs_and_pipeline_integrity.py` using a fake `gcloud` harness, offline multi-stage layout simulation, and Playwright E2E serving `web/dist` directly from `proxy.main:app` with `PROXY_STATIC_DIR=dist`). The container image has not yet been built with a container runtime, and `deploy_cloud_run.sh` has not yet been executed against a live Google Cloud project; all `gcloud` flags (`gcloud run deploy --iap`, `gcloud iap web add-iam-policy-binding --resource-type=cloud-run --condition=None`, `gcloud iap settings set --resource-type=cloud-run`, and `gcloud run services add-iam-policy-binding --condition=None`) were checked against Google Cloud SDK `593.0.0`.
+> Verification Status: `cloudbank/Dockerfile` and `cloudbank/scripts/deploy_cloud_run.sh` passed offline verification (`cloudbank/tests/test_docs_and_pipeline_integrity.py` fake `gcloud` harness, offline multi-stage layout checks, and Playwright E2E serving `web/dist` directly from `proxy.main:app` with `PROXY_STATIC_DIR=dist`) and were previously exercised live on the prior 5-agent deployment (Cloud Build assembly, Cloud Run Direct IAP deploy with `--no-allow-unauthenticated` and `--iap`, `--maps-static-api-key-secret` via `--update-secrets`, IAP unauthenticated redirect gate, and clean Uvicorn startup). The latest hours-parser and weather-schema (`precip_type` and `is_daily_high`) updates passed offline gates only, with live `locations/eu` revalidation, Cloud Run redeploy, and authenticated interactive browser QA outstanding.
+
+### Strict `ui_view_state` Schema Upgrades (Coordinated Rollout)
+
+Because `cloudbank/shared/ui_view_state.schema.json` sets `"additionalProperties": false` and both `cloudbank/proxy/src/proxy/relay.py` and `cloudbank/web/src/agent/protocol.ts` reject unknown keys by dropping the entire `ui_state` frame (including `maps_sources`), never push a CXAS controller emitting new `ui_view_state` keys (such as `rewards_weather.precip_type` or `rewards_weather.is_daily_high`) ahead of updating `cloudbank/proxy` and `cloudbank/web`. Use one of two compatibility-safe rollout paths:
+
+1. **Coordinated maintenance cutover (recommended for single-instance demo deployments):** Schedule a brief maintenance window, retain matched rollback artefacts (pre-upgrade CXAS bundle backup via `cxas pull`, pre-upgrade golden YAML archive, and prior Cloud Run revision), drain active WebSocket sessions, deploy the updated Cloud Run service (`deploy_cloud_run.sh`) so proxy and web readers accept the new optional keys first, push the matching CXAS bundle (`./push.sh --yes`), validate live goldens and live smoke checks, and require existing browser tabs to reload before reopening traffic.
+2. **Two-phase readers-first rollout (zero-downtime):** Deploy the compatible proxy and web bundle accepting the new optional keys first while CXAS still runs the prior writer; once all active browser tabs have reloaded onto the updated web bundle, push the updated CXAS bundle emitting the new keys and run live validation.
 
 ---
 

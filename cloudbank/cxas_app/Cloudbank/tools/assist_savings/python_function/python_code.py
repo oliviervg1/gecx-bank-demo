@@ -16,6 +16,7 @@ def assist_savings(
         "",
         "EVERYDAY_BANKING",
         "MORTGAGES",
+        "REWARDS",
         "NAVIGATE_HOME",
         "NAVIGATE_PROFILE",
         "CAPABILITIES",
@@ -38,8 +39,8 @@ def assist_savings(
         custom_target_amount: Custom savings goal target in pounds spoken by the
             caller, or 0.0 to use their existing goal target.
         switch_intent: Cross-product or navigation action ("EVERYDAY_BANKING",
-            "MORTGAGES", "NAVIGATE_HOME", "NAVIGATE_PROFILE", "CAPABILITIES",
-            or "FAREWELL").
+            "MORTGAGES", "REWARDS", "NAVIGATE_HOME", "NAVIGATE_PROFILE",
+            "CAPABILITIES", or "FAREWELL").
 
     Returns:
         A single-key dict with ``agent_action`` carrying the spoken reply.
@@ -170,11 +171,12 @@ def _to_pence(raw: float | int) -> int:
 
 
 def _capabilities_message() -> str:
-    """Return the shared three-product capabilities summary."""
+    """Return the shared four-product capabilities summary."""
     return (
         "I can help with everyday banking and spending, your savings pot and goal "
-        "projections, or your mortgage payments, overpayments, and fixed-rate renewal "
-        "options. Which area would you like to explore?"
+        "projections, your mortgage payments, overpayments, and fixed-rate renewal "
+        "options, or local partner rewards and weekend high street plans. "
+        "Which area would you like to explore?"
     )
 
 
@@ -515,22 +517,23 @@ def _handle_switch_intent(switch_intent: str) -> dict:
     if switch_intent in ("NAVIGATE_HOME", "NAVIGATE_PROFILE", "CAPABILITIES"):
         return _shared_navigation_response(switch_intent)
 
-    if switch_intent in ("EVERYDAY_BANKING", "MORTGAGES"):
-        target = (
-            "everyday_banking_agent"
-            if switch_intent == "EVERYDAY_BANKING"
-            else "mortgage_agent"
-        )
-        label = (
-            "everyday banking and spending"
-            if switch_intent == "EVERYDAY_BANKING"
-            else "mortgage options"
-        )
+    if switch_intent in ("EVERYDAY_BANKING", "MORTGAGES", "REWARDS"):
+        targets = {
+            "EVERYDAY_BANKING": (
+                "everyday_banking_agent",
+                "everyday banking and spending",
+            ),
+            "MORTGAGES": ("mortgage_agent", "mortgage options"),
+            "REWARDS": ("rewards_agent", "local partner rewards"),
+        }
+        target, label = targets[switch_intent]
         if int(context.state.get("pass_count") or "0") > 4:
             return {
                 "agent_action": f"Sure, tell me what you would like to check on your {label}."
             }
         context.state["unclear_count"] = "0"
+        if switch_intent == "REWARDS":
+            context.state["handoff_context"] = {}
         context.state["target_agent"] = target
         return {"agent_action": f"Customer wants to explore {label}."}
 
@@ -540,7 +543,7 @@ def _handle_switch_intent(switch_intent: str) -> dict:
 def _handle_unclear() -> dict:
     """Two-strike non-terminating unclear input ladder."""
     strike_one = _increment_unclear(
-        "Sorry, I did not quite catch that. Would you like help with your savings pot, everyday banking, or your mortgage?"
+        "Sorry, I did not quite catch that. Would you like help with your savings pot, everyday banking, your mortgage, or local rewards?"
     )
     if strike_one is not None:
         return strike_one

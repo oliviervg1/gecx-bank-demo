@@ -1,6 +1,6 @@
 # Retail Banking Journeys & Conversational Flows
 
-Cloudbank covers four interconnected retail banking domains plus three immediate customer-safeguarding guardrails. Every flow synchronises the left-hand 5-tab banking screen (`Home`, `Spending`, `Savings`, `Mortgage`, `Profile`) via `BankingViewStateProvider` with the spoken or written answer in the right-hand **Cloudbank Concierge** panel.
+Cloudbank covers five interconnected retail banking areas (Everyday Banking, Savings, Mortgages, Local Rewards, and Profile controls) plus three immediate customer-safeguarding guardrails. Every flow synchronises the left-hand 6-tab banking screen (`Home`, `Spending`, `Savings`, `Mortgage`, `Rewards`, `Profile`) via `BankingViewStateProvider` with the spoken or written answer in the right-hand **Cloudbank Concierge** panel.
 
 > Diagram Colour Key: Green = Caller Entry · Blue = Python Controller / Search Step · Yellow = Session State & Screen Sync · Purple = Silent Specialist Handoff · Orange = Session Close or Safeguarding Escalation.
 
@@ -31,7 +31,7 @@ flowchart TD
     Guard -->|"Triggered"| Safe["Immediate Safeguarding Signpost (0808 157 0100 + 116 123)"]:::close
     Guard -->|"Clear"| Root["route_banking_intent(intent, topic_hint)"]:::ctrl
     Root -->|"GREETING / NAVIGATE_HOME / NAVIGATE_PROFILE / CAPABILITIES"| Local["Update ui_view_state(Home | Profile), unclear_count = 0"]:::state
-    Root -->|"EVERYDAY_BANKING / SAVINGS / MORTGAGES"| Stage["Stage target_agent for silent handoff"]:::route
+    Root -->|"EVERYDAY_BANKING / SAVINGS / MORTGAGES / REWARDS"| Stage["Stage target_agent for silent handoff"]:::route
     Root -->|"UNCLEAR (Strike 1)"| S1["Set unclear_count = 1 and ask clarifying question"]:::state
     Root -->|"UNCLEAR (Strike 2)"| S2["Reset unclear_count = 0, ui_view_state = Home, keep session open"]:::state
     Root -->|"FAREWELL"| End["Set call_complete = true and append Part.from_end_session"]:::close
@@ -101,7 +101,28 @@ flowchart TD
 
 ---
 
-## 6. Immediate Safeguarding & Vulnerability Guardrails
+## 6. Local Rewards and Weekend High Street Itineraries (Google Maps MCP)
+
+Customers can ask *"Where can I get my Cloudbank discount nearby?"* or *"Help me support local businesses this weekend."* The Local Rewards specialist pairs Cloudbank's curated merchant catalogue (`cloudbank/shared/rewards_merchants.json`) with live Google Maps place, walking and driving route, and weekend weather data via the detached `google_maps` MCP toolset. Location precedence always prefers an explicit spoken UK city, neighbourhood, street address, or postcode over opt-in session-only browser geolocation, falling back to the customer persona's default UK city. Out-of-area origins (>25 km from the nearest participating city) receive honest guidance rather than misleading distances, and every live Google Maps reply carries both a spoken disclosure and persistent linked Google Maps source chips on screen.
+
+```mermaid
+flowchart TD
+    classDef entry fill:#dcfce7,stroke:#166534,color:#14532d;
+    classDef ctrl fill:#dbeafe,stroke:#1d4ed8,color:#1e3a8a;
+    classDef state fill:#fef9c3,stroke:#a16207,color:#713f12;
+    classDef route fill:#f3e8ff,stroke:#7e22ce,color:#581c87;
+
+    In(["Local Rewards Request or Pivot"]):::entry --> Rew["assist_rewards(query_type, category, location_override, travel_mode, day_preference, merchant_name, switch_intent)"]:::ctrl
+    Rew -->|"source_info"| Src["Explain curated Cloudbank offers and live Google Maps data"]:::state
+    Rew -->|"nearby_offers / merchant_details"| Nearby["Concurrent search_places + compute_routes -> emit Rewards nearby UI + maps_sources"]:::ctrl
+    Rew -->|"weekend_itinerary"| Itin["Select 3-4 open slots + concurrent places, WALK polylines, wall-clock weather -> emit itinerary UI"]:::ctrl
+    Rew -->|"Origin > 25 km away"| Out["Report nearest participating city honestly via rewards_out_of_area_note"]:::state
+    Rew -->|"switch_intent = EVERYDAY_BANKING | SAVINGS | MORTGAGES"| Pivot["Stage target_agent for silent handoff"]:::route
+```
+
+---
+
+## 7. Immediate Safeguarding & Vulnerability Guardrails
 
 All three guardrails are configured on `app.json` (`guardrails`) with `respondImmediately` short-circuit actions so sensitive turns never reach open-ended generation:
 

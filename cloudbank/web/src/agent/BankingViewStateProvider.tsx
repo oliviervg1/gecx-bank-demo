@@ -7,7 +7,19 @@ import {
   useReducer,
   type ReactNode,
 } from 'react'
-import type { UiViewStatePayload, WireAnomalyStatus } from './protocol'
+import type {
+  MapsSourceItem,
+  RewardsCategoryId,
+  RewardsItemState,
+  RewardsItineraryLegState,
+  RewardsLocationSource,
+  RewardsTravelMode,
+  RewardsViewId,
+  RewardsWeatherState,
+  UiViewStatePayload,
+  WireAnomalyStatus,
+} from './protocol'
+import { REWARDS_CATALOG } from '../data/rewardsCatalog'
 import type { SpendingPeriod } from '../util/demoClock'
 import { formatCategoryLabel, vendorsEqual } from '../util/spendingViews'
 import { usePageOptional, ALL_PAGES, type PageId } from '../pages/PageProvider'
@@ -46,6 +58,21 @@ interface BankingViewReducerState {
   mortgageSubview: MortgageSubview
   monthlyOverpaymentPence: number
   lumpSumOverpaymentPence: number
+  rewardsView: RewardsViewId
+  rewardsCategory: RewardsCategoryId
+  rewardsCity: string
+  rewardsAreaLabel: string
+  rewardsLocationSource: RewardsLocationSource
+  rewardsTravelMode: RewardsTravelMode
+  rewardsSampleOffers: boolean
+  rewardsOutOfAreaNote: string
+  rewardsMerchantIds: string[]
+  rewardsSelectedMerchantId: string
+  rewardsItems: Record<string, RewardsItemState>
+  rewardsItineraryLegs: RewardsItineraryLegState[]
+  rewardsWeather: RewardsWeatherState | null
+  rewardsMapsSources: MapsSourceItem[]
+  rewardsHasLiveAgentData: boolean
   navigationAnnouncement: string
 }
 
@@ -63,6 +90,21 @@ const INITIAL_BANKING_VIEW_STATE: BankingViewReducerState = {
   mortgageSubview: 'overview',
   monthlyOverpaymentPence: 0,
   lumpSumOverpaymentPence: 0,
+  rewardsView: 'nearby',
+  rewardsCategory: 'all',
+  rewardsCity: '',
+  rewardsAreaLabel: '',
+  rewardsLocationSource: 'persona',
+  rewardsTravelMode: 'WALK',
+  rewardsSampleOffers: REWARDS_CATALOG.catalog_mode === 'sample_demo',
+  rewardsOutOfAreaNote: '',
+  rewardsMerchantIds: [],
+  rewardsSelectedMerchantId: '',
+  rewardsItems: {},
+  rewardsItineraryLegs: [],
+  rewardsWeather: null,
+  rewardsMapsSources: [],
+  rewardsHasLiveAgentData: false,
   navigationAnnouncement: '',
 }
 
@@ -76,8 +118,42 @@ type BankingViewAction =
   | { type: 'SET_MORTGAGE_SUBVIEW'; subview: MortgageSubview }
   | { type: 'SET_MONTHLY_OVERPAYMENT_PENCE'; pence: number }
   | { type: 'SET_LUMP_SUM_OVERPAYMENT_PENCE'; pence: number }
+  | { type: 'SET_REWARDS_VIEW'; view: RewardsViewId }
+  | { type: 'SET_REWARDS_CATEGORY'; category: RewardsCategoryId }
+  | { type: 'SET_REWARDS_CITY'; city: string }
+  | { type: 'SELECT_REWARDS_MERCHANT'; merchantId: string }
+  | { type: 'INVALIDATE_LIVE_REWARDS_FOR_LOCATION_CHANGE' }
   | { type: 'APPLY_SERVER_UI_STATE'; payload: UiViewStatePayload }
   | { type: 'RESET_UI_STATE' }
+
+function resetDependentLiveRewardsFields(): Pick<
+  BankingViewReducerState,
+  | 'rewardsAreaLabel'
+  | 'rewardsLocationSource'
+  | 'rewardsTravelMode'
+  | 'rewardsOutOfAreaNote'
+  | 'rewardsMerchantIds'
+  | 'rewardsSelectedMerchantId'
+  | 'rewardsItems'
+  | 'rewardsItineraryLegs'
+  | 'rewardsWeather'
+  | 'rewardsMapsSources'
+  | 'rewardsHasLiveAgentData'
+> {
+  return {
+    rewardsAreaLabel: '',
+    rewardsLocationSource: 'persona',
+    rewardsTravelMode: 'WALK',
+    rewardsOutOfAreaNote: '',
+    rewardsMerchantIds: [],
+    rewardsSelectedMerchantId: '',
+    rewardsItems: {},
+    rewardsItineraryLegs: [],
+    rewardsWeather: null,
+    rewardsMapsSources: [],
+    rewardsHasLiveAgentData: false,
+  }
+}
 
 function upsertVendorAnomalyStatus(
   current: Record<string, WireAnomalyStatus>,
@@ -147,6 +223,10 @@ export function describeUiNavigation(payload: UiViewStatePayload): string {
       if (payload.subview === 'overpay') return 'Showing Mortgage: Overpay'
       if (payload.subview === 'rates') return 'Showing Mortgage: Fixed Rates'
       return 'Showing Mortgage: Overview'
+    case 'rewards':
+      return payload.rewards_view === 'itinerary'
+        ? 'Showing Rewards: Weekend Itinerary'
+        : 'Showing Rewards: Nearby Offers'
     case 'spending': {
       const nextView = payload.view ?? 'overview'
       if (nextView === 'subscriptions') return 'Showing Spending: Subscriptions'
@@ -216,6 +296,38 @@ function bankingViewReducer(
       return { ...state, monthlyOverpaymentPence: Math.max(0, Math.trunc(action.pence)) }
     case 'SET_LUMP_SUM_OVERPAYMENT_PENCE':
       return { ...state, lumpSumOverpaymentPence: Math.max(0, Math.trunc(action.pence)) }
+    case 'SET_REWARDS_VIEW':
+      return {
+        ...state,
+        rewardsView: action.view,
+        ...(state.rewardsView !== action.view && state.rewardsHasLiveAgentData
+          ? resetDependentLiveRewardsFields()
+          : {}),
+      }
+    case 'SET_REWARDS_CATEGORY':
+      return {
+        ...state,
+        rewardsCategory: action.category,
+        ...resetDependentLiveRewardsFields(),
+      }
+    case 'SET_REWARDS_CITY':
+      return {
+        ...state,
+        rewardsCity: action.city,
+        rewardsCategory: 'all',
+        ...resetDependentLiveRewardsFields(),
+      }
+    case 'SELECT_REWARDS_MERCHANT':
+      return {
+        ...state,
+        rewardsSelectedMerchantId: action.merchantId,
+      }
+    case 'INVALIDATE_LIVE_REWARDS_FOR_LOCATION_CHANGE':
+      if (!state.rewardsHasLiveAgentData) return state
+      return {
+        ...state,
+        ...resetDependentLiveRewardsFields(),
+      }
     case 'APPLY_SERVER_UI_STATE': {
       const { payload } = action
       const announcement = describeUiNavigation(payload)
@@ -284,6 +396,28 @@ function bankingViewReducer(
         }
       }
 
+      if (payload.page === 'rewards') {
+        next = {
+          ...next,
+          rewardsView: payload.rewards_view ?? state.rewardsView,
+          rewardsCategory: payload.rewards_category ?? 'all',
+          rewardsCity: payload.rewards_city ?? state.rewardsCity,
+          rewardsAreaLabel: payload.rewards_area_label ?? '',
+          rewardsLocationSource: payload.rewards_location_source ?? state.rewardsLocationSource,
+          rewardsTravelMode: payload.rewards_travel_mode ?? 'WALK',
+          rewardsSampleOffers:
+            payload.rewards_sample_offers ?? REWARDS_CATALOG.catalog_mode === 'sample_demo',
+          rewardsOutOfAreaNote: payload.rewards_out_of_area_note ?? '',
+          rewardsMerchantIds: payload.rewards_merchant_ids ?? [],
+          rewardsSelectedMerchantId: payload.rewards_selected_merchant_id ?? '',
+          rewardsItems: payload.rewards_items ?? {},
+          rewardsItineraryLegs: payload.rewards_itinerary_legs ?? [],
+          rewardsWeather: payload.rewards_weather ?? null,
+          rewardsMapsSources: payload.maps_sources ?? [],
+          rewardsHasLiveAgentData: true,
+        }
+      }
+
       return next
     }
     case 'RESET_UI_STATE':
@@ -309,6 +443,21 @@ export interface BankingViewStateContextValue {
   mortgageSubview: MortgageSubview
   monthlyOverpaymentPence: number
   lumpSumOverpaymentPence: number
+  rewardsView: RewardsViewId
+  rewardsCategory: RewardsCategoryId
+  rewardsCity: string
+  rewardsAreaLabel: string
+  rewardsLocationSource: RewardsLocationSource
+  rewardsTravelMode: RewardsTravelMode
+  rewardsSampleOffers: boolean
+  rewardsOutOfAreaNote: string
+  rewardsMerchantIds: string[]
+  rewardsSelectedMerchantId: string
+  rewardsItems: Record<string, RewardsItemState>
+  rewardsItineraryLegs: RewardsItineraryLegState[]
+  rewardsWeather: RewardsWeatherState | null
+  rewardsMapsSources: MapsSourceItem[]
+  rewardsHasLiveAgentData: boolean
   navigationAnnouncement: string
   setView: (next: SpendingViewState) => void
   setPeriod: (period: SpendingPeriod) => void
@@ -319,6 +468,11 @@ export interface BankingViewStateContextValue {
   setMortgageSubview: (subview: MortgageSubview) => void
   setMonthlyOverpaymentPence: (pence: number) => void
   setLumpSumOverpaymentPence: (pence: number) => void
+  setRewardsView: (view: RewardsViewId) => void
+  setRewardsCategory: (category: RewardsCategoryId) => void
+  setRewardsCity: (city: string) => void
+  selectRewardsMerchant: (merchantId: string) => void
+  invalidateLiveRewardsForLocationChange: () => void
   applyServerUiState: (payload: UiViewStatePayload) => void
   resetUiState: () => void
 }
@@ -364,6 +518,26 @@ export function BankingViewStateProvider({ children }: { children: ReactNode }) 
 
   const setLumpSumOverpaymentPence = useCallback((pence: number) => {
     dispatch({ type: 'SET_LUMP_SUM_OVERPAYMENT_PENCE', pence })
+  }, [])
+
+  const setRewardsView = useCallback((view: RewardsViewId) => {
+    dispatch({ type: 'SET_REWARDS_VIEW', view })
+  }, [])
+
+  const setRewardsCategory = useCallback((category: RewardsCategoryId) => {
+    dispatch({ type: 'SET_REWARDS_CATEGORY', category })
+  }, [])
+
+  const setRewardsCity = useCallback((city: string) => {
+    dispatch({ type: 'SET_REWARDS_CITY', city })
+  }, [])
+
+  const selectRewardsMerchant = useCallback((merchantId: string) => {
+    dispatch({ type: 'SELECT_REWARDS_MERCHANT', merchantId })
+  }, [])
+
+  const invalidateLiveRewardsForLocationChange = useCallback(() => {
+    dispatch({ type: 'INVALIDATE_LIVE_REWARDS_FOR_LOCATION_CHANGE' })
   }, [])
 
   const getVendorAnomalyStatus = useCallback(
@@ -412,6 +586,21 @@ export function BankingViewStateProvider({ children }: { children: ReactNode }) 
       mortgageSubview: state.mortgageSubview,
       monthlyOverpaymentPence: state.monthlyOverpaymentPence,
       lumpSumOverpaymentPence: state.lumpSumOverpaymentPence,
+      rewardsView: state.rewardsView,
+      rewardsCategory: state.rewardsCategory,
+      rewardsCity: state.rewardsCity,
+      rewardsAreaLabel: state.rewardsAreaLabel,
+      rewardsLocationSource: state.rewardsLocationSource,
+      rewardsTravelMode: state.rewardsTravelMode,
+      rewardsSampleOffers: state.rewardsSampleOffers,
+      rewardsOutOfAreaNote: state.rewardsOutOfAreaNote,
+      rewardsMerchantIds: state.rewardsMerchantIds,
+      rewardsSelectedMerchantId: state.rewardsSelectedMerchantId,
+      rewardsItems: state.rewardsItems,
+      rewardsItineraryLegs: state.rewardsItineraryLegs,
+      rewardsWeather: state.rewardsWeather,
+      rewardsMapsSources: state.rewardsMapsSources,
+      rewardsHasLiveAgentData: state.rewardsHasLiveAgentData,
       navigationAnnouncement: state.navigationAnnouncement,
       setView,
       setPeriod,
@@ -422,6 +611,11 @@ export function BankingViewStateProvider({ children }: { children: ReactNode }) 
       setMortgageSubview,
       setMonthlyOverpaymentPence,
       setLumpSumOverpaymentPence,
+      setRewardsView,
+      setRewardsCategory,
+      setRewardsCity,
+      selectRewardsMerchant,
+      invalidateLiveRewardsForLocationChange,
       applyServerUiState,
       resetUiState,
     }),
@@ -437,6 +631,11 @@ export function BankingViewStateProvider({ children }: { children: ReactNode }) 
       setMortgageSubview,
       setMonthlyOverpaymentPence,
       setLumpSumOverpaymentPence,
+      setRewardsView,
+      setRewardsCategory,
+      setRewardsCity,
+      selectRewardsMerchant,
+      invalidateLiveRewardsForLocationChange,
       applyServerUiState,
       resetUiState,
     ],

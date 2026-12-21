@@ -1,13 +1,14 @@
 # Cloudbank: Multi-Product Retail Banking Reference on CX Agent Studio
 
-Cloudbank is a voice-and-chat multi-product retail banking reference application built on [CX Agent Studio](https://docs.cloud.google.com/gemini-enterprise-cx/cx-agent-studio) (`GECX`). It pairs a 4-agent, tool-first `gemini-composite-v2` application (`CXAS`) with a hardened FastAPI `BidiRunSession` WebSocket proxy (supporting both localhost workstation development and single-origin Cloud Run Direct IAP deployment) and a React 19 + Tailwind CSS v4 Split-Screen banking and concierge workbench. Cloudbank is a fictional bank; all four customer personas, sort codes, accounts, and transactions are synthetic.
+Cloudbank is a voice-and-chat multi-product retail banking reference application built on [CX Agent Studio](https://docs.cloud.google.com/gemini-enterprise-cx/cx-agent-studio) (part of Gemini for customer experience (GCX)). It pairs a 5-agent, tool-first `gemini-composite-v2` application (`CXAS`) with a hardened FastAPI `BidiRunSession` WebSocket proxy (supporting both localhost workstation development and single-origin Cloud Run Direct IAP deployment) and a React 19 + Tailwind CSS v4 6-tab Split-Screen banking and concierge workbench featuring native Google Maps MCP local rewards and weekend high street itineraries. Cloudbank is a fictional bank; all four customer personas, sort codes, accounts, transactions, and sample demo local offers are synthetic.
 
 ```text
 Customer (Voice / Text)
   -> Root Concierge (greet, home/profile navigation, silent intent classification)
        |-> Everyday Banking Specialist (balances, 3-month spending, anomaly check, cancel help)
        |-> Savings Specialist (AER summary, monthly compound goal projections)
-       `-> Mortgage Specialist (10% ERC-free overpayments, fixed-rate renewals, renter readiness)
+       |-> Mortgage Specialist (10% ERC-free overpayments, fixed-rate renewals, renter readiness)
+       `-> Local Rewards Specialist (nearby independent local offers & weekend high street itineraries via Google Maps MCP)
 ```
 
 ## Start Here
@@ -44,7 +45,9 @@ make e2e
 
 ## Running the Live Local Demo
 
-1. Copy the tracked configuration template to your local gitignored config file and fill in your GCP project ID and deployed CXAS app UUID (or export `CLOUDBANK_GCP_PROJECT_ID` and `CLOUDBANK_APP_ID`):
+> Prerequisites: If you are connecting to an **already provisioned** Cloudbank CXAS demo, ask the project owner for its GCP project ID, region (`eu`), deployed CXAS app UUID, and ensure your ADC identity can call sessions on that project. If you are setting up a **new environment**, first provision a dedicated empty CXAS app (or inspect active runs and back up an existing target with `cxas pull`, because `./push.sh` imports with `OVERWRITE` and replaces server-side evaluations), confirm Google Maps Platform billing-region and voice-channel terms plus Maps MCP IAM prerequisites in the [Developer & CI/CD Guide](docs/guides/developer_workflow_and_cicd_guide.md), and push and evaluate the bundle (`(cd cloudbank && ./push.sh --yes)`) before starting the proxy and UI.
+
+1. Copy the tracked configuration template to your local gitignored config file and fill in your GCP project ID, deployed CXAS app UUID, and Maps MCP service account email (or export `CLOUDBANK_GCP_PROJECT_ID`, `CLOUDBANK_LOCATION`, `CLOUDBANK_APP_ID`, and `CLOUDBANK_MAPS_MCP_SERVICE_ACCOUNT` when pushing the bundle):
 
 ```bash
 cp cloudbank/gecx-config.example.json cloudbank/gecx-config.json
@@ -61,7 +64,7 @@ gcloud auth application-default login
 (cd cloudbank/web && npm run dev)
 ```
 
-> Note: For auto-reload while editing proxy code, run `(cd cloudbank/proxy && uv run --locked uvicorn proxy.main:app --reload --host 127.0.0.1 --port 8765 --ws-max-size 1048576)`. Vite's dev server on `:5173` proxies `/ws/agent` to `ws://127.0.0.1:8765` by default (override Vite's server-side upstream target with `VITE_PROXY_TARGET`). In Google Cloud Shell or GitHub Codespaces, keep **both** port `8765` and port `5173` **Private** (authenticated to your account), because Vite forwards `/ws/agent` to `127.0.0.1:8765` over loopback.
+> Note: For auto-reload while editing proxy code, run `(cd cloudbank/proxy && uv run --locked uvicorn proxy.main:app --reload --host 127.0.0.1 --port 8765 --ws-max-size 1048576)`. Vite's dev server on `:5173` proxies `/ws/agent` and `/api/maps` to `ws://127.0.0.1:8765` / `http://127.0.0.1:8765` by default (override Vite's server-side upstream target with `VITE_PROXY_TARGET`). In Google Cloud Shell or GitHub Codespaces, keep **both** port `8765` and port `5173` **Private** (authenticated to your account), because Vite forwards `/ws/agent` to `127.0.0.1:8765` over loopback.
 
 Open `http://localhost:5173/` in Chrome. Use the top bar to switch across the four customer profiles (`Chloe · Homeowner`, `David · Remortgager`, `Tom · First-Time Buyer`, `Sarah · Pre-Retirement`). Hold **Hold to talk** (or hold **Spacebar**, which can be toggled off in the Concierge header), click or press **Enter** on the voice pill to toggle speech capture (`aria-pressed`), or type directly into the **Cloudbank Concierge** panel (`?ptt=0` enables continuous listening mode with a live Mute/Stop control).
 
@@ -92,14 +95,14 @@ Makefile                            # Unified install, lint, test, build, e2e, a
 LICENSE                             # Apache License 2.0
 SECURITY.md                         # Localhost ADC, Cloud Run Direct IAP, and snapshot trust boundaries
 cloudbank/                          # Cloudbank application workspace
-├── cxas_app/Cloudbank/             # 4-agent CXAS bundle, guardrails, synced callbacks, and Python tools
+├── cxas_app/Cloudbank/             # 5-agent CXAS bundle, guardrails, Google Maps MCP toolset, synced callbacks, Python tools
 ├── cxas_shared/                    # Canonical callbacks (capture_utterance, release_line) and controller_common.py
-├── evals/                          # Multi-segment NAIVE golden YAML suites and SimulationEvals
-├── proxy/                          # Hardened FastAPI BidiRunSession WebSocket and static SPA proxy
+├── evals/                          # Multi-segment NAIVE golden YAML suites (including rewards_journeys) and SimulationEvals
+├── proxy/                          # Hardened FastAPI BidiRunSession WebSocket, Maps Static URL builder, and static SPA proxy
 ├── scripts/                        # Lifecycle (manage_app.py), Cloud Run IAP deploy, sync, audit, and golden scripts
-├── shared/                         # Server-owned personas/*.json, JSON Schemas, parity_vectors, and allowlists
-├── tests/                          # Offline pytest suite (bundle AST, controllers, callbacks, parity, pipelines)
-├── web/                            # React 19 + Tailwind v4 5-tab banking app, Concierge UI, and Playwright E2E
+├── shared/                         # Server-owned personas/*.json, rewards_merchants.json, JSON Schemas, parity_vectors, allowlists
+├── tests/                          # Offline pytest suite (bundle AST, controllers, rewards/swap, callbacks, parity, pipelines)
+├── web/                            # React 19 + Tailwind v4 6-tab banking & Rewards app, Concierge UI, and Playwright E2E
 ├── Dockerfile                      # Single-origin multi-stage container for Cloud Run Direct IAP
 ├── cxaslint.yaml                   # Zero-warning CXAS structural and evaluation lint configuration
 ├── gecx-config.example.json        # Committed configuration template (local gecx-config.json is gitignored)
@@ -114,6 +117,12 @@ docs/                               # Architecture guides, per-tool symbol specs
 - Software Engineers: [Cloudbank Engineering Blueprint](cloudbank/README.md) · [Tool-First Architecture](docs/architecture/tool_first_architecture_guide.md) · [Bidi UI Sync & Session Runtime](docs/architecture/bidi_ui_sync_and_session_runtime.md) · [Python Controller Specs](docs/tools/README.md) · [Developer & CI/CD Guide](docs/guides/developer_workflow_and_cicd_guide.md)
 - QA Testers: [External QA Tester Script](docs/guides/qa_tester_guide.md)
 
-## License
+## License and Data Attribution
 
 Copyright 2026 Google LLC. Licensed under the [Apache License, Version 2.0](LICENSE).
+
+Venue coordinates in `cloudbank/shared/rewards_merchants.json` are approximate UK postcode-area / postcode-centroid coordinates rather than exact storefront geocodes, including UK postcode centroids derived from public ONS Postcode Directory / Code-Point Open datasets under the [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/):
+
+- Contains OS data © Crown copyright and database right 2026
+- Contains Royal Mail data © Royal Mail copyright and database right 2026
+- Contains National Statistics data © Crown copyright and database right 2026

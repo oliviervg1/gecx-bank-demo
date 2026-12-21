@@ -2,10 +2,79 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://cloudbank.example.com/schemas/ui_view_state.schema.json",
   "title": "UiViewState",
-  "description": "Cross-runtime contract for context.state['ui_view_state'] emitted by CXAS Python controllers and consumed by relay.py and the React 5-tab Workbench.",
+  "description": "Cross-runtime contract for context.state['ui_view_state'] emitted by CXAS Python controllers and consumed by relay.py and the React 6-tab Workbench.",
   "type": "object",
   "additionalProperties": false,
   "required": ["seq", "page"],
+  "definitions": {
+    "safeMerchantId": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 48,
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "not": {
+        "pattern": "[\\u0000-\\u001f\\u007f]"
+      }
+    },
+    "safeString40": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40,
+      "not": {
+        "pattern": "[<>\\u0000-\\u001f\\u007f]"
+      }
+    },
+    "safeString60": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 60,
+      "not": {
+        "pattern": "[<>\\u0000-\\u001f\\u007f]"
+      }
+    },
+    "safeString80": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "not": {
+        "pattern": "[<>\\u0000-\\u001f\\u007f]"
+      }
+    },
+    "safeString120": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120,
+      "not": {
+        "pattern": "[<>\\u0000-\\u001f\\u007f]"
+      }
+    },
+    "safeString180": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 180,
+      "not": {
+        "pattern": "[<>\\u0000-\\u001f\\u007f]"
+      }
+    },
+    "safeGoogleMapsHttpsUri": {
+      "type": "string",
+      "minLength": 24,
+      "maxLength": 512,
+      "pattern": "^https://(?:maps\\.google\\.com|www\\.google\\.com/maps|maps\\.app\\.goo\\.gl)(?:/|\\?|$)",
+      "not": {
+        "pattern": "(?:\\.\\.|%2[eE]|\\\\|[<>\\s\\u0000-\\u001f\\u007f])"
+      }
+    },
+    "safeMapsAttributionHttpsUri": {
+      "type": "string",
+      "minLength": 24,
+      "maxLength": 512,
+      "pattern": "^https://(?:maps\\.google\\.com(?:/|\\?|$)|www\\.google\\.com/maps(?:/|\\?|$)|maps\\.app\\.goo\\.gl/|www\\.google\\.com/search\\?)",
+      "not": {
+        "pattern": "(?:\\.\\.|%2[eE]|\\\\|[<>\\s\\u0000-\\u001f\\u007f])"
+      }
+    }
+  },
   "properties": {
     "seq": {
       "type": "integer",
@@ -14,7 +83,7 @@
     },
     "page": {
       "type": "string",
-      "enum": ["home", "spending", "savings", "mortgage", "profile"]
+      "enum": ["home", "spending", "savings", "mortgage", "rewards", "profile"]
     },
     "view": {
       "type": "string",
@@ -94,6 +163,188 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 1000000000
+    },
+    "rewards_view": {
+      "type": "string",
+      "enum": ["nearby", "itinerary"]
+    },
+    "rewards_category": {
+      "type": "string",
+      "enum": ["all", "food_and_drink", "florists", "shops", "activities"]
+    },
+    "rewards_city": {
+      "$ref": "#/definitions/safeString60"
+    },
+    "rewards_area_label": {
+      "$ref": "#/definitions/safeString120"
+    },
+    "rewards_location_source": {
+      "type": "string",
+      "enum": ["spoken", "browser", "persona"]
+    },
+    "rewards_travel_mode": {
+      "type": "string",
+      "enum": ["WALK", "DRIVE"]
+    },
+    "rewards_sample_offers": {
+      "type": "boolean"
+    },
+    "rewards_out_of_area_note": {
+      "$ref": "#/definitions/safeString180"
+    },
+    "rewards_merchant_ids": {
+      "type": "array",
+      "maxItems": 6,
+      "items": {
+        "$ref": "#/definitions/safeMerchantId"
+      }
+    },
+    "rewards_selected_merchant_id": {
+      "$ref": "#/definitions/safeMerchantId"
+    },
+    "rewards_items": {
+      "type": "object",
+      "maxProperties": 6,
+      "propertyNames": {
+        "$ref": "#/definitions/safeMerchantId"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "distance_meters",
+          "duration_minutes",
+          "distance_status",
+          "hours_text",
+          "hours_status"
+        ],
+        "properties": {
+          "distance_meters": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 500000
+          },
+          "duration_minutes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1440
+          },
+          "distance_status": {
+            "type": "string",
+            "enum": ["live", "approximate"]
+          },
+          "hours_text": {
+            "$ref": "#/definitions/safeString80"
+          },
+          "hours_status": {
+            "type": "string",
+            "enum": ["verified", "unverified", "closed"]
+          },
+          "maps_uri": {
+            "$ref": "#/definitions/safeGoogleMapsHttpsUri"
+          }
+        }
+      }
+    },
+    "rewards_itinerary_legs": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "from_id",
+          "to_id",
+          "distance_meters",
+          "duration_minutes",
+          "distance_status"
+        ],
+        "properties": {
+          "from_id": {
+            "$ref": "#/definitions/safeMerchantId"
+          },
+          "to_id": {
+            "$ref": "#/definitions/safeMerchantId"
+          },
+          "distance_meters": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 500000
+          },
+          "duration_minutes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1440
+          },
+          "distance_status": {
+            "type": "string",
+            "enum": ["live", "approximate"]
+          },
+          "encoded_polyline": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 1800,
+            "pattern": "^[?-~]+$",
+            "not": {
+              "pattern": "[\\u0000-\\u001f\\u007f]"
+            }
+          }
+        }
+      }
+    },
+    "rewards_weather": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["summary", "temp_c", "rain_chance_pct", "date_label", "indoor_hint"],
+      "properties": {
+        "summary": {
+          "$ref": "#/definitions/safeString80"
+        },
+        "temp_c": {
+          "type": "integer",
+          "minimum": -40,
+          "maximum": 60
+        },
+        "rain_chance_pct": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "precip_type": {
+          "type": "string",
+          "enum": ["rain", "snow", "sleet", "hail", "precipitation"]
+        },
+        "is_daily_high": {
+          "type": "boolean"
+        },
+        "date_label": {
+          "$ref": "#/definitions/safeString40"
+        },
+        "indoor_hint": {
+          "$ref": "#/definitions/safeString120"
+        }
+      }
+    },
+    "maps_sources": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "uri", "kind"],
+        "properties": {
+          "title": {
+            "$ref": "#/definitions/safeString120"
+          },
+          "uri": {
+            "$ref": "#/definitions/safeMapsAttributionHttpsUri"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["place", "route", "weather"]
+          }
+        }
+      }
     }
   }
 }
