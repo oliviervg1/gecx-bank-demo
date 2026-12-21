@@ -1,11 +1,10 @@
 import { ExternalLink } from 'lucide-react'
 import type {
-  RewardsCategoryId,
+  RewardsCanonicalCategoryId,
   RewardsItemState,
   RewardsTravelMode,
 } from '../../agent/protocol'
 import {
-  REWARDS_CATEGORY_OPTIONS,
   formatOfferBadge,
   formatTravelDuration,
   formatUkDistance,
@@ -18,8 +17,9 @@ import {
 interface RewardsOfferListProps {
   merchants: readonly RewardsMerchant[]
   itemsById: Record<string, RewardsItemState>
-  activeCategory: RewardsCategoryId
-  onSelectCategory: (category: RewardsCategoryId) => void
+  availableCategories: readonly RewardsCanonicalCategoryId[]
+  selectedCategories: readonly RewardsCanonicalCategoryId[]
+  onToggleCategory: (category: RewardsCanonicalCategoryId | 'all') => void
   selectedMerchantId: string
   onSelectMerchant: (merchantId: string) => void
   travelMode: RewardsTravelMode
@@ -29,29 +29,46 @@ interface RewardsOfferListProps {
 export function RewardsOfferList({
   merchants,
   itemsById,
-  activeCategory,
-  onSelectCategory,
+  availableCategories,
+  selectedCategories,
+  onToggleCategory,
   selectedMerchantId,
   onSelectMerchant,
   travelMode,
   cityDisplayName,
 }: RewardsOfferListProps) {
+  const isAllActive = selectedCategories.length === 0
+
   return (
     <div className="pt-3" data-testid="rewards-nearby-panel">
-      {/* Category filter row */}
+      {/* Multi-select category filter row showing All + categories present in the active city */}
       <div
         role="group"
         aria-label="Filter local rewards by category"
         className="flex flex-wrap gap-1.5 pb-3 border-b border-brand-divider"
       >
-        {REWARDS_CATEGORY_OPTIONS.map((cat) => {
-          const active = activeCategory === cat.id
+        <button
+          type="button"
+          aria-pressed={isAllActive}
+          onClick={() => onToggleCategory('all')}
+          className={
+            'min-h-11 px-3 py-2 rounded-full border text-[0.75rem] font-medium transition-colors ' +
+            (isAllActive
+              ? 'border-brand-green bg-brand-green text-white'
+              : 'border-brand-border-strong bg-white text-brand-text hover:border-brand-green')
+          }
+        >
+          All
+        </button>
+        {availableCategories.map((catId) => {
+          const active = selectedCategories.includes(catId)
           return (
             <button
-              key={cat.id}
+              key={catId}
               type="button"
+              data-category-id={catId}
               aria-pressed={active}
-              onClick={() => onSelectCategory(cat.id)}
+              onClick={() => onToggleCategory(catId)}
               className={
                 'min-h-11 px-3 py-2 rounded-full border text-[0.75rem] font-medium transition-colors ' +
                 (active
@@ -59,7 +76,7 @@ export function RewardsOfferList({
                   : 'border-brand-border-strong bg-white text-brand-text hover:border-brand-green')
               }
             >
-              {cat.label}
+              {getRewardsCategoryLabel(catId)}
             </button>
           )
         })}
@@ -129,7 +146,10 @@ export function RewardsOfferList({
                     </div>
 
                     <div className="mt-1.5 pl-7 flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                      <span className="text-[0.8125rem] font-semibold text-brand-green">
+                      <span
+                        data-testid="rewards-offer-badge"
+                        className="text-[0.8125rem] font-semibold text-brand-green"
+                      >
                         {formatOfferBadge(merchant)}
                       </span>
                       <span className="text-[0.8125rem] text-brand-text">

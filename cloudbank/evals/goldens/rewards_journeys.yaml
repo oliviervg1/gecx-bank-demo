@@ -123,7 +123,7 @@ conversations:
       - "rewards"
       - "google_maps"
     turns:
-      - user: "Where can I get my Cloudbank discount nearby this Saturday?"
+      - user: "What local rewards are available?"
         tool_calls:
           - action: route_banking_intent
             args:
@@ -136,26 +136,37 @@ conversations:
           - action: assist_rewards
             args:
               query_type: "nearby_offers"
-              day_preference: "saturday"
         agent:
           - "# silent"
-          - "Here are your Cloudbank local rewards open near Northern Quarter, Manchester for Saturday:\n- UNITOM (Northern Quarter): 10% off design books and prints, a 1-minute walk, open 10:00-18:00.\n- Evelyn's Cafe Bar (Northern Quarter): 10% off brunch and lunch dishes, a 1-minute walk, open 09:00-22:30.\n- Frog Flowers (Northern Quarter): 10% off seasonal bouquets and plants, a 2-minute walk, open 10:00-17:00.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like me to turn these into a weekend walking itinerary?"
+          - "I can check your Cloudbank local rewards. Are you around Northern Quarter, Manchester today, or somewhere else in the UK? You can also tap Use my location on the left if you prefer."
 
-      - user: "What about local florists nearby this Saturday?"
+      - user: "Yes, I am in Manchester."
         tool_calls:
           - action: assist_rewards
             args:
-              query_type: "nearby_offers"
-              category: "florists"
-              day_preference: "saturday"
-        agent: "Here are your Cloudbank local rewards open near Northern Quarter, Manchester for Saturday:\n- Frog Flowers (Northern Quarter): 10% off seasonal bouquets and plants, a 2-minute walk, open 10:00-17:00.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like me to turn these into a weekend walking itinerary?"
+              location_confirmed: "yes"
+        agent: "Great, I have set your area to Northern Quarter, Manchester. Which categories are you interested in? Locally we have Cafes & Bakeries, Restaurants & Pubs, Delis & Grocers, Independent Shops, Florists & Plants, Wellness & Fitness, and Arts & Activities. You can pick one, combine a few, or say all."
+
+      - user: "Independent shops and cafes, please."
+        tool_calls:
+          - action: assist_rewards
+            args:
+              categories: "shops,coffee_and_bakery"
+        agent: "Here are your Cloudbank local rewards open near Northern Quarter, Manchester for today:\n- Piccadilly Records (Northern Quarter): £5 off vinyl records and independent releases when you spend £30 or more, a 2-minute walk, open 10am to 6pm.\n- Foundation Coffee House (Northern Quarter): 12% cashback on artisan coffee and breakfast bowls, a 2-minute walk, open 7:30am to 6pm.\n- UNITOM (Northern Quarter): 15% off design books and prints, a 3-minute walk, open 10am to 6pm.\n- Siop Shop (Northern Quarter): Free doughnut with any speciality coffee, a 5-minute walk, open 8:30am to 4pm.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like more details on any of these offers, or shall I turn them into a walking itinerary?"
+
+      - user: "Turn them into a walking itinerary."
+        tool_calls:
+          - action: assist_rewards
+            args:
+              query_type: "weekend_itinerary"
+        agent: "Here is your local high street walking plan for today in Manchester:\n- Stop 1: Siop Shop (Free doughnut with any speciality coffee, open 8:30am to 4pm), a 5-minute walk from Northern Quarter, Manchester.\n- Stop 2: Foundation Coffee House (12% cashback on artisan coffee and breakfast bowls, open 7:30am to 6pm), a 4-minute walk from Siop Shop.\n- Stop 3: UNITOM (15% off design books and prints, open 10am to 6pm), a 1-minute walk from Foundation Coffee House.\n- Stop 4: Piccadilly Records (£5 off vinyl records and independent releases when you spend £30 or more, open 10am to 6pm), a 2-minute walk from UNITOM.\n\nAcross typical spend, you can save around £13.96 in total. Walking between stops takes 7 minutes in total, separate from getting to Stop 1. Today's weather is forecast as light showers with a high around 11 degrees Celsius (65% rain chance). All stops on this route are indoors if showers arrive. This uses Google Maps data; source links are in the Rewards panel."
 
       - user: "Where do those offers and opening hours come from?"
         tool_calls:
           - action: assist_rewards
             args:
               query_type: "source_info"
-        agent: "These 10% Cloudbank local rewards across Manchester, Leeds, Bristol, and London are demo sample partner offers built for this preview. Live walking and driving times, opening hours, and weekend weather come from Google Maps, and you can review the source links in the Rewards panel."
+        agent: "These Cloudbank local rewards across Manchester, Leeds, Bristol, and London (up to 15% off, cashback, and local perks) are demo sample partner offers built for this preview. Live walking and driving times, opening hours, and weekend weather come from Google Maps, and you can review the source links in the Rewards panel."
 
       - user: "Thanks, goodbye!"
         tool_calls:
@@ -175,7 +186,7 @@ conversations:
       - "itinerary"
       - "google_maps"
     turns:
-      - user: "Help me support local businesses this Saturday."
+      - user: "Help me build a Saturday walking itinerary across all categories in Manchester."
         tool_calls:
           - action: route_banking_intent
             args:
@@ -188,19 +199,22 @@ conversations:
           - action: assist_rewards
             args:
               query_type: "weekend_itinerary"
+              categories: "all"
+              location_override: "Manchester"
               day_preference: "saturday"
         agent:
           - "# silent"
-          - "Here is your local high street plan for Saturday in Manchester:\n- Stop 1: Siop Shop (10% off coffee and freshly made doughnuts, open 10:00-16:00).\n- Stop 2: Frog Flowers (10% off seasonal bouquets and plants, open 10:00-17:00), a 4-minute walk from Siop Shop.\n- Stop 3: Evelyn's Cafe Bar (10% off brunch and lunch dishes, open 09:00-22:30), a 1-minute walk from Frog Flowers.\n- Stop 4: HOME Manchester (10% off cinema tickets and gallery shop, open 11:00-22:00), a 21-minute walk from Evelyn's Cafe Bar.\n\nAcross typical spend, you can save around £8.40 in total. Saturday weather is forecast as light showers with a high around 11 degrees Celsius (65% rain chance). All stops on this route are indoors if showers arrive. This uses Google Maps data; source links are in the Rewards panel."
+          - "Here is your local high street walking plan for Saturday in Manchester:\n- Stop 1: Siop Shop (Free doughnut with any speciality coffee, open 10am to 4pm), a 5-minute walk from Northern Quarter, Manchester.\n- Stop 2: Ancoats General Store (10% off local deli provisions and craft drinks, open 8am to 9:30pm), a 4-minute walk from Siop Shop.\n- Stop 3: Evelyn's Cafe Bar (15% off brunch and lunch dishes, open 9am to 10:30pm), a 5-minute walk from Ancoats General Store.\n- Stop 4: Form Pilates Studio (15% cashback on reformer pilates and recovery sessions, open 8am to 5pm), a 6-minute walk from Evelyn's Cafe Bar.\n\nAcross typical spend, you can save around £13.80 in total. Walking between stops takes 15 minutes in total, separate from getting to Stop 1. Saturday weather is forecast as light showers with a high around 11 degrees Celsius (65% rain chance). All stops on this route are indoors if showers arrive. This uses Google Maps data; source links are in the Rewards panel."
 
-      - user: "What about local offers near BS8 4AA this Saturday?"
+      - user: "What about cafes and florists near BS8 4AA this Saturday?"
         tool_calls:
           - action: assist_rewards
             args:
               query_type: "nearby_offers"
+              categories: "coffee_and_bakery,florists"
               location_override: "BS8 4AA"
               day_preference: "saturday"
-        agent: "Here are your Cloudbank local rewards open near BS8 4AA, Bristol for Saturday:\n- Primrose Cafe (Clifton Village): 10% off morning coffee and bakes, a 1-minute walk, open 08:30-17:30.\n- Bristol Floral Design (Clifton Village): 10% off hand-tied bouquets, a 2-minute walk, open 09:30-17:00.\n- Heron Books (Clifton Village): 10% off fiction and local guides, a 4-minute walk, open 09:30-17:30.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like me to turn these into a weekend walking itinerary?"
+        agent: "Here are your Cloudbank local rewards open near BS8 4AA, Bristol for Saturday:\n- Primrose Cafe (Clifton Village): 15% off morning coffee and bakes, a 3-minute walk, open 8:30am to 5:30pm.\n- Bristol Floral Design (Clifton Village): 15% off hand-tied bouquets, a 5-minute walk, open 9:30am to 5pm.\n- Small Street Espresso (Old City): 12% cashback on single-origin espresso and pastries, a 25-minute walk, open 9am to 4:30pm.\n- Hart's Bakery (Temple Meads): Free sourdough bun with any hot drink, a 41-minute walk, open 8am to 3pm.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like more details on any of these offers, or shall I turn them into a walking itinerary?"
 
       - user: "How much have I spent in total this month?"
         tool_calls:
@@ -218,7 +232,7 @@ conversations:
           - "# silent"
           - "In November you have spent £2,018.64 so far, which is £77.15 higher than October. One charge is flagged on your screen: £45 at Netflix on 21 November (up from £17.99 in October). Do you recognise that charge?"
 
-      - user: "Actually, show me local rewards near LS1 5DL this Saturday instead."
+      - user: "Actually, show me dining and cafes near LS1 5DL this Saturday instead."
         tool_calls:
           - action: assist_everyday_banking
             args:
@@ -229,11 +243,12 @@ conversations:
           - action: assist_rewards
             args:
               query_type: "nearby_offers"
+              categories: "dining,coffee_and_bakery"
               location_override: "LS1 5DL"
               day_preference: "saturday"
         agent:
           - "# silent"
-          - "Here are your Cloudbank local rewards open near LS1 5DL, Leeds for Saturday:\n- Friends of Ham (City Centre): 10% off sharing boards and lunch, a 3-minute walk, open 12:00-22:30.\n- Laynes (City Centre): 10% off speciality coffee and pastries, a 3-minute walk, open 08:30-16:00.\n- Leeds Corn Exchange (Call Lane): 10% off weekend maker workshops, a 4-minute walk, open 10:00-18:00.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like me to turn these into a weekend walking itinerary?"
+          - "Here are your Cloudbank local rewards open near LS1 5DL, Leeds for Saturday:\n- Whitelock's Ale House (Briggate): 12% cashback on Yorkshire pub lunches and ales, a 1-minute walk, open 11am to 11pm.\n- Laynes (City Centre): Free pastry with any speciality coffee, a 3-minute walk, open 8:30am to 4pm.\n- Friends of Ham (City Centre): £5 off sharing boards and lunch when you spend £25 or more, a 3-minute walk, open 12pm to 10:30pm.\n- Mrs Atha's (City Centre): 10% cashback on morning coffee and brunch plates, a 3-minute walk, open 8:30am to 5pm.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like more details on any of these offers, or shall I turn them into a walking itinerary?"
 
       - user: "Thanks, that is all for now, goodbye."
         tool_calls:
@@ -260,6 +275,7 @@ conversations:
             lng: -3.1791
             source: "browser"
             clear_override_id: "eval-cardiff-1"
+            grant_id: 1
         tool_calls:
           - action: route_banking_intent
             args:
@@ -277,14 +293,15 @@ conversations:
           - "# silent"
           - "There are no participating Cloudbank local partner offers near Your current location just yet. Current participating cities are Manchester, Leeds, Bristol, and London, with Bristol the closest. Would you like to explore local offers in Bristol instead?"
 
-      - user: "Try W1D 4UB instead this Saturday."
+      - user: "Try W1D 4UB instead, all categories this Saturday."
         tool_calls:
           - action: assist_rewards
             args:
               query_type: "nearby_offers"
+              categories: "all"
               location_override: "W1D 4UB"
               day_preference: "saturday"
-        agent: "Here are your Cloudbank local rewards open near W1D 4UB, London for Saturday:\n- Algerian Coffee Stores (Soho): 10% off coffee beans and espresso, a 1-minute walk, open 09:00-19:00.\n- Koya Soho (Soho): 10% off handmade udon and small plates, a 2-minute walk, open 12:00-22:30.\n- Prince Charles Cinema (Soho): 10% off repertory film screenings, a 3-minute walk, open 11:30-23:00.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like me to turn these into a weekend walking itinerary?"
+        agent: "Here are your Cloudbank local rewards open near W1D 4UB, London for Saturday:\n- Algerian Coffee Stores (Soho): 15% off coffee beans and espresso, a 1-minute walk, open 9am to 7pm.\n- Koya Soho (Soho): £5 off handmade udon and small plates when you spend £25 or more, a 1-minute walk, open 12pm to 10:30pm.\n- Barrafina Dean Street (Soho): 10% cashback on counter tapas and lunch specials, a 2-minute walk, open 12pm to 10:30pm.\n- Lina Stores Delicatessen (Soho): 10% off fresh pasta and Italian deli items, a 3-minute walk, open 9:30am to 7:30pm.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like more details on any of these offers, or shall I turn them into a walking itinerary?"
 
       - user: "Check my savings pot summary."
         tool_calls:
@@ -312,11 +329,11 @@ conversations:
           - action: assist_rewards
             args:
               query_type: "nearby_offers"
-              category: "shops"
+              categories: "shops"
               day_preference: "saturday"
         agent:
           - "# silent"
-          - "Here are your Cloudbank local rewards open near W1D 4UB, London for Saturday:\n- The Common Press (Shoreditch): 10% off independent books and gifts, a 72-minute walk, open 10:00-18:00.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like me to turn these into a weekend walking itinerary?"
+          - "Here are your Cloudbank local rewards open near W1D 4UB, London for Saturday:\n- Gay's The Word Bookshop (Bloomsbury): £5 off independent books and zines when you spend £25 or more, a 24-minute walk, open 10am to 6pm.\n- The Common Press (Shoreditch): 15% off independent books and gifts, a 74-minute walk, open 10am to 6pm.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like more details on any of these offers, or shall I turn them into a walking itinerary?"
 
       - user: "Check my mortgage summary too."
         tool_calls:
@@ -333,7 +350,7 @@ conversations:
           - "# silent"
           - "As of November, your Cloudbank mortgage on 123 Forest Avenue, Manchester has a remaining balance of £214,500 at 4.20% fixed until 30 September 2027, with 18 years and 4 months remaining. Your next payment of £1,399.71 is due on 1 December 2026, and you have £21,450 left in your 10% fee-free overpayment allowance this year."
 
-      - user: "Take me back to local rewards near M1 1AE this Saturday."
+      - user: "Take me back to local rewards near M1 1AE, cafes and bakeries this Saturday."
         tool_calls:
           - action: assist_mortgages
             args:
@@ -344,11 +361,12 @@ conversations:
           - action: assist_rewards
             args:
               query_type: "nearby_offers"
+              categories: "coffee_and_bakery"
               location_override: "M1 1AE"
               day_preference: "saturday"
         agent:
           - "# silent"
-          - "Here are your Cloudbank local rewards open near M1 1AE, Manchester for Saturday:\n- UNITOM (Northern Quarter): 10% off design books and prints, a 4-minute walk, open 10:00-18:00.\n- Evelyn's Cafe Bar (Northern Quarter): 10% off brunch and lunch dishes, a 5-minute walk, open 09:00-22:30.\n- Frog Flowers (Northern Quarter): 10% off seasonal bouquets and plants, a 5-minute walk, open 10:00-17:00.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like me to turn these into a weekend walking itinerary?"
+          - "Here are your Cloudbank local rewards open near M1 1AE, Manchester for Saturday:\n- Foundation Coffee House (Northern Quarter): 12% cashback on artisan coffee and breakfast bowls, a 4-minute walk, open 8:30am to 6pm.\n- Siop Shop (Northern Quarter): Free doughnut with any speciality coffee, a 7-minute walk, open 10am to 4pm.\n- Pollen Bakery (Ancoats): 15% off viennoiserie and sourdough bakes, a 15-minute walk, open 8:30am to 4pm.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like more details on any of these offers, or shall I turn them into a walking itinerary?"
 
       - user: "Thanks, goodbye!"
         tool_calls:

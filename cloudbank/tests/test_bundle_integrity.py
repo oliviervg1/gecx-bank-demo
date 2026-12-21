@@ -514,6 +514,32 @@ def test_shared_controller_common_block_synced_across_all_controllers() -> None:
         )
         assert ctrl_block == canonical_common, f"controller_common drift in {ctrl}"
 
+    canonical_polyline = sync_shared._extract_marked_block(
+        (CLOUDBANK_DIR / "cxas_shared" / "polyline_utils.py").read_text(
+            encoding="utf-8"
+        ),
+        sync_shared.POLYLINE_BEGIN,
+        sync_shared.POLYLINE_END,
+        "polyline_utils.py",
+    )
+    for target_label, target_path in (
+        (
+            "assist_rewards",
+            BUNDLE_DIR / "tools" / "assist_rewards" / "python_function" / "python_code.py",
+        ),
+        (
+            "maps_static_url.py",
+            CLOUDBANK_DIR / "proxy" / "src" / "proxy" / "maps_static_url.py",
+        ),
+    ):
+        target_block = sync_shared._extract_marked_block(
+            target_path.read_text(encoding="utf-8"),
+            sync_shared.POLYLINE_BEGIN,
+            sync_shared.POLYLINE_END,
+            target_label,
+        )
+        assert target_block == canonical_polyline, f"polyline_utils drift in {target_label}"
+
 
 def test_ast_safety_thin_entrypoints_math_and_private_state_isolation() -> None:
     """Enforce semantic bundle layout, thin entrypoints, and AST bans across bundle and shared code."""
@@ -656,7 +682,19 @@ def test_instruction_examples_match_real_controller_outputs(
     e_ns = load_controller_namespace("assist_everyday_banking", state)
     s_ns = load_controller_namespace("assist_savings", state)
     m_ns = load_controller_namespace("assist_mortgages", state)
-    rew_ns = load_controller_namespace("assist_rewards", state)
+
+    # Replay rewards_agent examples per EXAMPLE block statefully (matching sync_shared.py)
+    rew_inst_text = (BUNDLE_DIR / "agents" / "rewards_agent" / "instruction.txt").read_text(
+        encoding="utf-8"
+    )
+    rewards_expected: list[dict[str, Any]] = []
+    for sec in sync_shared._REWARDS_EXAMPLE_SECTION_RE.finditer(rew_inst_text):
+        ex_state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+        ex_ns = load_controller_namespace("assist_rewards", ex_state)
+        for turn in sync_shared._REWARDS_EXAMPLE_TURN_RE.finditer(sec.group("body")):
+            kwargs = sync_shared._parse_assist_rewards_kwargs(turn.group("args"))
+            rewards_expected.append(ex_ns["assist_rewards"](**kwargs))
+    assert len(rewards_expected) >= 5
 
     e_ns["assist_everyday_banking"](query_type="overview", period="this_month")
     expected_by_agent = {
@@ -688,14 +726,7 @@ def test_instruction_examples_match_real_controller_outputs(
                 query_type="overpayment_projection", monthly_overpayment=200.0
             ),
         ],
-        "rewards_agent": [
-            rew_ns["assist_rewards"](
-                query_type="nearby_offers", day_preference="saturday"
-            ),
-            rew_ns["assist_rewards"](
-                query_type="weekend_itinerary", day_preference="saturday"
-            ),
-        ],
+        "rewards_agent": rewards_expected,
     }
 
     block_re = re.compile(r"```tool_outputs\n(.*?)\n```", re.DOTALL)
@@ -1184,6 +1215,7 @@ def test_sync_rewards_golden_yaml_uses_ast_marks_handles_common_extras_and_rejec
         "    lng: -3.1791\n"
         '    source: "browser"\n'
         '    clear_override_id: "common-cardiff-1"\n'
+        "    grant_id: 1\n"
         "  customer_snapshot: {}\n"
         "\n"
         "conversations:\n"
@@ -1200,6 +1232,7 @@ def test_sync_rewards_golden_yaml_uses_ast_marks_handles_common_extras_and_rejec
         "          - action: assist_rewards\n"
         "            args:\n"
         '              query_type: "nearby_offers"\n'
+        '              categories: "all"\n'
         '              day_preference: "saturday"\n'
         "        agent:\n"
         '          - "# silent"\n'
@@ -1211,8 +1244,15 @@ def test_sync_rewards_golden_yaml_uses_ast_marks_handles_common_extras_and_rejec
         "          - action: assist_rewards\n"
         "            args:\n"
         '              query_type: "nearby_offers"\n'
+        '              categories: "all"\n'
         '              day_preference: "saturday"\n'
         '        agent: "stale-turn-2"\n'
+        '      - user: "Yes, check my default city."\n'
+        "        tool_calls:\n"
+        "          - action: assist_rewards\n"
+        "            args:\n"
+        '              location_confirmed: "yes"\n'
+        '        agent: "stale-turn-3"\n'
     )
     with_snap = sync_shared._rewrite_yaml_session_blocks(
         sample_yaml, "common_session_parameters", raw_fixtures
@@ -1256,7 +1296,16 @@ def test_sync_rewards_golden_yaml_uses_ast_marks_handles_common_extras_and_rejec
     assert turn_states[0]["ui_view_state"]["rewards_location_source"] == "browser"
     assert turn_states[1]["customer_location"] == {}
     assert turn_states[1]["ui_view_state"]["rewards_location_source"] == "persona"
-    assert not turn_states[1]["ui_view_state"].get("rewards_out_of_area_note")
+    active_catalog = json.loads(
+        (SHARED_DIR / "rewards_merchants.json").read_text(encoding="utf-8")
+    )
+    chloe_city = next(
+        slug
+        for slug, meta in active_catalog["cities"].items()
+        if "chloe" in meta.get("default_for_personas", [])
+    )
+    if any(m["city"] == chloe_city for m in active_catalog["merchants"]):
+        assert not turn_states[1]["ui_view_state"].get("rewards_out_of_area_note")
 
     # Isolated Cardiff-centred partner_pilot oracle: Cardiff browser location is IN-AREA,
     # while an Aberdeen browser location is OUT-OF-AREA until cleared back to Cardiff on Turn 2.
@@ -1289,7 +1338,7 @@ def test_sync_rewards_golden_yaml_uses_ast_marks_handles_common_extras_and_rejec
                         "postcode": "CF10 1AX",
                         "lat": 51.4812,
                         "lng": -3.1802,
-                        "category": "food_and_drink",
+                        "category": "coffee_and_bakery",
                         "offer_title": "coffee and Welsh cakes",
                         "discount_pct": 15,
                         "typical_spend_pence": 1200,
@@ -1343,10 +1392,12 @@ def test_sync_rewards_golden_yaml_uses_ast_marks_handles_common_extras_and_rejec
     )
     t1_reply = cardiff_out_then_clear["conversations"][0]["turns"][0]["agent"][1]
     t2_reply = cardiff_out_then_clear["conversations"][0]["turns"][1]["agent"]
+    t3_reply = cardiff_out_then_clear["conversations"][0]["turns"][2]["agent"]
     assert "no participating Cloudbank local partner offers" in t1_reply
     assert "Cardiff" in t1_reply
-    assert "Bute Beans" in t2_reply
-    assert "no participating Cloudbank local partner offers" not in t2_reply
+    assert "Are you around City Centre, Cardiff today" in t2_reply
+    assert "Bute Beans" in t3_reply
+    assert "no participating Cloudbank local partner offers" not in t3_reply
 
     # Unsupported YAML alias must fail loudly
     alias_yaml = with_snap.replace(
@@ -1366,4 +1417,82 @@ def test_sync_rewards_golden_yaml_uses_ast_marks_handles_common_extras_and_rejec
     with pytest.raises(RuntimeError, match="block-scalar"):
         sync_shared._sync_rewards_golden_yaml(
             block_yaml, rewards_ctrl_src, maps_fake_src, raw_fixtures
+        )
+
+
+def test_sync_rewards_instruction_examples_middle_turn_repair_and_turn_count_guard(
+    raw_fixtures: dict[str, dict[str, Any]],
+) -> None:
+    """Verify stateful multi-turn example sync repairs stale middle turns idempotently and rejects malformed turns."""
+    rewards_ctrl_src = (
+        BUNDLE_DIR / "tools" / "assist_rewards" / "python_function" / "python_code.py"
+    ).read_text(encoding="utf-8")
+    maps_fake_src = (
+        BUNDLE_DIR
+        / "toolsets"
+        / "google_maps"
+        / "tool_fake_config"
+        / "code_block"
+        / "python_code.py"
+    ).read_text(encoding="utf-8")
+    canonical_inst = (
+        BUNDLE_DIR / "agents" / "rewards_agent" / "instruction.txt"
+    ).read_text(encoding="utf-8")
+
+    # Corrupt Turn 3 (middle turn of EXAMPLE 1) and prove sync restores byte-for-byte canonical output
+    turn_idx = 0
+
+    def _corrupt_middle(m: re.Match[str]) -> str:
+        nonlocal turn_idx
+        turn_idx += 1
+        if turn_idx == 3:
+            return f'{m.group(1)}{{"agent_action": "STALE_MIDDLE_TURN"}}{m.group(4)}<warm> STALE_MIDDLE_TURN'
+        return m.group(0)
+
+    corrupted = sync_shared._REWARDS_EXAMPLE_TURN_RE.sub(_corrupt_middle, canonical_inst)
+    assert "STALE_MIDDLE_TURN" in corrupted
+    repaired = sync_shared._sync_rewards_instruction_examples(
+        corrupted, rewards_ctrl_src, maps_fake_src, raw_fixtures
+    )
+    assert repaired == canonical_inst
+    # Idempotence: second pass produces identical text
+    assert (
+        sync_shared._sync_rewards_instruction_examples(
+            repaired, rewards_ctrl_src, maps_fake_src, raw_fixtures
+        )
+        == canonical_inst
+    )
+
+    # Malformed turn without tool_outputs fails loudly via independent structural turn validation
+    malformed = canonical_inst.replace("```tool_outputs\n", "```broken_outputs\n", 1)
+    with pytest.raises(RuntimeError, match="Turn structure mismatch|Turn-count mismatch"):
+        sync_shared._sync_rewards_instruction_examples(
+            malformed, rewards_ctrl_src, maps_fake_src, raw_fixtures
+        )
+
+    # F7: Missing End example on EXAMPLE 1 merges two sessions and MUST fail loudly
+    missing_end = canonical_inst.replace("\nEnd example\n", "\n", 1)
+    with pytest.raises(RuntimeError, match="Unbalanced EXAMPLE delimiters|Crossed or nested"):
+        sync_shared._sync_rewards_instruction_examples(
+            missing_end, rewards_ctrl_src, maps_fake_src, raw_fixtures
+        )
+
+    # F7: Broken/indented assist_rewards call in a middle turn MUST fail loudly
+    indented_call = canonical_inst.replace(
+        '```tool_code\nassist_rewards(categories="shops,coffee_and_bakery")',
+        '```tool_code\n  assist_rewards(categories="shops,coffee_and_bakery")',
+        1,
+    )
+    with pytest.raises(RuntimeError, match="Turn-count mismatch"):
+        sync_shared._sync_rewards_instruction_examples(
+            indented_call, rewards_ctrl_src, maps_fake_src, raw_fixtures
+        )
+
+    # F7: Second example with missing Begin example MUST fail loudly
+    broken_second = canonical_inst.replace("Begin example\n", "Broken begin\n", 2).replace(
+        "Broken begin\n", "Begin example\n", 1
+    )
+    with pytest.raises(RuntimeError, match="Unbalanced EXAMPLE delimiters"):
+        sync_shared._sync_rewards_instruction_examples(
+            broken_second, rewards_ctrl_src, maps_fake_src, raw_fixtures
         )

@@ -21,6 +21,7 @@ import sync_shared  # noqa: E402
 
 _SWAP_PYTEST_MODULES = (
     "tests/test_bundle_integrity.py",
+    "tests/test_parity_vectors.py",
     "tests/test_rewards_schemas.py",
     "tests/test_rewards_controller.py",
     "tests/test_callback_chains.py",
@@ -35,18 +36,23 @@ def _inject_stale_sentinels(work_cb: Path) -> None:
     """Inject deterministic stale sentinels inside synced regions so assertions never depend on active catalogue names."""
     bundle_dir = work_cb / "cxas_app" / "Cloudbank"
 
-    # 1. Synced instruction examples in rewards_agent/instruction.txt
+    # 1. Synced instruction examples in rewards_agent/instruction.txt (inject into Turn 1 AND a middle turn!)
     inst_path = bundle_dir / "agents" / "rewards_agent" / "instruction.txt"
     inst_text = inst_path.read_text(encoding="utf-8")
-    inst_updated = sync_shared._REWARDS_EXAMPLE_BLOCK_RE.sub(
-        lambda m: (
-            f'{m.group(1)}{{"agent_action": "{_STALE_SENTINEL}"}}'
-            f"{m.group(4)}<warm> {_STALE_SENTINEL}{m.group(6)}"
-        ),
-        inst_text,
-        count=1,
-    )
-    assert _STALE_SENTINEL in inst_updated
+    hit_idx = 0
+
+    def _corrupt_turn(m: Any) -> str:
+        nonlocal hit_idx
+        hit_idx += 1
+        if hit_idx in (1, 3):
+            return (
+                f'{m.group(1)}{{"agent_action": "{_STALE_SENTINEL}"}}'
+                f"{m.group(4)}<warm> {_STALE_SENTINEL}"
+            )
+        return str(m.group(0))
+
+    inst_updated = sync_shared._REWARDS_EXAMPLE_TURN_RE.sub(_corrupt_turn, inst_text)
+    assert inst_updated.count(_STALE_SENTINEL) == 4
     inst_path.write_text(inst_updated, encoding="utf-8")
 
     # 2. First synced assist_rewards agent reply in evals/goldens/rewards_journeys.yaml
@@ -86,6 +92,21 @@ def _inject_stale_sentinels(work_cb: Path) -> None:
     assert _STALE_SENTINEL in ctrl_updated
     ctrl_path.write_text(ctrl_updated, encoding="utf-8")
 
+    # 4. Synced polyline codec block inside proxy/src/proxy/maps_static_url.py (isolated copy, never checkout)
+    static_url_path = work_cb / "proxy" / "src" / "proxy" / "maps_static_url.py"
+    static_text = static_url_path.read_text(encoding="utf-8")
+    p_begin = "# BEGIN SYNCED_POLYLINE_UTILS"
+    p_end = "# END SYNCED_POLYLINE_UTILS"
+    pb_idx = static_text.index(p_begin)
+    pe_idx = static_text.index(p_end)
+    static_updated = (
+        static_text[: pb_idx + len(p_begin)]
+        + f'\n_STALE_POLYLINE_MARKER = "{_STALE_SENTINEL}"\n'
+        + static_text[pe_idx:]
+    )
+    assert _STALE_SENTINEL in static_updated
+    static_url_path.write_text(static_updated, encoding="utf-8")
+
 
 def _run_swapped_catalogue_offline_gates(
     tmp_path: Path,
@@ -102,8 +123,8 @@ def _run_swapped_catalogue_offline_gates(
         shutil.copytree(source_cb / subdir, work_cb / subdir)
     for fname in ("pyproject.toml", "cxaslint.yaml", "gecx-config.example.json"):
         shutil.copy2(source_cb / fname, work_cb / fname)
-    # Symlink proxy & web only for cross-layer parity assertions inside test_bundle_integrity.py
-    (work_cb / "proxy").symlink_to(CLOUDBANK_DIR / "proxy")
+    # Copy proxy/src into the isolated temp tree so sync_shared.py --write never mutates the real checkout.
+    shutil.copytree(CLOUDBANK_DIR / "proxy" / "src", work_cb / "proxy" / "src")
     (work_cb / "web").symlink_to(CLOUDBANK_DIR / "web")
 
     schema = json.loads(
@@ -156,7 +177,7 @@ def test_partner_pilot_merchant_swap_passes_offline_push_gates(
                 "postcode": "EH1 2HG",
                 "lat": 55.9486,
                 "lng": -3.1932,
-                "category": "food_and_drink",
+                "category": "coffee_and_bakery",
                 "offer_title": "coffee and pastries",
                 "discount_pct": 15,
                 "typical_spend_pence": 1200,
@@ -219,7 +240,12 @@ def test_partner_pilot_merchant_swap_passes_offline_push_gates(
     assert "10%" not in src_info
     assert "sample" not in src_info.lower()
 
-    itin = runner(query_type="weekend_itinerary", day_preference="saturday")["agent_action"]
+    itin = runner(
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="Edinburgh",
+        day_preference="saturday",
+    )["agent_action"]
     assert "Edinburgh" in itin and "£5.80" in itin
     assert "Only 2 participating stops are listed in Edinburgh right now." in itin
     assert "sample" not in itin.lower()
@@ -227,6 +253,11 @@ def test_partner_pilot_merchant_swap_passes_offline_push_gates(
 
     assert "Cairn Roasters" in ctrl_src
     assert _STALE_SENTINEL not in ctrl_src
+    static_url_src = (
+        work_cb / "proxy" / "src" / "proxy" / "maps_static_url.py"
+    ).read_text(encoding="utf-8")
+    assert _STALE_SENTINEL not in static_url_src
+    assert "def _simplify_encoded_polyline(" in static_url_src
 
     rew_inst = (bundle_dir / "agents" / "rewards_agent" / "instruction.txt").read_text(
         encoding="utf-8"
@@ -287,7 +318,7 @@ def test_two_city_sparse_non_default_merchant_pilot_passes_offline_push_gates(
                 "postcode": "BS8 4HG",
                 "lat": 51.4561,
                 "lng": -2.6170,
-                "category": "food_and_drink",
+                "category": "coffee_and_bakery",
                 "offer_title": "single-origin coffee and bakes",
                 "discount_pct": 12,
                 "typical_spend_pence": 1500,

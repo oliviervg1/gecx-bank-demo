@@ -2,6 +2,7 @@ import json
 import logging
 import math
 from datetime import date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
@@ -9,22 +10,46 @@ from zoneinfo import ZoneInfo
 logger = logging.getLogger(__name__)
 
 _MAX_INPUT_CHARS = 80
-_MAX_CANDIDATES = 4
+_MAX_NEARBY_CANDIDATES = 6
+_MAX_ITINERARY_STOPS = 4
 _MAX_MAPS_SOURCES = 16
-_MIN_POLYLINE_CHARS = 2
 _MAX_POLYLINE_CHARS = 1800
+_MAX_POLYLINE_TARGET_CHARS = 500
 _MAX_ROUTE_DISTANCE_METERS = 500_000
 _MAX_ROUTE_DURATION_MINUTES = 1_440
 _OUT_OF_AREA_METERS = 25_000.0
 _PLACE_MATCH_MAX_METERS = 250.0
 _AMBIGUOUS_CITY_METERS = 50_000.0
 _ITINERARY_SLOTS = ("morning", "late_morning", "lunch", "afternoon")
-_CATEGORY_LABELS = {
-    "all": "local businesses",
-    "food_and_drink": "food and drink spots",
-    "florists": "local florists",
+_CANONICAL_CATEGORIES: tuple[str, ...] = (
+    "coffee_and_bakery",
+    "dining",
+    "food_markets",
+    "shops",
+    "florists",
+    "wellness",
+    "activities",
+)
+_CATEGORY_DISPLAY_NAMES: dict[str, str] = {
+    "coffee_and_bakery": "Cafes & Bakeries",
+    "dining": "Restaurants & Pubs",
+    "food_markets": "Delis & Grocers",
+    "shops": "Independent Shops",
+    "florists": "Florists & Plants",
+    "wellness": "Wellness & Fitness",
+    "activities": "Arts & Activities",
+}
+_CATEGORY_SPOKEN_NAMES: dict[str, str] = {
+    "coffee_and_bakery": "cafes and bakeries",
+    "dining": "restaurants and pubs",
+    "food_markets": "delis and grocers",
     "shops": "independent shops",
-    "activities": "local activities",
+    "florists": "florists and plants",
+    "wellness": "wellness and fitness",
+    "activities": "arts and activities",
+}
+_LEGACY_CATEGORY_MAP: dict[str, tuple[str, ...]] = {
+    "food_and_drink": ("coffee_and_bakery", "dining"),
 }
 _GENERIC_VENUE_TOKENS = frozenset(
     {
@@ -167,9 +192,11 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "postcode": "M4 1LS",
         "lat": 53.4845,
         "lng": -2.234,
-        "category": "food_and_drink",
-        "offer_title": "coffee and freshly made doughnuts",
-        "discount_pct": 10,
+        "category": "coffee_and_bakery",
+        "reward_type": "free_perk",
+        "reward_badge": "Free doughnut",
+        "estimated_saving_pence": 380,
+        "offer_title": "with any speciality coffee",
         "typical_spend_pence": 1200,
         "fallback_hours_by_day": {
             "weekday": "08:30-16:00",
@@ -181,25 +208,166 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "itinerary_slot": "morning",
     },
     {
-        "id": "manchester-frog-flowers",
-        "name": "Frog Flowers",
+        "id": "manchester-pollen-bakery",
+        "name": "Pollen Bakery",
         "city": "manchester",
-        "neighbourhood": "Northern Quarter",
-        "address": "51 Turner Street, Manchester",
-        "postcode": "M4 1DN",
-        "lat": 53.4834,
-        "lng": -2.2367,
-        "category": "florists",
-        "offer_title": "seasonal bouquets and plants",
-        "discount_pct": 10,
-        "typical_spend_pence": 2800,
+        "neighbourhood": "Ancoats",
+        "address": "8 New Union Street, Manchester",
+        "postcode": "M4 6FQ",
+        "lat": 53.4838,
+        "lng": -2.2247,
+        "category": "coffee_and_bakery",
+        "reward_type": "percentage_off",
+        "discount_pct": 15,
+        "offer_title": "viennoiserie and sourdough bakes",
+        "typical_spend_pence": 1400,
         "fallback_hours_by_day": {
-            "weekday": "09:30-17:30",
-            "saturday": "10:00-17:00",
-            "sunday": "closed",
+            "weekday": "08:00-16:00",
+            "saturday": "08:30-16:00",
+            "sunday": "08:30-16:00",
         },
         "indoor": True,
-        "short_blurb": "Independent Northern Quarter florist specialising in seasonal cut stems and houseplants.",
+        "short_blurb": "Independent Ancoats sourdough bakery and viennoiserie kitchen overlooking New Islington Marina.",
+        "itinerary_slot": "morning",
+    },
+    {
+        "id": "manchester-foundation-coffee",
+        "name": "Foundation Coffee House",
+        "city": "manchester",
+        "neighbourhood": "Northern Quarter",
+        "address": "Sevendale House, Lever Street, Manchester",
+        "postcode": "M1 1JB",
+        "lat": 53.4825,
+        "lng": -2.2345,
+        "category": "coffee_and_bakery",
+        "reward_type": "cashback",
+        "discount_pct": 12,
+        "offer_title": "artisan coffee and breakfast bowls",
+        "typical_spend_pence": 1300,
+        "fallback_hours_by_day": {
+            "weekday": "07:30-18:00",
+            "saturday": "08:30-18:00",
+            "sunday": "09:00-17:30",
+        },
+        "indoor": True,
+        "short_blurb": "Spacious Northern Quarter independent coffee house serving seasonal roasts and brunch.",
+        "itinerary_slot": "morning",
+    },
+    {
+        "id": "manchester-evelyns-cafe-bar",
+        "name": "Evelyn's Cafe Bar",
+        "city": "manchester",
+        "neighbourhood": "Northern Quarter",
+        "address": "44 Tib Street, Manchester",
+        "postcode": "M4 1LA",
+        "lat": 53.4829,
+        "lng": -2.2357,
+        "category": "dining",
+        "reward_type": "percentage_off",
+        "discount_pct": 15,
+        "offer_title": "brunch and lunch dishes",
+        "typical_spend_pence": 2800,
+        "fallback_hours_by_day": {
+            "weekday": "09:00-22:00",
+            "saturday": "09:00-22:30",
+            "sunday": "09:00-21:00",
+        },
+        "indoor": True,
+        "short_blurb": "Independent Tib Street kitchen serving seasonal brunch, bowls, and small plates.",
+        "itinerary_slot": "lunch",
+    },
+    {
+        "id": "manchester-bundobust",
+        "name": "Bundobust Manchester",
+        "city": "manchester",
+        "neighbourhood": "Piccadilly",
+        "address": "61 Piccadilly, Manchester",
+        "postcode": "M1 2AG",
+        "lat": 53.4809,
+        "lng": -2.2346,
+        "category": "dining",
+        "reward_type": "fixed_off",
+        "discount_pence": 500,
+        "min_spend_pence": 2500,
+        "offer_title": "Indian street food and craft beer",
+        "typical_spend_pence": 3000,
+        "fallback_hours_by_day": {
+            "weekday": "12:00-22:00",
+            "saturday": "12:00-22:30",
+            "sunday": "12:00-21:00",
+        },
+        "indoor": True,
+        "short_blurb": "Independent vegetarian Indian street food canteen and craft beer taproom near Piccadilly.",
+        "itinerary_slot": "lunch",
+    },
+    {
+        "id": "manchester-rudys-ancoats",
+        "name": "Rudy's Pizza Napoletana",
+        "city": "manchester",
+        "neighbourhood": "Ancoats",
+        "address": "9 Cotton Street, Manchester",
+        "postcode": "M4 5BF",
+        "lat": 53.4841,
+        "lng": -2.2293,
+        "category": "dining",
+        "reward_type": "cashback",
+        "discount_pct": 10,
+        "offer_title": "Neapolitan pizza and sides",
+        "typical_spend_pence": 2600,
+        "fallback_hours_by_day": {
+            "weekday": "12:00-22:00",
+            "saturday": "12:00-22:30",
+            "sunday": "12:00-21:30",
+        },
+        "indoor": True,
+        "short_blurb": "Neighbourhood pizzeria in Cutting Room Square making slow-fermented Neapolitan dough daily.",
+        "itinerary_slot": "lunch",
+    },
+    {
+        "id": "manchester-mackie-mayor",
+        "name": "Mackie Mayor",
+        "city": "manchester",
+        "neighbourhood": "Northern Quarter",
+        "address": "1 Eagle Street, Manchester",
+        "postcode": "M4 5BU",
+        "lat": 53.4855,
+        "lng": -2.2349,
+        "category": "food_markets",
+        "reward_type": "fixed_off",
+        "discount_pence": 400,
+        "min_spend_pence": 2000,
+        "offer_title": "independent food hall kitchens",
+        "typical_spend_pence": 2600,
+        "fallback_hours_by_day": {
+            "weekday": "09:00-22:00",
+            "saturday": "09:00-22:00",
+            "sunday": "09:00-18:00",
+        },
+        "indoor": True,
+        "short_blurb": "Restored Victorian market hall bringing together independent kitchens, bakeries, and wine bars.",
+        "itinerary_slot": "lunch",
+    },
+    {
+        "id": "manchester-ancoats-general-store",
+        "name": "Ancoats General Store",
+        "city": "manchester",
+        "neighbourhood": "Ancoats",
+        "address": "57 Great Ancoats Street, Manchester",
+        "postcode": "M4 5AB",
+        "lat": 53.4835,
+        "lng": -2.2309,
+        "category": "food_markets",
+        "reward_type": "percentage_off",
+        "discount_pct": 10,
+        "offer_title": "local deli provisions and craft drinks",
+        "typical_spend_pence": 2200,
+        "fallback_hours_by_day": {
+            "weekday": "07:30-21:30",
+            "saturday": "08:00-21:30",
+            "sunday": "08:30-20:00",
+        },
+        "indoor": True,
+        "short_blurb": "Independent neighbourhood grocer, bakery counter, and refill pantry in Ancoats.",
         "itinerary_slot": "late_morning",
     },
     {
@@ -209,11 +377,12 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "neighbourhood": "Northern Quarter",
         "address": "1a Stevenson Square, Manchester",
         "postcode": "M1 1DN",
-        "lat": 53.482,
-        "lng": -2.2347,
+        "lat": 53.4829,
+        "lng": -2.2339,
         "category": "shops",
+        "reward_type": "percentage_off",
+        "discount_pct": 15,
         "offer_title": "design books and prints",
-        "discount_pct": 10,
         "typical_spend_pence": 2400,
         "fallback_hours_by_day": {
             "weekday": "10:00-18:00",
@@ -225,26 +394,122 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "itinerary_slot": "late_morning",
     },
     {
-        "id": "manchester-evelyns-cafe-bar",
-        "name": "Evelyn's Cafe Bar",
+        "id": "manchester-piccadilly-records",
+        "name": "Piccadilly Records",
         "city": "manchester",
         "neighbourhood": "Northern Quarter",
-        "address": "44 Tib Street, Manchester",
-        "postcode": "M4 1LA",
-        "lat": 53.4831,
-        "lng": -2.2356,
-        "category": "food_and_drink",
-        "offer_title": "brunch and lunch dishes",
-        "discount_pct": 10,
-        "typical_spend_pence": 2600,
+        "address": "53 Oldham Street, Manchester",
+        "postcode": "M1 1JR",
+        "lat": 53.4829,
+        "lng": -2.2357,
+        "category": "shops",
+        "reward_type": "fixed_off",
+        "discount_pence": 500,
+        "min_spend_pence": 3000,
+        "offer_title": "vinyl records and independent releases",
+        "typical_spend_pence": 3200,
         "fallback_hours_by_day": {
-            "weekday": "09:00-22:00",
-            "saturday": "09:00-22:30",
-            "sunday": "09:00-21:00",
+            "weekday": "10:00-18:00",
+            "saturday": "10:00-18:00",
+            "sunday": "11:00-17:00",
         },
         "indoor": True,
-        "short_blurb": "Independent Tib Street kitchen serving seasonal brunch, bowls, and small plates.",
-        "itinerary_slot": "lunch",
+        "short_blurb": "Landmark independent Manchester record shop curating vinyl, CDs, and local music.",
+        "itinerary_slot": "late_morning",
+    },
+    {
+        "id": "manchester-frog-flowers",
+        "name": "Frog Flowers",
+        "city": "manchester",
+        "neighbourhood": "Northern Quarter",
+        "address": "51 Turner Street, Manchester",
+        "postcode": "M4 1DN",
+        "lat": 53.4835,
+        "lng": -2.2367,
+        "category": "florists",
+        "reward_type": "percentage_off",
+        "discount_pct": 15,
+        "offer_title": "seasonal bouquets and plants",
+        "typical_spend_pence": 3000,
+        "fallback_hours_by_day": {
+            "weekday": "09:30-17:30",
+            "saturday": "10:00-17:00",
+            "sunday": "closed",
+        },
+        "indoor": True,
+        "short_blurb": "Independent Northern Quarter florist specialising in seasonal cut stems and houseplants.",
+        "itinerary_slot": "late_morning",
+    },
+    {
+        "id": "manchester-flourish-florist",
+        "name": "Flourish Manchester",
+        "city": "manchester",
+        "neighbourhood": "Northern Quarter",
+        "address": "68 Oldham Street, Manchester",
+        "postcode": "M4 1LE",
+        "lat": 53.4834,
+        "lng": -2.2341,
+        "category": "florists",
+        "reward_type": "free_perk",
+        "reward_badge": "Free mini plant",
+        "estimated_saving_pence": 600,
+        "offer_title": "with seasonal cut-stem orders",
+        "typical_spend_pence": 2800,
+        "fallback_hours_by_day": {
+            "weekday": "10:00-17:30",
+            "saturday": "10:00-17:30",
+            "sunday": "11:00-16:00",
+        },
+        "indoor": True,
+        "short_blurb": "Independent botanical studio offering British-grown blooms, dried stems, and planters.",
+        "itinerary_slot": "late_morning",
+    },
+    {
+        "id": "manchester-yoga-soul",
+        "name": "Yoga Soul Manchester",
+        "city": "manchester",
+        "neighbourhood": "Northern Quarter",
+        "address": "49a Newton Street, Manchester",
+        "postcode": "M1 1FT",
+        "lat": 53.4818,
+        "lng": -2.2333,
+        "category": "wellness",
+        "reward_type": "free_perk",
+        "reward_badge": "Free guest pass",
+        "estimated_saving_pence": 1400,
+        "offer_title": "on drop-in studio yoga classes",
+        "typical_spend_pence": 2000,
+        "fallback_hours_by_day": {
+            "weekday": "07:00-20:30",
+            "saturday": "08:30-16:00",
+            "sunday": "09:00-16:00",
+        },
+        "indoor": True,
+        "short_blurb": "Independent Northern Quarter yoga and breathwork studio welcoming all experience levels.",
+        "itinerary_slot": "morning",
+    },
+    {
+        "id": "manchester-form-pilates",
+        "name": "Form Pilates Studio",
+        "city": "manchester",
+        "neighbourhood": "Ancoats",
+        "address": "24 Blossom Street, Manchester",
+        "postcode": "M4 5AF",
+        "lat": 53.4841,
+        "lng": -2.2302,
+        "category": "wellness",
+        "reward_type": "cashback",
+        "discount_pct": 15,
+        "offer_title": "reformer pilates and recovery sessions",
+        "typical_spend_pence": 2400,
+        "fallback_hours_by_day": {
+            "weekday": "07:00-20:00",
+            "saturday": "08:00-17:00",
+            "sunday": "09:00-15:00",
+        },
+        "indoor": True,
+        "short_blurb": "Boutique Ancoats reformer pilates and mobility studio in a converted mill space.",
+        "itinerary_slot": "afternoon",
     },
     {
         "id": "manchester-home",
@@ -253,12 +518,13 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "neighbourhood": "First Street",
         "address": "2 Tony Wilson Place, Manchester",
         "postcode": "M15 4FN",
-        "lat": 53.4737,
-        "lng": -2.2464,
+        "lat": 53.4729,
+        "lng": -2.2466,
         "category": "activities",
-        "offer_title": "cinema tickets and gallery shop",
-        "discount_pct": 10,
-        "typical_spend_pence": 1800,
+        "reward_type": "two_for_one",
+        "estimated_saving_pence": 1200,
+        "offer_title": "independent cinema tickets",
+        "typical_spend_pence": 2400,
         "fallback_hours_by_day": {
             "weekday": "11:00-22:00",
             "saturday": "11:00-22:00",
@@ -269,18 +535,43 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "itinerary_slot": "afternoon",
     },
     {
+        "id": "manchester-craft-design-centre",
+        "name": "Manchester Craft and Design Centre",
+        "city": "manchester",
+        "neighbourhood": "Northern Quarter",
+        "address": "17 Oak Street, Manchester",
+        "postcode": "M4 5JD",
+        "lat": 53.4841,
+        "lng": -2.2358,
+        "category": "activities",
+        "reward_type": "two_for_one",
+        "estimated_saving_pence": 1500,
+        "offer_title": "weekend maker studio workshops",
+        "typical_spend_pence": 3000,
+        "fallback_hours_by_day": {
+            "weekday": "10:00-17:30",
+            "saturday": "10:00-17:30",
+            "sunday": "11:00-17:00",
+        },
+        "indoor": True,
+        "short_blurb": "Victorian fish market housing over thirty independent designer-maker studios and craft classes.",
+        "itinerary_slot": "afternoon",
+    },
+    {
         "id": "leeds-laynes-espresso",
         "name": "Laynes",
         "city": "leeds",
         "neighbourhood": "City Centre",
         "address": "16 New Station Street, Leeds",
         "postcode": "LS1 5DL",
-        "lat": 53.7959,
-        "lng": -1.5468,
-        "category": "food_and_drink",
-        "offer_title": "speciality coffee and pastries",
-        "discount_pct": 10,
-        "typical_spend_pence": 1100,
+        "lat": 53.7954,
+        "lng": -1.5451,
+        "category": "coffee_and_bakery",
+        "reward_type": "free_perk",
+        "reward_badge": "Free pastry",
+        "estimated_saving_pence": 350,
+        "offer_title": "with any speciality coffee",
+        "typical_spend_pence": 1200,
         "fallback_hours_by_day": {
             "weekday": "07:30-16:00",
             "saturday": "08:30-16:00",
@@ -291,26 +582,50 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "itinerary_slot": "morning",
     },
     {
-        "id": "leeds-the-plant-point",
-        "name": "The Plant Point",
+        "id": "leeds-kapow-coffee",
+        "name": "Kapow Coffee",
         "city": "leeds",
-        "neighbourhood": "Corn Exchange",
-        "address": "Leeds Corn Exchange, Call Lane, Leeds",
-        "postcode": "LS1 7BR",
-        "lat": 53.7966,
-        "lng": -1.5403,
-        "category": "florists",
-        "offer_title": "indoor plants and dried stems",
-        "discount_pct": 10,
-        "typical_spend_pence": 2500,
+        "neighbourhood": "Thornton's Arcade",
+        "address": "15 Thornton's Arcade, Leeds",
+        "postcode": "LS1 6LQ",
+        "lat": 53.7987,
+        "lng": -1.5428,
+        "category": "coffee_and_bakery",
+        "reward_type": "percentage_off",
+        "discount_pct": 15,
+        "offer_title": "filter coffee and seasonal bakes",
+        "typical_spend_pence": 1100,
         "fallback_hours_by_day": {
-            "weekday": "10:00-17:30",
-            "saturday": "10:00-17:30",
-            "sunday": "10:30-16:30",
+            "weekday": "08:00-17:00",
+            "saturday": "09:00-17:00",
+            "sunday": "10:00-16:00",
         },
         "indoor": True,
-        "short_blurb": "Independent botanical studio and florist inside Leeds Corn Exchange.",
-        "itinerary_slot": "late_morning",
+        "short_blurb": "Independent espresso bar tucked inside Thornton's Arcade pouring rotating UK roasters.",
+        "itinerary_slot": "morning",
+    },
+    {
+        "id": "leeds-mrs-athas",
+        "name": "Mrs Atha's",
+        "city": "leeds",
+        "neighbourhood": "City Centre",
+        "address": "18 Central Road, Leeds",
+        "postcode": "LS1 6DE",
+        "lat": 53.7966,
+        "lng": -1.5411,
+        "category": "coffee_and_bakery",
+        "reward_type": "cashback",
+        "discount_pct": 10,
+        "offer_title": "morning coffee and brunch plates",
+        "typical_spend_pence": 1400,
+        "fallback_hours_by_day": {
+            "weekday": "08:00-16:30",
+            "saturday": "08:30-17:00",
+            "sunday": "09:00-16:30",
+        },
+        "indoor": True,
+        "short_blurb": "Family-run independent Leeds coffee shop known for homemade cakes and hot brunches.",
+        "itinerary_slot": "morning",
     },
     {
         "id": "leeds-friends-of-ham",
@@ -319,12 +634,14 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "neighbourhood": "City Centre",
         "address": "4-8 New Station Street, Leeds",
         "postcode": "LS1 5DL",
-        "lat": 53.796,
-        "lng": -1.5466,
-        "category": "food_and_drink",
+        "lat": 53.7954,
+        "lng": -1.5451,
+        "category": "dining",
+        "reward_type": "fixed_off",
+        "discount_pence": 500,
+        "min_spend_pence": 2500,
         "offer_title": "sharing boards and lunch",
-        "discount_pct": 10,
-        "typical_spend_pence": 2800,
+        "typical_spend_pence": 3000,
         "fallback_hours_by_day": {
             "weekday": "12:00-22:00",
             "saturday": "12:00-22:30",
@@ -335,18 +652,112 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "itinerary_slot": "lunch",
     },
     {
+        "id": "leeds-bundobust",
+        "name": "Bundobust Leeds",
+        "city": "leeds",
+        "neighbourhood": "Mill Hill",
+        "address": "6 Mill Hill, Leeds",
+        "postcode": "LS1 5DQ",
+        "lat": 53.7953,
+        "lng": -1.5455,
+        "category": "dining",
+        "reward_type": "percentage_off",
+        "discount_pct": 15,
+        "offer_title": "Gujarati street food and craft beer",
+        "typical_spend_pence": 2600,
+        "fallback_hours_by_day": {
+            "weekday": "12:00-22:00",
+            "saturday": "12:00-22:30",
+            "sunday": "12:00-21:00",
+        },
+        "indoor": True,
+        "short_blurb": "Original Leeds home of vegetarian Gujarati street food paired with independent Yorkshire beers.",
+        "itinerary_slot": "lunch",
+    },
+    {
+        "id": "leeds-whitelocks",
+        "name": "Whitelock's Ale House",
+        "city": "leeds",
+        "neighbourhood": "Briggate",
+        "address": "Turk's Head Yard, Briggate, Leeds",
+        "postcode": "LS1 6HB",
+        "lat": 53.7972,
+        "lng": -1.5429,
+        "category": "dining",
+        "reward_type": "cashback",
+        "discount_pct": 12,
+        "offer_title": "Yorkshire pub lunches and ales",
+        "typical_spend_pence": 2800,
+        "fallback_hours_by_day": {
+            "weekday": "11:00-23:00",
+            "saturday": "11:00-23:00",
+            "sunday": "12:00-21:30",
+        },
+        "indoor": True,
+        "short_blurb": "Historic independent Victorian pub tucked off Briggate serving seasonal Yorkshire dishes.",
+        "itinerary_slot": "lunch",
+    },
+    {
+        "id": "leeds-kirkgate-market-kitchen",
+        "name": "Kirkgate Market Kitchen",
+        "city": "leeds",
+        "neighbourhood": "Kirkgate",
+        "address": "Vicar Lane, Leeds",
+        "postcode": "LS2 7HY",
+        "lat": 53.7976,
+        "lng": -1.5383,
+        "category": "food_markets",
+        "reward_type": "fixed_off",
+        "discount_pence": 300,
+        "min_spend_pence": 1500,
+        "offer_title": "independent food market stalls",
+        "typical_spend_pence": 1800,
+        "fallback_hours_by_day": {
+            "weekday": "08:00-17:30",
+            "saturday": "08:00-17:30",
+            "sunday": "closed",
+        },
+        "indoor": True,
+        "short_blurb": "Historic indoor market hall featuring independent street food kitchens and Yorkshire produce.",
+        "itinerary_slot": "lunch",
+    },
+    {
+        "id": "leeds-george-and-joseph",
+        "name": "George & Joseph Cheesemongers",
+        "city": "leeds",
+        "neighbourhood": "Chapel Allerton",
+        "address": "140 Harrogate Road, Leeds",
+        "postcode": "LS7 4NZ",
+        "lat": 53.8308,
+        "lng": -1.5382,
+        "category": "food_markets",
+        "reward_type": "percentage_off",
+        "discount_pct": 10,
+        "offer_title": "Yorkshire farmhouse cheeses and deli",
+        "typical_spend_pence": 2400,
+        "fallback_hours_by_day": {
+            "weekday": "09:30-17:30",
+            "saturday": "09:00-17:00",
+            "sunday": "10:00-15:00",
+        },
+        "indoor": True,
+        "short_blurb": "Specialist independent Leeds cheesemonger championing small Yorkshire dairies and chutneys.",
+        "itinerary_slot": "late_morning",
+    },
+    {
         "id": "leeds-village-books",
         "name": "Village",
         "city": "leeds",
         "neighbourhood": "Thornton's Arcade",
         "address": "10-12 Thornton's Arcade, Leeds",
         "postcode": "LS1 6LQ",
-        "lat": 53.7989,
-        "lng": -1.5425,
+        "lat": 53.7987,
+        "lng": -1.5428,
         "category": "shops",
+        "reward_type": "percentage_off",
+        "discount_pct": 15,
         "offer_title": "books, zines, and prints",
-        "discount_pct": 10,
-        "typical_spend_pence": 2000,
+        "typical_spend_pence": 2200,
         "fallback_hours_by_day": {
             "weekday": "10:30-17:30",
             "saturday": "10:00-17:30",
@@ -357,18 +768,137 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "itinerary_slot": "late_morning",
     },
     {
+        "id": "leeds-jumbo-records",
+        "name": "Jumbo Records",
+        "city": "leeds",
+        "neighbourhood": "Merrion Centre",
+        "address": "1-3 Merrion Centre, Leeds",
+        "postcode": "LS2 8NG",
+        "lat": 53.8016,
+        "lng": -1.544,
+        "category": "shops",
+        "reward_type": "fixed_off",
+        "discount_pence": 500,
+        "min_spend_pence": 3000,
+        "offer_title": "independent vinyl and music",
+        "typical_spend_pence": 3200,
+        "fallback_hours_by_day": {
+            "weekday": "09:30-17:30",
+            "saturday": "09:30-17:30",
+            "sunday": "11:00-16:00",
+        },
+        "indoor": True,
+        "short_blurb": "Long-standing independent Leeds record store stocking vinyl, gig tickets, and local bands.",
+        "itinerary_slot": "late_morning",
+    },
+    {
+        "id": "leeds-the-plant-point",
+        "name": "The Plant Point",
+        "city": "leeds",
+        "neighbourhood": "Corn Exchange",
+        "address": "Leeds Corn Exchange, Call Lane, Leeds",
+        "postcode": "LS1 7BR",
+        "lat": 53.7959,
+        "lng": -1.5402,
+        "category": "florists",
+        "reward_type": "percentage_off",
+        "discount_pct": 15,
+        "offer_title": "indoor plants and dried stems",
+        "typical_spend_pence": 2600,
+        "fallback_hours_by_day": {
+            "weekday": "10:00-17:30",
+            "saturday": "10:00-17:30",
+            "sunday": "10:30-16:30",
+        },
+        "indoor": True,
+        "short_blurb": "Independent botanical studio and florist inside Leeds Corn Exchange.",
+        "itinerary_slot": "late_morning",
+    },
+    {
+        "id": "leeds-daisy-chain-florist",
+        "name": "The Daisy Chain",
+        "city": "leeds",
+        "neighbourhood": "Grand Arcade",
+        "address": "25 Grand Arcade, Leeds",
+        "postcode": "LS1 6PG",
+        "lat": 53.8002,
+        "lng": -1.5403,
+        "category": "florists",
+        "reward_type": "free_perk",
+        "reward_badge": "Free gift wrap",
+        "estimated_saving_pence": 450,
+        "offer_title": "on hand-tied seasonal bouquets",
+        "typical_spend_pence": 2800,
+        "fallback_hours_by_day": {
+            "weekday": "09:30-17:00",
+            "saturday": "09:30-17:00",
+            "sunday": "closed",
+        },
+        "indoor": True,
+        "short_blurb": "Independent Grand Arcade florist creating seasonal British bouquets and potted arrangements.",
+        "itinerary_slot": "late_morning",
+    },
+    {
+        "id": "leeds-yoga-hero",
+        "name": "Yoga Hero",
+        "city": "leeds",
+        "neighbourhood": "Leeds Dock",
+        "address": "Leeds Dock, Boulevard, Leeds",
+        "postcode": "LS10 1PZ",
+        "lat": 53.7905,
+        "lng": -1.5318,
+        "category": "wellness",
+        "reward_type": "free_perk",
+        "reward_badge": "Free intro class",
+        "estimated_saving_pence": 1200,
+        "offer_title": "for waterfront yoga and pilates",
+        "typical_spend_pence": 1800,
+        "fallback_hours_by_day": {
+            "weekday": "07:00-20:30",
+            "saturday": "08:30-16:30",
+            "sunday": "09:00-16:00",
+        },
+        "indoor": True,
+        "short_blurb": "Community-focused yoga and mindfulness studio overlooking the water at Leeds Dock.",
+        "itinerary_slot": "morning",
+    },
+    {
+        "id": "leeds-calls-recovery",
+        "name": "Calls Recovery & Sauna",
+        "city": "leeds",
+        "neighbourhood": "The Calls",
+        "address": "36 The Calls, Leeds",
+        "postcode": "LS2 7EY",
+        "lat": 53.7945,
+        "lng": -1.5371,
+        "category": "wellness",
+        "reward_type": "cashback",
+        "discount_pct": 15,
+        "offer_title": "contrast sauna and cold plunge sessions",
+        "typical_spend_pence": 2500,
+        "fallback_hours_by_day": {
+            "weekday": "07:30-21:00",
+            "saturday": "08:30-19:00",
+            "sunday": "09:00-18:00",
+        },
+        "indoor": True,
+        "short_blurb": "Independent Nordic-style sauna and recovery space by the River Aire on The Calls.",
+        "itinerary_slot": "afternoon",
+    },
+    {
         "id": "leeds-corn-exchange-makers",
         "name": "Leeds Corn Exchange",
         "city": "leeds",
         "neighbourhood": "Call Lane",
         "address": "Call Lane, Leeds",
         "postcode": "LS1 7BR",
-        "lat": 53.7967,
-        "lng": -1.5404,
+        "lat": 53.7959,
+        "lng": -1.5402,
         "category": "activities",
+        "reward_type": "two_for_one",
+        "estimated_saving_pence": 1400,
         "offer_title": "weekend maker workshops",
-        "discount_pct": 10,
-        "typical_spend_pence": 2200,
+        "typical_spend_pence": 2800,
         "fallback_hours_by_day": {
             "weekday": "10:00-18:00",
             "saturday": "10:00-18:00",
@@ -379,18 +909,42 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "itinerary_slot": "afternoon",
     },
     {
+        "id": "leeds-hyde-park-picture-house",
+        "name": "Hyde Park Picture House",
+        "city": "leeds",
+        "neighbourhood": "Hyde Park",
+        "address": "73 Brudenell Road, Leeds",
+        "postcode": "LS6 1JD",
+        "lat": 53.8117,
+        "lng": -1.5707,
+        "category": "activities",
+        "reward_type": "two_for_one",
+        "estimated_saving_pence": 1100,
+        "offer_title": "independent cinema screenings",
+        "typical_spend_pence": 2200,
+        "fallback_hours_by_day": {
+            "weekday": "12:00-22:30",
+            "saturday": "11:00-22:30",
+            "sunday": "11:00-22:00",
+        },
+        "indoor": True,
+        "short_blurb": "Grade II listed gas-lit independent cinema screening world cinema and restorations.",
+        "itinerary_slot": "afternoon",
+    },
+    {
         "id": "bristol-primrose-cafe",
         "name": "Primrose Cafe",
         "city": "bristol",
         "neighbourhood": "Clifton Village",
         "address": "1 Boyce's Avenue, Clifton, Bristol",
         "postcode": "BS8 4AA",
-        "lat": 51.4557,
-        "lng": -2.6164,
-        "category": "food_and_drink",
+        "lat": 51.4554,
+        "lng": -2.6183,
+        "category": "coffee_and_bakery",
+        "reward_type": "percentage_off",
+        "discount_pct": 15,
         "offer_title": "morning coffee and bakes",
-        "discount_pct": 10,
-        "typical_spend_pence": 1300,
+        "typical_spend_pence": 1400,
         "fallback_hours_by_day": {
             "weekday": "08:30-17:00",
             "saturday": "08:30-17:30",
@@ -401,25 +955,167 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "itinerary_slot": "morning",
     },
     {
-        "id": "bristol-floral-design",
-        "name": "Bristol Floral Design",
+        "id": "bristol-harts-bakery",
+        "name": "Hart's Bakery",
         "city": "bristol",
-        "neighbourhood": "Clifton Village",
-        "address": "1 Waterloo Street, Clifton, Bristol",
-        "postcode": "BS8 4BT",
-        "lat": 51.4552,
-        "lng": -2.6177,
-        "category": "florists",
-        "offer_title": "hand-tied bouquets",
-        "discount_pct": 10,
-        "typical_spend_pence": 3000,
+        "neighbourhood": "Temple Meads",
+        "address": "Arch 35 Lower Approach Road, Bristol",
+        "postcode": "BS1 6QS",
+        "lat": 51.449,
+        "lng": -2.5819,
+        "category": "coffee_and_bakery",
+        "reward_type": "free_perk",
+        "reward_badge": "Free sourdough bun",
+        "estimated_saving_pence": 350,
+        "offer_title": "with any hot drink",
+        "typical_spend_pence": 1200,
         "fallback_hours_by_day": {
-            "weekday": "09:00-17:30",
+            "weekday": "07:00-15:00",
+            "saturday": "08:00-15:00",
+            "sunday": "closed",
+        },
+        "indoor": True,
+        "short_blurb": "Independent railway-arch bakery turning out sourdough loaves, pastel de nata, and seasonal bakes.",
+        "itinerary_slot": "morning",
+    },
+    {
+        "id": "bristol-small-street-espresso",
+        "name": "Small Street Espresso",
+        "city": "bristol",
+        "neighbourhood": "Old City",
+        "address": "23 Small Street, Bristol",
+        "postcode": "BS1 1DW",
+        "lat": 51.4548,
+        "lng": -2.5943,
+        "category": "coffee_and_bakery",
+        "reward_type": "cashback",
+        "discount_pct": 12,
+        "offer_title": "single-origin espresso and pastries",
+        "typical_spend_pence": 1100,
+        "fallback_hours_by_day": {
+            "weekday": "07:30-16:00",
+            "saturday": "09:00-16:30",
+            "sunday": "09:30-16:00",
+        },
+        "indoor": True,
+        "short_blurb": "Independent Old City coffee bar highlighting small-batch UK roasters and local bakes.",
+        "itinerary_slot": "morning",
+    },
+    {
+        "id": "bristol-no1-harbourside",
+        "name": "No. 1 Harbourside",
+        "city": "bristol",
+        "neighbourhood": "Harbourside",
+        "address": "1 Canons Road, Harbourside, Bristol",
+        "postcode": "BS1 5UH",
+        "lat": 51.4509,
+        "lng": -2.5984,
+        "category": "dining",
+        "reward_type": "fixed_off",
+        "discount_pence": 500,
+        "min_spend_pence": 2500,
+        "offer_title": "seasonal harbourside lunch",
+        "typical_spend_pence": 2800,
+        "fallback_hours_by_day": {
+            "weekday": "11:00-23:00",
+            "saturday": "11:00-23:00",
+            "sunday": "11:00-22:00",
+        },
+        "indoor": True,
+        "short_blurb": "Independent waterfront kitchen focused on local West Country produce.",
+        "itinerary_slot": "lunch",
+    },
+    {
+        "id": "bristol-root-wapping-wharf",
+        "name": "Root",
+        "city": "bristol",
+        "neighbourhood": "Wapping Wharf",
+        "address": "Unit 9 Cargo 1, Gaol Ferry Steps, Bristol",
+        "postcode": "BS1 6WP",
+        "lat": 51.447,
+        "lng": -2.5991,
+        "category": "dining",
+        "reward_type": "percentage_off",
+        "discount_pct": 15,
+        "offer_title": "vegetable-led small plates",
+        "typical_spend_pence": 3400,
+        "fallback_hours_by_day": {
+            "weekday": "12:00-22:00",
+            "saturday": "12:00-22:00",
+            "sunday": "12:00-16:00",
+        },
+        "indoor": True,
+        "short_blurb": "Independent shipping-container restaurant celebrating seasonal Somerset vegetables and growers.",
+        "itinerary_slot": "lunch",
+    },
+    {
+        "id": "bristol-caper-and-cure",
+        "name": "Caper and Cure",
+        "city": "bristol",
+        "neighbourhood": "Stokes Croft",
+        "address": "108A Stokes Croft, Bristol",
+        "postcode": "BS1 3RU",
+        "lat": 51.4641,
+        "lng": -2.5895,
+        "category": "dining",
+        "reward_type": "cashback",
+        "discount_pct": 10,
+        "offer_title": "seasonal West Country dining",
+        "typical_spend_pence": 3600,
+        "fallback_hours_by_day": {
+            "weekday": "12:00-22:00",
+            "saturday": "12:00-22:30",
+            "sunday": "12:00-20:00",
+        },
+        "indoor": True,
+        "short_blurb": "Independent neighbourhood bistro on Stokes Croft serving rotating local tasting plates.",
+        "itinerary_slot": "lunch",
+    },
+    {
+        "id": "bristol-st-nicholas-market",
+        "name": "St Nicholas Market Food Hall",
+        "city": "bristol",
+        "neighbourhood": "Old City",
+        "address": "Corn Street, Bristol",
+        "postcode": "BS1 1JQ",
+        "lat": 51.4544,
+        "lng": -2.5935,
+        "category": "food_markets",
+        "reward_type": "fixed_off",
+        "discount_pence": 300,
+        "min_spend_pence": 1500,
+        "offer_title": "independent street food traders",
+        "typical_spend_pence": 1800,
+        "fallback_hours_by_day": {
+            "weekday": "09:30-17:00",
             "saturday": "09:30-17:00",
             "sunday": "closed",
         },
         "indoor": True,
-        "short_blurb": "Independent Clifton florist crafting seasonal bouquets from British growers.",
+        "short_blurb": "Georgian covered market packed with independent Bristol street food stalls and delis.",
+        "itinerary_slot": "lunch",
+    },
+    {
+        "id": "bristol-better-food-wapping",
+        "name": "Better Food Wapping Wharf",
+        "city": "bristol",
+        "neighbourhood": "Wapping Wharf",
+        "address": "1-5 Gaol Ferry Steps, Bristol",
+        "postcode": "BS1 6WE",
+        "lat": 51.4464,
+        "lng": -2.5998,
+        "category": "food_markets",
+        "reward_type": "percentage_off",
+        "discount_pct": 10,
+        "offer_title": "organic local groceries and deli",
+        "typical_spend_pence": 2600,
+        "fallback_hours_by_day": {
+            "weekday": "08:00-20:00",
+            "saturday": "08:30-20:00",
+            "sunday": "09:00-18:00",
+        },
+        "indoor": True,
+        "short_blurb": "Independent organic grocer and ethical deli sourcing fruit, veg, and bread around Bristol.",
         "itinerary_slot": "late_morning",
     },
     {
@@ -432,9 +1128,10 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "lat": 51.4537,
         "lng": -2.618,
         "category": "shops",
+        "reward_type": "percentage_off",
+        "discount_pct": 15,
         "offer_title": "fiction and local guides",
-        "discount_pct": 10,
-        "typical_spend_pence": 1900,
+        "typical_spend_pence": 2000,
         "fallback_hours_by_day": {
             "weekday": "09:30-17:30",
             "saturday": "09:30-17:30",
@@ -445,26 +1142,122 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "itinerary_slot": "late_morning",
     },
     {
-        "id": "bristol-no1-harbourside",
-        "name": "No. 1 Harbourside",
+        "id": "bristol-rough-trade",
+        "name": "Rough Trade Bristol",
         "city": "bristol",
-        "neighbourhood": "Harbourside",
-        "address": "1 Canons Road, Harbourside, Bristol",
-        "postcode": "BS1 5UH",
-        "lat": 51.4513,
-        "lng": -2.5988,
-        "category": "food_and_drink",
-        "offer_title": "seasonal harbourside lunch",
-        "discount_pct": 10,
-        "typical_spend_pence": 2600,
+        "neighbourhood": "Old City",
+        "address": "3 New Bridewell, Nelson Street, Bristol",
+        "postcode": "BS1 2QD",
+        "lat": 51.4571,
+        "lng": -2.5931,
+        "category": "shops",
+        "reward_type": "fixed_off",
+        "discount_pence": 500,
+        "min_spend_pence": 3000,
+        "offer_title": "vinyl records and books",
+        "typical_spend_pence": 3200,
         "fallback_hours_by_day": {
-            "weekday": "11:00-23:00",
-            "saturday": "11:00-23:00",
-            "sunday": "11:00-22:00",
+            "weekday": "10:00-19:00",
+            "saturday": "10:00-19:00",
+            "sunday": "11:00-17:00",
         },
         "indoor": True,
-        "short_blurb": "Independent waterfront kitchen focused on local West Country produce.",
-        "itinerary_slot": "lunch",
+        "short_blurb": "Independent record store, bookshop, and live music space on Nelson Street.",
+        "itinerary_slot": "late_morning",
+    },
+    {
+        "id": "bristol-floral-design",
+        "name": "Bristol Floral Design",
+        "city": "bristol",
+        "neighbourhood": "Clifton Village",
+        "address": "1 Waterloo Street, Clifton, Bristol",
+        "postcode": "BS8 4BT",
+        "lat": 51.4551,
+        "lng": -2.6205,
+        "category": "florists",
+        "reward_type": "percentage_off",
+        "discount_pct": 15,
+        "offer_title": "hand-tied bouquets",
+        "typical_spend_pence": 3000,
+        "fallback_hours_by_day": {
+            "weekday": "09:00-17:30",
+            "saturday": "09:30-17:00",
+            "sunday": "closed",
+        },
+        "indoor": True,
+        "short_blurb": "Independent Clifton florist crafting seasonal bouquets from British growers.",
+        "itinerary_slot": "late_morning",
+    },
+    {
+        "id": "bristol-wild-leaf",
+        "name": "Wild Leaf",
+        "city": "bristol",
+        "neighbourhood": "Gloucester Road",
+        "address": "64 Gloucester Road, Bristol",
+        "postcode": "BS7 8BH",
+        "lat": 51.4735,
+        "lng": -2.5915,
+        "category": "florists",
+        "reward_type": "free_perk",
+        "reward_badge": "Free care kit",
+        "estimated_saving_pence": 500,
+        "offer_title": "with any houseplant purchase",
+        "typical_spend_pence": 2400,
+        "fallback_hours_by_day": {
+            "weekday": "10:00-17:30",
+            "saturday": "10:00-17:30",
+            "sunday": "11:00-16:00",
+        },
+        "indoor": True,
+        "short_blurb": "Independent Gloucester Road botanical shop specialising in rare houseplants and ceramics.",
+        "itinerary_slot": "late_morning",
+    },
+    {
+        "id": "bristol-trika-yoga",
+        "name": "Trika Yoga",
+        "city": "bristol",
+        "neighbourhood": "Bedminster",
+        "address": "126 North Street, Bristol",
+        "postcode": "BS3 1HF",
+        "lat": 51.4405,
+        "lng": -2.6067,
+        "category": "wellness",
+        "reward_type": "free_perk",
+        "reward_badge": "Free guest class",
+        "estimated_saving_pence": 1300,
+        "offer_title": "on yoga and breathwork sessions",
+        "typical_spend_pence": 2000,
+        "fallback_hours_by_day": {
+            "weekday": "07:00-20:30",
+            "saturday": "08:30-16:30",
+            "sunday": "09:00-16:00",
+        },
+        "indoor": True,
+        "short_blurb": "Warm independent South Bristol studio running daily vinyasa, yin, and restorative classes.",
+        "itinerary_slot": "morning",
+    },
+    {
+        "id": "bristol-clifton-pilates",
+        "name": "Clifton Pilates Studio",
+        "city": "bristol",
+        "neighbourhood": "Clifton Village",
+        "address": "28 Princess Victoria Street, Clifton, Bristol",
+        "postcode": "BS8 4BU",
+        "lat": 51.4547,
+        "lng": -2.6202,
+        "category": "wellness",
+        "reward_type": "cashback",
+        "discount_pct": 15,
+        "offer_title": "small-group pilates classes",
+        "typical_spend_pence": 2600,
+        "fallback_hours_by_day": {
+            "weekday": "07:30-19:30",
+            "saturday": "08:30-16:00",
+            "sunday": "09:30-15:00",
+        },
+        "indoor": True,
+        "short_blurb": "Independent Clifton Village studio offering matwork and reformer pilates in small groups.",
+        "itinerary_slot": "afternoon",
     },
     {
         "id": "bristol-watershed",
@@ -473,12 +1266,13 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "neighbourhood": "Harbourside",
         "address": "1 Canons Road, Harbourside, Bristol",
         "postcode": "BS1 5TX",
-        "lat": 51.4514,
-        "lng": -2.5986,
+        "lat": 51.4518,
+        "lng": -2.5981,
         "category": "activities",
+        "reward_type": "two_for_one",
+        "estimated_saving_pence": 1100,
         "offer_title": "independent film screenings",
-        "discount_pct": 10,
-        "typical_spend_pence": 1600,
+        "typical_spend_pence": 2200,
         "fallback_hours_by_day": {
             "weekday": "09:30-22:30",
             "saturday": "10:00-22:30",
@@ -489,18 +1283,42 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "itinerary_slot": "afternoon",
     },
     {
+        "id": "bristol-arnolfini",
+        "name": "Arnolfini Arts",
+        "city": "bristol",
+        "neighbourhood": "Harbourside",
+        "address": "16 Narrow Quay, Bristol",
+        "postcode": "BS1 4QA",
+        "lat": 51.4498,
+        "lng": -2.5971,
+        "category": "activities",
+        "reward_type": "two_for_one",
+        "estimated_saving_pence": 1000,
+        "offer_title": "exhibition prints and weekend talks",
+        "typical_spend_pence": 2000,
+        "fallback_hours_by_day": {
+            "weekday": "11:00-18:00",
+            "saturday": "11:00-18:00",
+            "sunday": "11:00-18:00",
+        },
+        "indoor": True,
+        "short_blurb": "International contemporary arts centre on Bristol Harbourside with bookshop and talks.",
+        "itinerary_slot": "afternoon",
+    },
+    {
         "id": "london-algerian-coffee-stores",
         "name": "Algerian Coffee Stores",
         "city": "london",
         "neighbourhood": "Soho",
         "address": "52 Old Compton Street, London",
         "postcode": "W1D 4QE",
-        "lat": 51.5129,
-        "lng": -0.1319,
-        "category": "food_and_drink",
+        "lat": 51.513,
+        "lng": -0.1322,
+        "category": "coffee_and_bakery",
+        "reward_type": "percentage_off",
+        "discount_pct": 15,
         "offer_title": "coffee beans and espresso",
-        "discount_pct": 10,
-        "typical_spend_pence": 1400,
+        "typical_spend_pence": 1500,
         "fallback_hours_by_day": {
             "weekday": "09:00-19:00",
             "saturday": "09:00-19:00",
@@ -511,26 +1329,51 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "itinerary_slot": "morning",
     },
     {
-        "id": "london-goode-flowers",
-        "name": "Goode Flowers",
+        "id": "london-monmouth-coffee",
+        "name": "Monmouth Coffee Company",
         "city": "london",
-        "neighbourhood": "Fitzrovia",
-        "address": "28 Charlotte Street, London",
-        "postcode": "W1T 2NF",
-        "lat": 51.5189,
-        "lng": -0.135,
-        "category": "florists",
-        "offer_title": "fresh bouquets",
-        "discount_pct": 10,
-        "typical_spend_pence": 3200,
+        "neighbourhood": "Covent Garden",
+        "address": "27 Monmouth Street, London",
+        "postcode": "WC2H 9EU",
+        "lat": 51.5144,
+        "lng": -0.1268,
+        "category": "coffee_and_bakery",
+        "reward_type": "free_perk",
+        "reward_badge": "Free filter coffee",
+        "estimated_saving_pence": 380,
+        "offer_title": "with any bag of single-origin beans",
+        "typical_spend_pence": 1600,
         "fallback_hours_by_day": {
-            "weekday": "09:30-17:00",
-            "saturday": "10:00-17:00",
+            "weekday": "08:00-18:30",
+            "saturday": "08:00-18:30",
             "sunday": "closed",
         },
         "indoor": True,
-        "short_blurb": "Independent Charlotte Street florist offering seasonal stems and bespoke bouquets.",
-        "itinerary_slot": "late_morning",
+        "short_blurb": "Pioneering London coffee roaster and tasting bar on Monmouth Street since 1978.",
+        "itinerary_slot": "morning",
+    },
+    {
+        "id": "london-pophams-bakery",
+        "name": "Pophams Bakery",
+        "city": "london",
+        "neighbourhood": "Hackney",
+        "address": "197 Richmond Road, London",
+        "postcode": "E8 3NJ",
+        "lat": 51.5437,
+        "lng": -0.0589,
+        "category": "coffee_and_bakery",
+        "reward_type": "cashback",
+        "discount_pct": 12,
+        "offer_title": "laminated pastries and espresso",
+        "typical_spend_pence": 1400,
+        "fallback_hours_by_day": {
+            "weekday": "07:30-15:00",
+            "saturday": "08:00-16:00",
+            "sunday": "08:00-16:00",
+        },
+        "indoor": True,
+        "short_blurb": "Artisanal East London bakery renowned for inventive handmade pastries and fresh pasta.",
+        "itinerary_slot": "morning",
     },
     {
         "id": "london-koya-soho",
@@ -540,11 +1383,13 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "address": "50 Frith Street, London",
         "postcode": "W1D 4SQ",
         "lat": 51.5136,
-        "lng": -0.1318,
-        "category": "food_and_drink",
+        "lng": -0.1317,
+        "category": "dining",
+        "reward_type": "fixed_off",
+        "discount_pence": 500,
+        "min_spend_pence": 2500,
         "offer_title": "handmade udon and small plates",
-        "discount_pct": 10,
-        "typical_spend_pence": 2400,
+        "typical_spend_pence": 2800,
         "fallback_hours_by_day": {
             "weekday": "12:00-22:30",
             "saturday": "12:00-22:30",
@@ -555,17 +1400,111 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "itinerary_slot": "lunch",
     },
     {
+        "id": "london-barrafina-soho",
+        "name": "Barrafina Dean Street",
+        "city": "london",
+        "neighbourhood": "Soho",
+        "address": "26-27 Dean Street, London",
+        "postcode": "W1D 3LL",
+        "lat": 51.5141,
+        "lng": -0.1326,
+        "category": "dining",
+        "reward_type": "cashback",
+        "discount_pct": 10,
+        "offer_title": "counter tapas and lunch specials",
+        "typical_spend_pence": 4500,
+        "fallback_hours_by_day": {
+            "weekday": "12:00-15:00, 17:00-22:30",
+            "saturday": "12:00-22:30",
+            "sunday": "12:00-21:30",
+        },
+        "indoor": True,
+        "short_blurb": "Marble-counter Soho tapas bar preparing daily market seafood and regional Spanish dishes.",
+        "itinerary_slot": "lunch",
+    },
+    {
+        "id": "london-dishoom-carnaby",
+        "name": "Dishoom Carnaby",
+        "city": "london",
+        "neighbourhood": "Soho",
+        "address": "22 Kingly Street, London",
+        "postcode": "W1B 5QP",
+        "lat": 51.513,
+        "lng": -0.1396,
+        "category": "dining",
+        "reward_type": "percentage_off",
+        "discount_pct": 15,
+        "offer_title": "Bombay cafe lunch dishes",
+        "typical_spend_pence": 3400,
+        "fallback_hours_by_day": {
+            "weekday": "08:00-23:00",
+            "saturday": "09:00-23:00",
+            "sunday": "09:00-22:00",
+        },
+        "indoor": True,
+        "short_blurb": "Bombay-inspired Soho cafe serving bacon naan breakfasts, grills, and small plates.",
+        "itinerary_slot": "lunch",
+    },
+    {
+        "id": "london-lina-stores-soho",
+        "name": "Lina Stores Delicatessen",
+        "city": "london",
+        "neighbourhood": "Soho",
+        "address": "18 Brewer Street, London",
+        "postcode": "W1F 0SH",
+        "lat": 51.5124,
+        "lng": -0.1343,
+        "category": "food_markets",
+        "reward_type": "percentage_off",
+        "discount_pct": 10,
+        "offer_title": "fresh pasta and Italian deli items",
+        "typical_spend_pence": 2400,
+        "fallback_hours_by_day": {
+            "weekday": "09:30-19:30",
+            "saturday": "09:30-19:30",
+            "sunday": "10:00-18:00",
+        },
+        "indoor": True,
+        "short_blurb": "Iconic mint-green Soho Italian delicatessen making fresh pasta and antipasti since 1944.",
+        "itinerary_slot": "late_morning",
+    },
+    {
+        "id": "london-neals-yard-dairy",
+        "name": "Neal's Yard Dairy",
+        "city": "london",
+        "neighbourhood": "Covent Garden",
+        "address": "17 Shorts Gardens, London",
+        "postcode": "WC2H 9AT",
+        "lat": 51.5141,
+        "lng": -0.1265,
+        "category": "food_markets",
+        "reward_type": "fixed_off",
+        "discount_pence": 400,
+        "min_spend_pence": 2000,
+        "offer_title": "British farmhouse cheeses",
+        "typical_spend_pence": 2600,
+        "fallback_hours_by_day": {
+            "weekday": "10:00-18:30",
+            "saturday": "10:00-18:30",
+            "sunday": "11:00-17:00",
+        },
+        "indoor": True,
+        "short_blurb": "Specialist British and Irish farmhouse cheese shop maturing wheels from small dairies.",
+        "itinerary_slot": "late_morning",
+    },
+    {
         "id": "london-the-common-press",
         "name": "The Common Press",
         "city": "london",
         "neighbourhood": "Shoreditch",
         "address": "118 Bethnal Green Road, London",
         "postcode": "E2 6DG",
-        "lat": 51.5245,
-        "lng": -0.0725,
+        "lat": 51.525,
+        "lng": -0.0712,
         "category": "shops",
+        "reward_type": "percentage_off",
+        "discount_pct": 15,
         "offer_title": "independent books and gifts",
-        "discount_pct": 10,
         "typical_spend_pence": 2000,
         "fallback_hours_by_day": {
             "weekday": "10:00-18:00",
@@ -577,18 +1516,137 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "itinerary_slot": "late_morning",
     },
     {
+        "id": "london-gays-the-word",
+        "name": "Gay's The Word Bookshop",
+        "city": "london",
+        "neighbourhood": "Bloomsbury",
+        "address": "66 Marchmont Street, London",
+        "postcode": "WC1N 1AB",
+        "lat": 51.5254,
+        "lng": -0.1251,
+        "category": "shops",
+        "reward_type": "fixed_off",
+        "discount_pence": 500,
+        "min_spend_pence": 2500,
+        "offer_title": "independent books and zines",
+        "typical_spend_pence": 2800,
+        "fallback_hours_by_day": {
+            "weekday": "10:00-18:00",
+            "saturday": "10:00-18:00",
+            "sunday": "14:00-18:00",
+        },
+        "indoor": True,
+        "short_blurb": "Historic Bloomsbury independent bookshop hosting author readings and curated fiction.",
+        "itinerary_slot": "late_morning",
+    },
+    {
+        "id": "london-goode-flowers",
+        "name": "Goode Flowers",
+        "city": "london",
+        "neighbourhood": "Fitzrovia",
+        "address": "28 Charlotte Street, London",
+        "postcode": "W1T 2NF",
+        "lat": 51.5189,
+        "lng": -0.135,
+        "category": "florists",
+        "reward_type": "percentage_off",
+        "discount_pct": 15,
+        "offer_title": "fresh bouquets",
+        "typical_spend_pence": 3200,
+        "fallback_hours_by_day": {
+            "weekday": "09:30-17:00",
+            "saturday": "10:00-17:00",
+            "sunday": "closed",
+        },
+        "indoor": True,
+        "short_blurb": "Independent Charlotte Street florist offering seasonal stems and bespoke bouquets.",
+        "itinerary_slot": "late_morning",
+    },
+    {
+        "id": "london-conservatory-archives",
+        "name": "Conservatory Archives",
+        "city": "london",
+        "neighbourhood": "Hackney Road",
+        "address": "493 Hackney Road, London",
+        "postcode": "E2 9ED",
+        "lat": 51.5325,
+        "lng": -0.0587,
+        "category": "florists",
+        "reward_type": "free_perk",
+        "reward_badge": "Free plant pot",
+        "estimated_saving_pence": 700,
+        "offer_title": "with any indoor botanical purchase",
+        "typical_spend_pence": 2800,
+        "fallback_hours_by_day": {
+            "weekday": "10:00-18:00",
+            "saturday": "10:00-18:00",
+            "sunday": "11:00-17:00",
+        },
+        "indoor": True,
+        "short_blurb": "Independent botanical studio packed with tropical houseplants, pots, and care advice.",
+        "itinerary_slot": "late_morning",
+    },
+    {
+        "id": "london-triyoga-soho",
+        "name": "Triyoga Soho",
+        "city": "london",
+        "neighbourhood": "Soho",
+        "address": "Kingly Court, Carnaby Street, London",
+        "postcode": "W1B 5PW",
+        "lat": 51.5125,
+        "lng": -0.1387,
+        "category": "wellness",
+        "reward_type": "free_perk",
+        "reward_badge": "Free class pass",
+        "estimated_saving_pence": 1800,
+        "offer_title": "for drop-in yoga and pilates",
+        "typical_spend_pence": 2400,
+        "fallback_hours_by_day": {
+            "weekday": "07:00-21:00",
+            "saturday": "08:30-18:30",
+            "sunday": "09:00-18:00",
+        },
+        "indoor": True,
+        "short_blurb": "Central London yoga, pilates, and wellness studio tucked above Kingly Court.",
+        "itinerary_slot": "morning",
+    },
+    {
+        "id": "london-soho-recovery",
+        "name": "Berwick Street Sauna & Breath",
+        "city": "london",
+        "neighbourhood": "Soho",
+        "address": "19 Berwick Street, London",
+        "postcode": "W1F 0PX",
+        "lat": 51.5137,
+        "lng": -0.1348,
+        "category": "wellness",
+        "reward_type": "cashback",
+        "discount_pct": 15,
+        "offer_title": "sauna and guided breathwork",
+        "typical_spend_pence": 2800,
+        "fallback_hours_by_day": {
+            "weekday": "07:30-21:00",
+            "saturday": "08:30-19:00",
+            "sunday": "09:30-18:00",
+        },
+        "indoor": True,
+        "short_blurb": "Independent Soho recovery studio offering Finnish sauna, cold plunge, and breathwork.",
+        "itinerary_slot": "afternoon",
+    },
+    {
         "id": "london-prince-charles-cinema",
         "name": "Prince Charles Cinema",
         "city": "london",
         "neighbourhood": "Soho",
         "address": "7 Leicester Place, London",
         "postcode": "WC2H 7BY",
-        "lat": 51.5114,
+        "lat": 51.5115,
         "lng": -0.1302,
         "category": "activities",
+        "reward_type": "two_for_one",
+        "estimated_saving_pence": 1400,
         "offer_title": "repertory film screenings",
-        "discount_pct": 10,
-        "typical_spend_pence": 1800,
+        "typical_spend_pence": 2800,
         "fallback_hours_by_day": {
             "weekday": "12:00-23:00",
             "saturday": "11:30-23:00",
@@ -596,6 +1654,29 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         },
         "indoor": True,
         "short_blurb": "Independent West End repertory cinema screening classics and new releases.",
+        "itinerary_slot": "afternoon",
+    },
+    {
+        "id": "london-photographers-gallery",
+        "name": "The Photographers' Gallery",
+        "city": "london",
+        "neighbourhood": "Soho",
+        "address": "16-18 Ramillies Street, London",
+        "postcode": "W1F 7LW",
+        "lat": 51.5149,
+        "lng": -0.139,
+        "category": "activities",
+        "reward_type": "two_for_one",
+        "estimated_saving_pence": 1000,
+        "offer_title": "gallery entry and print shop",
+        "typical_spend_pence": 2000,
+        "fallback_hours_by_day": {
+            "weekday": "10:00-18:00",
+            "saturday": "10:00-18:00",
+            "sunday": "11:00-18:00",
+        },
+        "indoor": True,
+        "short_blurb": "Independent Soho photography gallery with exhibitions, print sales, and bookshop.",
         "itinerary_slot": "afternoon",
     },
 )
@@ -610,15 +1691,9 @@ def assist_rewards(
         "merchant_details",
         "source_info",
     ] = "",
-    category: Literal[
-        "",
-        "all",
-        "food_and_drink",
-        "florists",
-        "shops",
-        "activities",
-    ] = "",
+    categories: str = "",
     location_override: str = "",
+    location_confirmed: Literal["", "yes", "no"] = "",
     travel_mode: Literal["", "walking", "driving"] = "",
     day_preference: Literal["", "today", "saturday", "sunday", "weekend"] = "",
     merchant_name: str = "",
@@ -633,7 +1708,7 @@ def assist_rewards(
         "FAREWELL",
     ] = "",
 ) -> dict:
-    """Find nearby local partner offers, plan weekend high street itineraries, or explain offer sources.
+    """Find nearby local partner offers, plan walking high street itineraries, or explain offer sources.
 
     Pass only the arguments spoken by the caller on this turn. Do not speak a
     conversational pacing phrase before calling this tool; call it immediately.
@@ -641,10 +1716,13 @@ def assist_rewards(
     Args:
         query_type: Rewards request type ("nearby_offers", "weekend_itinerary",
             "merchant_details", or "source_info").
-        category: Optional merchant category filter ("all", "food_and_drink",
-            "florists", "shops", or "activities").
+        categories: Comma-separated category slugs ("coffee_and_bakery", "dining",
+            "food_markets", "shops", "florists", "wellness", "activities") or
+            "all" / "mix".
         location_override: Spoken UK city, neighbourhood, street address, or
             postcode overriding browser or default location.
+        location_confirmed: Explicit confirmation ("yes" or "no") when asked to
+            confirm the suggested local area.
         travel_mode: Requested travel mode ("walking" or "driving").
         day_preference: Target day spoken by the caller ("today", "saturday",
             "sunday", or "weekend").
@@ -665,8 +1743,9 @@ def assist_rewards(
         return _dispatch_rewards(
             rewards_st,
             (query_type or "").strip(),
-            (category or "").strip(),
+            _clean_text_input(categories),
             _clean_text_input(location_override),
+            (location_confirmed or "").strip(),
             (travel_mode or "").strip(),
             (day_preference or "").strip(),
             _clean_text_input(merchant_name),
@@ -982,13 +2061,264 @@ def _is_valid_google_maps_link(raw_url: str) -> bool:
     return False
 
 
-def _is_valid_polyline(raw_poly: Any) -> bool:
-    """Validate Google encoded polyline charset (ASCII 0x3F..0x7E) and schema length 2..1800."""
-    if not isinstance(raw_poly, str) or not (
-        _MIN_POLYLINE_CHARS <= len(raw_poly) <= _MAX_POLYLINE_CHARS
-    ):
+# BEGIN SYNCED_POLYLINE_UTILS
+_MIN_POLYLINE_CHARS = 2
+_MAX_WIRE_POLYLINE_CHARS = 1800
+_MAX_RAW_POLYLINE_CHARS = 20000
+_MAX_LAT_E5 = 9_000_000
+_MAX_LNG_E5 = 18_000_000
+_COORD_3DP_QUANT = Decimal("0.001")
+# Bounded street-level tolerances in 1e5 degree units (~2.2 m to ~24.5 m max deviation).
+_RDP_TOLERANCES_E5 = (
+    2.0,
+    4.0,
+    8.0,
+    12.0,
+    16.0,
+    22.0,
+)
+
+
+def _quantize_coord_3dp_decimal(coord: float) -> Decimal:
+    """Quantize a finite WGS-84 degree coordinate to exact 3dp (~110 m) using Decimal ROUND_HALF_UP."""
+    quantized = Decimal(str(float(coord))).quantize(
+        _COORD_3DP_QUANT, rounding=ROUND_HALF_UP
+    )
+    if quantized == 0:
+        return Decimal("0.000")
+    return quantized
+
+
+def _quantize_coord_3dp(coord: float) -> float:
+    """Return exact half-up 3dp quantized float coordinate (never -0.0)."""
+    val = float(_quantize_coord_3dp_decimal(coord))
+    return 0.0 if val == 0.0 else val
+
+
+def _format_coord_3dp(coord: float) -> str:
+    """Format exact half-up 3dp quantized coordinate string (e.g. '53.481', '-2.004', '0.000')."""
+    return str(_quantize_coord_3dp_decimal(coord))
+
+
+def _is_valid_polyline_chars(
+    raw_poly: Any, max_chars: int = _MAX_WIRE_POLYLINE_CHARS
+) -> bool:
+    """Validate encoded polyline ASCII charset (0x3F..0x7E) and bounded length."""
+    if not isinstance(raw_poly, str):
+        return False
+    length = len(raw_poly)
+    if length < _MIN_POLYLINE_CHARS or length > max_chars:
         return False
     return all(0x3F <= ord(ch) <= 0x7E for ch in raw_poly)
+
+
+def _round_e5(coord: float) -> int:
+    """Convert a finite degree coordinate to nearest integer 1e5 units without round()."""
+    scaled = coord * 100000.0
+    if scaled >= 0.0:
+        return int(math.floor(scaled + 0.5))
+    return -int(math.floor(-scaled + 0.5))
+
+
+def _decode_polyline_e5(
+    encoded: str, max_chars: int = _MAX_RAW_POLYLINE_CHARS
+) -> list[tuple[int, int]]:
+    """Decode a Google encoded polyline into exact integer 1e5 (lat, lng) pairs, or []."""
+    if not _is_valid_polyline_chars(encoded, max_chars):
+        return []
+    n = len(encoded)
+    idx = 0
+    lat_e5 = 0
+    lng_e5 = 0
+    points: list[tuple[int, int]] = []
+
+    while idx < n:
+        deltas: list[int] = []
+        for _ in range(2):
+            if idx >= n:
+                return []
+            result = 0
+            shift = 0
+            while True:
+                if idx >= n or shift >= 35:
+                    return []
+                chunk = ord(encoded[idx]) - 63
+                idx += 1
+                result |= (chunk & 0x1F) << shift
+                shift += 5
+                if chunk < 0x20:
+                    break
+            delta = ~(result >> 1) if (result & 1) else (result >> 1)
+            deltas.append(delta)
+        lat_e5 += deltas[0]
+        lng_e5 += deltas[1]
+        if abs(lat_e5) > _MAX_LAT_E5 or abs(lng_e5) > _MAX_LNG_E5:
+            return []
+        points.append((lat_e5, lng_e5))
+
+    if len(points) < 2:
+        return []
+    return points
+
+
+def _decode_polyline(
+    encoded: str, max_chars: int = _MAX_RAW_POLYLINE_CHARS
+) -> list[tuple[float, float]]:
+    """Decode a Google encoded polyline into (lat, lng) degree pairs, or []."""
+    pts_e5 = _decode_polyline_e5(encoded, max_chars)
+    if not pts_e5:
+        return []
+    return [(lat_e5 / 100000.0, lng_e5 / 100000.0) for lat_e5, lng_e5 in pts_e5]
+
+
+def _encode_signed_varint(delta: int) -> str:
+    """Encode one signed integer coordinate delta in Google polyline varint format."""
+    val = ~(delta << 1) if delta < 0 else (delta << 1)
+    chars: list[str] = []
+    while val >= 0x20:
+        chars.append(chr((0x20 | (val & 0x1F)) + 63))
+        val >>= 5
+    chars.append(chr(val + 63))
+    return "".join(chars)
+
+
+def _encode_polyline_e5(points_e5: list[tuple[int, int]]) -> str:
+    """Encode exact integer 1e5 (lat, lng) pairs into a Google encoded polyline."""
+    if len(points_e5) < 2:
+        return ""
+    out: list[str] = []
+    prev_lat = 0
+    prev_lng = 0
+    for lat_e5, lng_e5 in points_e5:
+        if abs(lat_e5) > _MAX_LAT_E5 or abs(lng_e5) > _MAX_LNG_E5:
+            return ""
+        out.append(_encode_signed_varint(lat_e5 - prev_lat))
+        out.append(_encode_signed_varint(lng_e5 - prev_lng))
+        prev_lat = lat_e5
+        prev_lng = lng_e5
+    return "".join(out)
+
+
+def _encode_polyline(points: list[tuple[float, float]]) -> str:
+    """Encode finite (lat, lng) degree waypoints into a Google encoded polyline."""
+    if len(points) < 2:
+        return ""
+    pts_e5: list[tuple[int, int]] = []
+    for lat, lng in points:
+        if (
+            not math.isfinite(lat)
+            or not math.isfinite(lng)
+            or lat < -90.0
+            or lat > 90.0
+            or lng < -180.0
+            or lng > 180.0
+        ):
+            return ""
+        pts_e5.append((_round_e5(lat), _round_e5(lng)))
+    return _encode_polyline_e5(pts_e5)
+
+
+def _point_segment_dist_sq(
+    p: tuple[int, int], a: tuple[int, int], b: tuple[int, int]
+) -> float:
+    """Return squared perpendicular distance from p to segment a-b in 1e5 coordinates."""
+    px = float(p[0])
+    py = float(p[1])
+    ax = float(a[0])
+    ay = float(a[1])
+    bx = float(b[0])
+    by = float(b[1])
+    dx = bx - ax
+    dy = by - ay
+    seg_len_sq = dx * dx + dy * dy
+    if seg_len_sq <= 0.0:
+        ex = px - ax
+        ey = py - ay
+        return ex * ex + ey * ey
+    t = ((px - ax) * dx + (py - ay) * dy) / seg_len_sq
+    if t < 0.0:
+        t = 0.0
+    elif t > 1.0:
+        t = 1.0
+    proj_x = ax + t * dx
+    proj_y = ay + t * dy
+    rx = px - proj_x
+    ry = py - proj_y
+    return rx * rx + ry * ry
+
+
+def _rdp_simplify_e5(
+    points_e5: list[tuple[int, int]], tolerance_e5: float
+) -> list[tuple[int, int]]:
+    """Iterative Ramer-Douglas-Peucker simplification preserving first and last vertices."""
+    n = len(points_e5)
+    if n <= 2:
+        return list(points_e5)
+    tol_sq = tolerance_e5 * tolerance_e5
+    keep = [False] * n
+    keep[0] = True
+    keep[n - 1] = True
+    ranges: list[tuple[int, int]] = [(0, n - 1)]
+    cursor = 0
+    while cursor < len(ranges):
+        start_idx, end_idx = ranges[cursor]
+        cursor += 1
+        if end_idx - start_idx <= 1:
+            continue
+        start_pt = points_e5[start_idx]
+        end_pt = points_e5[end_idx]
+        max_dist_sq = -1.0
+        max_idx = -1
+        for idx in range(start_idx + 1, end_idx):
+            d_sq = _point_segment_dist_sq(points_e5[idx], start_pt, end_pt)
+            if d_sq > max_dist_sq:
+                max_dist_sq = d_sq
+                max_idx = idx
+        if max_idx != -1 and max_dist_sq > tol_sq:
+            keep[max_idx] = True
+            ranges.append((start_idx, max_idx))
+            ranges.append((max_idx, end_idx))
+    return [points_e5[idx] for idx in range(n) if keep[idx]]
+
+
+def _simplify_encoded_polyline(
+    encoded: str,
+    max_chars: int = 500,
+    max_raw_chars: int = _MAX_RAW_POLYLINE_CHARS,
+) -> str:
+    """Validate, decode, and progressively RDP-simplify an encoded polyline within bounded geometric error."""
+    if max_chars < _MIN_POLYLINE_CHARS:
+        return ""
+    pts_e5 = _decode_polyline_e5(encoded, max_raw_chars)
+    if len(pts_e5) < 2:
+        return ""
+    if len(encoded) <= max_chars:
+        return encoded
+    for tol_e5 in _RDP_TOLERANCES_E5:
+        simplified = _rdp_simplify_e5(pts_e5, tol_e5)
+        candidate = _encode_polyline_e5(simplified)
+        if _MIN_POLYLINE_CHARS <= len(candidate) <= max_chars:
+            return candidate
+    # Never fabricate a straight chord when a winding route cannot fit within bounded tolerance.
+    return ""
+# END SYNCED_POLYLINE_UTILS
+
+
+def _is_valid_polyline(raw_poly: Any) -> bool:
+    """Validate Google encoded polyline charset (ASCII 0x3F..0x7E) and schema length 2..1800."""
+    return _is_valid_polyline_chars(raw_poly, _MAX_POLYLINE_CHARS)
+
+
+def _coerce_grant_id(raw_val: Any) -> int | None:
+    """Coerce an exact integer or integral Protobuf Struct float in 1..1_000_000."""
+    if isinstance(raw_val, bool):
+        return None
+    if isinstance(raw_val, int):
+        return raw_val if 1 <= raw_val <= 1_000_000 else None
+    if isinstance(raw_val, float) and math.isfinite(raw_val) and raw_val.is_integer():
+        val = int(raw_val)
+        return val if 1 <= val <= 1_000_000 else None
+    return None
 
 
 def _extract_valid_attribution(attribution: Any, kind: str) -> dict[str, str] | None:
@@ -1437,14 +2767,9 @@ def _clock_to_minutes(hhmm: str) -> int:
     return int(h_s) * 60 + int(m_s)
 
 
-def _parse_strict_hours_value(raw_val: str) -> tuple[str, str] | None:
-    """Parse exact 'closed' or 'HH:MM-HH:MM' / '10AM-5:30PM' / '1:30-6PM' range with zero noise."""
-    cleaned = _strip_citation_brackets(raw_val).strip(" .,)")
-    if not cleaned:
-        return None
-    if cleaned.lower() == "closed":
-        return "Closed", "closed"
-    normalized = cleaned.replace("\u2013", "-").replace(" to ", "-")
+def _parse_single_hours_interval(raw_interval: str) -> str | None:
+    """Parse one strict 'HH:MM-HH:MM' / '10AM-5:30PM' / '1:30-6PM' range with zero noise."""
+    normalized = raw_interval.strip().replace("\u2013", "-").replace(" to ", "-")
     parts = [p.strip() for p in normalized.split("-")]
     if len(parts) != 2:
         return None
@@ -1471,7 +2796,89 @@ def _parse_strict_hours_value(raw_val: str) -> tuple[str, str] | None:
         if start_norm is None or start_norm == end_norm:
             return None
 
-    return f"{start_norm}-{end_norm}", "verified"
+    return f"{start_norm}-{end_norm}"
+
+
+def _parse_strict_hours_value(raw_val: str) -> tuple[str, str] | None:
+    """Parse exact 'closed', one strict hours range, or two chronological split service ranges."""
+    cleaned = _strip_citation_brackets(raw_val).strip(" .,)")
+    if not cleaned:
+        return None
+    if cleaned.lower() == "closed":
+        return "Closed", "closed"
+
+    segments = [seg.strip() for seg in cleaned.split(",")]
+    if len(segments) == 1:
+        parsed = _parse_single_hours_interval(segments[0])
+        return (parsed, "verified") if parsed is not None else None
+    if len(segments) == 2:
+        first = _parse_single_hours_interval(segments[0])
+        second = _parse_single_hours_interval(segments[1])
+        if first is None or second is None:
+            return None
+        s1, e1 = first.split("-", 1)
+        s2, e2 = second.split("-", 1)
+        if not (
+            _clock_to_minutes(s1)
+            < _clock_to_minutes(e1)
+            < _clock_to_minutes(s2)
+            < _clock_to_minutes(e2)
+        ):
+            return None
+        return f"{first}, {second}", "verified"
+    return None
+
+
+def _format_12h_time(hhmm: str) -> str | None:
+    """Convert 24-hour 'HH:MM' into natural British 12-hour speech ('7am', '5:30pm', '12pm', 'midnight')."""
+    text = hhmm.strip()
+    if len(text) != 5 or text[2] != ":":
+        return None
+    h_s, m_s = text[:2], text[3:]
+    if not (h_s.isdigit() and m_s.isdigit()):
+        return None
+    hour = int(h_s)
+    minute = int(m_s)
+    if not (0 <= minute <= 59):
+        return None
+    if hour == 24 and minute == 0:
+        return "midnight"
+    if not (0 <= hour <= 23):
+        return None
+    if hour == 0 and minute == 0:
+        return "midnight"
+    if hour == 0:
+        return f"12:{minute:02d}am"
+    if hour < 12:
+        return f"{hour}am" if minute == 0 else f"{hour}:{minute:02d}am"
+    if hour == 12:
+        return "12pm" if minute == 0 else f"12:{minute:02d}pm"
+    h12 = hour - 12
+    return f"{h12}pm" if minute == 0 else f"{h12}:{minute:02d}pm"
+
+
+def _format_spoken_hours(hours_text: str) -> str:
+    """Format 24-hour intervals (including split service hours) into natural spoken British 12-hour prose."""
+    cleaned = hours_text.strip()
+    if not cleaned:
+        return ""
+    if cleaned.lower() == "closed":
+        return "closed"
+
+    spoken_parts: list[str] = []
+    for raw_seg in cleaned.split(","):
+        seg = raw_seg.strip().replace("\u2013", "-")
+        bounds = [b.strip() for b in seg.split("-")]
+        if len(bounds) != 2:
+            return cleaned
+        start_spoken = _format_12h_time(bounds[0])
+        end_spoken = _format_12h_time(bounds[1])
+        if start_spoken is None or end_spoken is None:
+            return cleaned
+        spoken_parts.append(f"{start_spoken} to {end_spoken}")
+    if not spoken_parts:
+        return cleaned
+    return " and ".join(spoken_parts)
 
 
 def _expand_day_spec(spec: str) -> tuple[set[int], bool] | None:
@@ -1871,8 +3278,16 @@ def _parse_route_result(
                 dist_m = int(math.floor(float(raw_dist) + 0.5))
                 if _is_within_route_bounds(dist_m, dur_min):
                     poly = ""
-                    if want_polyline and _is_valid_polyline(route.get("encodedPolyline")):
-                        poly = str(route["encodedPolyline"])
+                    if want_polyline:
+                        raw_poly = route.get("encodedPolyline")
+                        if isinstance(raw_poly, str):
+                            simplified = _simplify_encoded_polyline(
+                                raw_poly,
+                                max_chars=_MAX_POLYLINE_TARGET_CHARS,
+                                max_raw_chars=_MAX_RAW_POLYLINE_CHARS,
+                            )
+                            if simplified and _is_valid_polyline(simplified):
+                                poly = simplified
                     raw_title = valid_source["title"]
                     if route_label and (
                         raw_title.startswith("(")
@@ -2007,23 +3422,244 @@ def _parse_weather_result(
 
 
 # ---------------------------------------------------------------------------
-# Catalogue helpers and location resolution
+# Catalogue helpers, multi-reward formatting, and location resolution
 # ---------------------------------------------------------------------------
 
 
-def _discount_range_text() -> str:
-    """Compute dynamic discount range string from active catalogue."""
-    pcts = sorted({int(m["discount_pct"]) for m in _REWARDS_MERCHANTS})
-    if not pcts:
-        return "local"
-    if len(pcts) == 1:
-        return f"{pcts[0]}%"
-    return f"{pcts[0]}% to {pcts[-1]}%"
+def _merchant_reward_type(merchant: dict[str, Any]) -> str:
+    """Return canonical reward_type for merchant (defaulting to percentage_off)."""
+    return str(merchant.get("reward_type") or "percentage_off").strip()
+
+
+def _merchant_saving_pence(merchant: dict[str, Any]) -> int:
+    """Compute deterministic integer-pence estimated saving across all 5 reward variants."""
+    rtype = _merchant_reward_type(merchant)
+    if rtype in ("percentage_off", "cashback"):
+        return _half_up(
+            int(merchant["typical_spend_pence"]) * int(merchant["discount_pct"]), 100
+        )
+    if rtype == "fixed_off":
+        return int(merchant["discount_pence"])
+    if rtype in ("free_perk", "two_for_one"):
+        return int(merchant["estimated_saving_pence"])
+    return 0
+
+
+def _merchant_badge(merchant: dict[str, Any]) -> str:
+    """Derive concise deterministic reward badge label for a merchant."""
+    rtype = _merchant_reward_type(merchant)
+    if rtype == "percentage_off":
+        return f"{int(merchant['discount_pct'])}% off"
+    if rtype == "cashback":
+        return f"{int(merchant['discount_pct'])}% cashback"
+    if rtype == "fixed_off":
+        disc = _format_gbp(int(merchant["discount_pence"]))
+        min_spend = int(merchant.get("min_spend_pence") or 0)
+        if min_spend > 0:
+            return f"{disc} off {_format_gbp(min_spend)}+"
+        return f"{disc} off"
+    if rtype == "free_perk":
+        return str(merchant["reward_badge"])
+    if rtype == "two_for_one":
+        return "2-for-1"
+    return "Local offer"
 
 
 def _format_offer_phrase(merchant: dict[str, Any]) -> str:
-    """Compose dynamic merchant offer wording from discount_pct and offer_title."""
-    return f"{int(merchant['discount_pct'])}% off {merchant['offer_title']}"
+    """Compose natural British English offer phrasing across all 5 reward variants."""
+    rtype = _merchant_reward_type(merchant)
+    title = str(merchant["offer_title"])
+    if rtype == "percentage_off":
+        return f"{int(merchant['discount_pct'])}% off {title}"
+    if rtype == "cashback":
+        return f"{int(merchant['discount_pct'])}% cashback on {title}"
+    if rtype == "fixed_off":
+        disc = _format_gbp(int(merchant["discount_pence"]))
+        min_spend = int(merchant.get("min_spend_pence") or 0)
+        if min_spend > 0:
+            return f"{disc} off {title} when you spend {_format_gbp(min_spend)} or more"
+        return f"{disc} off {title}"
+    if rtype == "free_perk":
+        badge = str(merchant["reward_badge"])
+        if title.lower().startswith(("with ", "on ", "for ", "when ")):
+            return f"{badge} {title}"
+        return f"{badge} on {title}"
+    if rtype == "two_for_one":
+        return f"2-for-1 on {title}"
+    return title
+
+
+def _catalogue_header_summary(
+    merchants: tuple[dict[str, Any], ...] | list[dict[str, Any]],
+    catalog_mode: str,
+) -> str:
+    """Compute separated discount vs cashback catalogue summary matching rewardsCatalog.ts."""
+    discount_pcts = sorted(
+        {
+            int(m["discount_pct"])
+            for m in merchants
+            if _merchant_reward_type(m) == "percentage_off"
+        }
+    )
+    cashback_pcts = sorted(
+        {
+            int(m["discount_pct"])
+            for m in merchants
+            if _merchant_reward_type(m) == "cashback"
+        }
+    )
+    has_non_pct = any(
+        _merchant_reward_type(m) in ("fixed_off", "free_perk", "two_for_one")
+        for m in merchants
+    )
+    is_demo = catalog_mode == "sample_demo"
+
+    if discount_pcts and not cashback_pcts and not has_non_pct:
+        rate = (
+            f"{discount_pcts[0]}%"
+            if len(discount_pcts) == 1
+            else f"{discount_pcts[0]}%\u2013{discount_pcts[-1]}%"
+        )
+        return f"{rate} local rewards" if is_demo else f"{rate} partner offers"
+    if cashback_pcts and not discount_pcts and not has_non_pct:
+        rate = (
+            f"{cashback_pcts[0]}%"
+            if len(cashback_pcts) == 1
+            else f"{cashback_pcts[0]}%\u2013{cashback_pcts[-1]}%"
+        )
+        return f"{rate} cashback rewards" if is_demo else f"{rate} cashback offers"
+    if discount_pcts:
+        if cashback_pcts:
+            return f"Up to {discount_pcts[-1]}% off, cashback & perks"
+        return f"Up to {discount_pcts[-1]}% off & local perks"
+    if cashback_pcts:
+        return f"Up to {cashback_pcts[-1]}% cashback & local perks"
+    return "Local rewards & perks" if is_demo else "Local partner perks & savings"
+
+
+def _catalogue_spoken_summary(
+    merchants: tuple[dict[str, Any], ...] | list[dict[str, Any]],
+    catalog_mode: str,
+) -> tuple[str, str]:
+    """Return (kind, spoken_phrase) separating percentage_off discounts from cashback and perks."""
+    discount_pcts = sorted(
+        {
+            int(m["discount_pct"])
+            for m in merchants
+            if _merchant_reward_type(m) == "percentage_off"
+        }
+    )
+    cashback_pcts = sorted(
+        {
+            int(m["discount_pct"])
+            for m in merchants
+            if _merchant_reward_type(m) == "cashback"
+        }
+    )
+    has_non_pct = any(
+        _merchant_reward_type(m) in ("fixed_off", "free_perk", "two_for_one")
+        for m in merchants
+    )
+
+    if discount_pcts and not cashback_pcts and not has_non_pct:
+        phrase = (
+            f"{discount_pcts[0]}%"
+            if len(discount_pcts) == 1
+            else f"{discount_pcts[0]}% to {discount_pcts[-1]}%"
+        )
+        return "only_discount", phrase
+    if cashback_pcts and not discount_pcts and not has_non_pct:
+        phrase = (
+            f"{cashback_pcts[0]}%"
+            if len(cashback_pcts) == 1
+            else f"{cashback_pcts[0]}% to {cashback_pcts[-1]}%"
+        )
+        return "only_cashback", phrase
+    if discount_pcts:
+        if cashback_pcts:
+            return "mixed", f"up to {discount_pcts[-1]}% off, cashback, and local perks"
+        return "mixed", f"up to {discount_pcts[-1]}% off and local perks"
+    if cashback_pcts:
+        return "mixed", f"up to {cashback_pcts[-1]}% cashback and local perks"
+    if catalog_mode == "sample_demo":
+        return "mixed", "local rewards and perks"
+    return "mixed", "local partner perks and savings"
+
+
+def _join_natural_list(items: list[str]) -> str:
+    """Join a list of phrases in British English with commas and 'and'."""
+    if not items:
+        return ""
+    if len(items) == 1:
+        return items[0]
+    if len(items) == 2:
+        return f"{items[0]} and {items[1]}"
+    return ", ".join(items[:-1]) + f", and {items[-1]}"
+
+
+def _parse_categories_arg(raw: str) -> tuple[list[str], bool]:
+    """Parse comma-separated categories or 'all'/'mix'; returns (canonical_list, was_provided)."""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return [], False
+    tokens = [
+        tok.strip().lower()
+        for tok in cleaned.replace(";", ",").split(",")
+        if tok.strip()
+    ]
+    if not tokens:
+        return [], False
+    if any(tok in ("all", "mix") for tok in tokens):
+        return ["all"], True
+    found: set[str] = set()
+    for tok in tokens:
+        if tok in _CATEGORY_DISPLAY_NAMES:
+            found.add(tok)
+        elif tok in _LEGACY_CATEGORY_MAP:
+            found.update(_LEGACY_CATEGORY_MAP[tok])
+    ordered = [cat for cat in _CANONICAL_CATEGORIES if cat in found]
+    return ordered, True
+
+
+def _coerce_saved_categories(raw: Any) -> list[str]:
+    """Safely normalize persisted category list from rewards_state."""
+    if not isinstance(raw, list):
+        return []
+    str_vals = [str(item).strip().lower() for item in raw if isinstance(item, str)]
+    if "all" in str_vals:
+        return ["all"]
+    found: set[str] = set()
+    for val in str_vals:
+        if val in _CATEGORY_DISPLAY_NAMES:
+            found.add(val)
+        elif val in _LEGACY_CATEGORY_MAP:
+            found.update(_LEGACY_CATEGORY_MAP[val])
+    return [cat for cat in _CANONICAL_CATEGORIES if cat in found]
+
+
+def _city_merchants(city_slug: str) -> list[dict[str, Any]]:
+    """Return all active catalogue merchants belonging to city_slug."""
+    return [m for m in _REWARDS_MERCHANTS if m["city"] == city_slug]
+
+
+def _city_available_categories(city_slug: str) -> list[str]:
+    """Return canonical category slugs present in city_slug in canonical display order."""
+    present = {str(m["category"]) for m in _REWARDS_MERCHANTS if m["city"] == city_slug}
+    return [cat for cat in _CANONICAL_CATEGORIES if cat in present]
+
+
+def _format_categories_display_list(cat_slugs: list[str]) -> str:
+    """Format canonical category slugs into human display names joined with commas and 'and'."""
+    labels = [_CATEGORY_DISPLAY_NAMES[c] for c in cat_slugs if c in _CATEGORY_DISPLAY_NAMES]
+    return _join_natural_list(labels)
+
+
+def _format_categories_spoken_list(cat_slugs: list[str]) -> str:
+    """Format canonical category slugs into lowercase spoken phrases."""
+    if not cat_slugs:
+        return "local businesses"
+    labels = [_CATEGORY_SPOKEN_NAMES[c] for c in cat_slugs if c in _CATEGORY_SPOKEN_NAMES]
+    return _join_natural_list(labels) if labels else "local businesses"
 
 
 def _participating_cities_phrase() -> str:
@@ -2031,9 +3667,7 @@ def _participating_cities_phrase() -> str:
     names = [str(meta["display_name"]) for meta in _REWARDS_CITIES.values()]
     if not names:
         return "our participating UK cities"
-    if len(names) == 1:
-        return names[0]
-    return ", ".join(names[:-1]) + f", and {names[-1]}"
+    return _join_natural_list(names)
 
 
 def _default_city_slug() -> str:
@@ -2045,11 +3679,15 @@ def _default_city_slug() -> str:
     return next(iter(_REWARDS_CITIES))
 
 
-def _nearest_city(lat: float, lng: float) -> tuple[str, float]:
+def _nearest_city(
+    lat: float, lng: float, *, require_merchants: bool = False
+) -> tuple[str, float]:
     """Return (city_slug, distance_meters) for the closest participating city."""
     best_slug = next(iter(_REWARDS_CITIES))
     best_dist = float("inf")
     for slug, meta in _REWARDS_CITIES.items():
+        if require_merchants and not _city_merchants(slug):
+            continue
         dist = _haversine_meters(
             lat, lng, float(meta["center_lat"]), float(meta["center_lng"])
         )
@@ -2057,6 +3695,17 @@ def _nearest_city(lat: float, lng: float) -> tuple[str, float]:
             best_dist = dist
             best_slug = slug
     return best_slug, best_dist
+
+
+def _origin_key(origin: dict[str, Any]) -> str:
+    """Build a stable coarse 3dp location key for Stage-1 confirmation and overview correlation."""
+    lat_str = _format_coord_3dp(float(origin["lat"]))
+    lng_str = _format_coord_3dp(float(origin["lng"]))
+    src = str(origin["source"])
+    if src == "browser":
+        gid = _coerce_grant_id(origin.get("grant_id")) or 0
+        return f"browser|{gid}|{lat_str}|{lng_str}"
+    return f"{src}|{origin['area_label']}|{lat_str}|{lng_str}"
 
 
 def _restore_saved_override_source(saved: dict[str, Any]) -> list[dict[str, str]]:
@@ -2096,13 +3745,14 @@ def _resolve_origin(
                     "nearest_dist_m": 0.0,
                     "source": "spoken",
                 }
-                rewards_st["override_location"] = {
-                    "lat": origin["lat"],
-                    "lng": origin["lng"],
-                    "city_slug": slug,
-                    "area_label": origin["area_label"],
-                }
-                context.state["rewards_state"] = rewards_st
+                if _city_merchants(slug):
+                    rewards_st["override_location"] = {
+                        "lat": origin["lat"],
+                        "lng": origin["lng"],
+                        "city_slug": slug,
+                        "area_label": origin["area_label"],
+                    }
+                    context.state["rewards_state"] = rewards_st
                 return origin, [], ""
 
         batch, _, failed = _execute_mcp_batch(
@@ -2175,14 +3825,16 @@ def _resolve_origin(
             "nearest_dist_m": nearest_dist,
             "source": "spoken",
         }
-        rewards_st["override_location"] = {
-            "lat": lat,
-            "lng": lng,
-            "city_slug": nearest_slug,
-            "area_label": area_label,
-            "source_attribution": geo_source,
-        }
-        context.state["rewards_state"] = rewards_st
+        # Only persist in-area overrides so out-of-area probes never overwrite a valid confirmed area.
+        if nearest_dist <= _OUT_OF_AREA_METERS and _city_merchants(nearest_slug):
+            rewards_st["override_location"] = {
+                "lat": lat,
+                "lng": lng,
+                "city_slug": nearest_slug,
+                "area_label": area_label,
+                "source_attribution": geo_source,
+            }
+            context.state["rewards_state"] = rewards_st
         return origin, [geo_source], ""
 
     # Step 3: Persisted spoken override from an earlier turn (preserving its geocode source).
@@ -2214,7 +3866,12 @@ def _resolve_origin(
     # Step 4: Opt-in browser geolocation from customer_location.
     browser_lat = _as_finite_coord(cust_loc.get("lat"), -90.0, 90.0)
     browser_lng = _as_finite_coord(cust_loc.get("lng"), -180.0, 180.0)
-    if browser_lat is not None and browser_lng is not None:
+    browser_grant_id = _coerce_grant_id(cust_loc.get("grant_id"))
+    if (
+        browser_lat is not None
+        and browser_lng is not None
+        and browser_grant_id is not None
+    ):
         nearest_slug, nearest_dist = _nearest_city(browser_lat, browser_lng)
         city_name = str(_REWARDS_CITIES[nearest_slug]["display_name"])
         area_label = (
@@ -2230,6 +3887,7 @@ def _resolve_origin(
                 "area_label": area_label,
                 "nearest_dist_m": nearest_dist,
                 "source": "browser",
+                "grant_id": browser_grant_id,
             },
             [],
             "",
@@ -2260,24 +3918,30 @@ def _resolve_origin(
 def _build_rewards_ui_payload(
     *,
     view: str,
-    category: str,
+    categories: list[str],
     city_display: str,
     area_label: str,
     location_source: str,
     mode_api: str,
     merchant_ids: list[str],
     items: dict[str, dict[str, Any]] | None = None,
+    arrival_leg: dict[str, Any] | None = None,
     legs: list[dict[str, Any]] | None = None,
     weather: dict[str, Any] | None = None,
     sources: list[dict[str, str]] | None = None,
     selected_merchant_id: str = "",
     out_of_area_note: str = "",
+    location_grant_id: int | None = None,
+    origin_coords: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Assemble schema-compliant Rewards ui_view_state payload."""
+    """Assemble schema-compliant v2 Rewards ui_view_state payload with strict privacy invariants."""
+    clean_cats = [c for c in _CANONICAL_CATEGORIES if c in set(categories)]
+    legacy_cat = clean_cats[0] if len(clean_cats) == 1 else "all"
     payload: dict[str, Any] = {
         "page": "rewards",
         "rewards_view": view,
-        "rewards_category": category,
+        "rewards_category": legacy_cat,
+        "rewards_categories": clean_cats,
         "rewards_city": _safe_ui_text(city_display, 60),
         "rewards_area_label": _safe_ui_text(area_label, 120),
         "rewards_location_source": location_source,
@@ -2285,12 +3949,28 @@ def _build_rewards_ui_payload(
         "rewards_sample_offers": (_REWARDS_CATALOG_MODE == "sample_demo"),
         "rewards_merchant_ids": merchant_ids[:6],
     }
+    if (
+        location_source == "browser"
+        and isinstance(location_grant_id, int)
+        and not isinstance(location_grant_id, bool)
+    ):
+        payload["rewards_location_grant_id"] = location_grant_id
+    elif location_source in ("spoken", "persona") and isinstance(origin_coords, dict):
+        o_lat = _as_finite_coord(origin_coords.get("lat"), -90.0, 90.0)
+        o_lng = _as_finite_coord(origin_coords.get("lng"), -180.0, 180.0)
+        if o_lat is not None and o_lng is not None:
+            payload["rewards_origin_coords"] = {
+                "lat": _quantize_coord_3dp(o_lat),
+                "lng": _quantize_coord_3dp(o_lng),
+            }
     if selected_merchant_id:
         payload["rewards_selected_merchant_id"] = selected_merchant_id
     if out_of_area_note:
         payload["rewards_out_of_area_note"] = _safe_ui_text(out_of_area_note, 180)
     if items:
         payload["rewards_items"] = items
+    if arrival_leg is not None:
+        payload["rewards_arrival_leg"] = arrival_leg
     if legs is not None:
         payload["rewards_itinerary_legs"] = legs[:5]
     if weather is not None:
@@ -2321,14 +4001,20 @@ def _format_item_entry(
 def _format_travel_phrase(
     duration_minutes: int, mode_api: str, distance_status: str
 ) -> str:
-    """Format spoken walking or driving time cleanly."""
+    """Format spoken walking or driving time cleanly with natural English articles."""
     verb = "drive" if mode_api == "DRIVE" else "walk"
-    prefix = "about a " if distance_status != "live" else "a "
+    dur_str = str(duration_minutes)
+    article = (
+        "an"
+        if (dur_str in ("11", "18") or dur_str.startswith("8"))
+        else "a"
+    )
+    prefix = f"about {article} " if distance_status != "live" else f"{article} "
     return f"{prefix}{duration_minutes}-minute {verb}"
 
 
 def _format_hours_phrase(hours_text: str, hours_status: str, day_label: str = "") -> str:
-    """Format spoken hours clearly distinguishing live-verified vs typical/unconfirmed hours."""
+    """Format natural spoken 12-hour hours clearly distinguishing live-verified vs typical hours."""
     if not day_label:
         day_suffix = ""
     elif day_label == "today":
@@ -2337,9 +4023,10 @@ def _format_hours_phrase(hours_text: str, hours_status: str, day_label: str = ""
         day_suffix = f" on {day_label}"
     if hours_status == "closed":
         return f"closed{day_suffix}"
+    spoken_hours = _format_spoken_hours(hours_text)
     if hours_status == "verified":
-        return f"open {hours_text}{day_suffix}"
-    return f"typical hours {hours_text} (unconfirmed)"
+        return f"open {spoken_hours}{day_suffix}"
+    return f"typical hours {spoken_hours} (unconfirmed)"
 
 
 def _maps_disclosure(has_sources: bool) -> str:
@@ -2350,53 +4037,709 @@ def _maps_disclosure(has_sources: bool) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Intent dispatch and focused domain handlers
+# Conversational-first 4-stage dispatch and focused domain handlers
 # ---------------------------------------------------------------------------
+
+
+def _clear_transient_stage(rewards_st: dict[str, Any]) -> None:
+    """Clear transient multi-turn stage, pending slots, itinerary follow-up flags, and proposed-city state."""
+    rewards_st["stage"] = ""
+    rewards_st["pending_intent"] = ""
+    rewards_st["pending_day"] = ""
+    rewards_st["pending_travel_mode"] = ""
+    rewards_st["pending_categories"] = []
+    rewards_st["pending_proposed_city"] = ""
+    rewards_st["pending_itinerary_extend"] = False
+    rewards_st["pending_itinerary_retry"] = False
+    rewards_st["last_itinerary_day_pref"] = ""
+    rewards_st["last_itinerary_travel_mode"] = ""
+
+
+def _save_pending_slots(
+    rewards_st: dict[str, Any],
+    *,
+    stage: str,
+    intent: str,
+    day: str,
+    travel_mode: str,
+    categories: list[str],
+    proposed_city: str = "",
+) -> None:
+    """Persist recoverable multi-turn intent and slots in rewards_state."""
+    rewards_st["stage"] = stage
+    rewards_st["pending_intent"] = intent
+    rewards_st["pending_day"] = day
+    rewards_st["pending_travel_mode"] = travel_mode
+    rewards_st["pending_categories"] = list(categories)
+    rewards_st["pending_proposed_city"] = proposed_city
+    rewards_st["pending_itinerary_extend"] = False
+    rewards_st["pending_itinerary_retry"] = False
+    context.state["rewards_state"] = rewards_st
+
+
+def _alternative_day_suggestion(day_label: str) -> str:
+    """Suggest only days supported by day_preference (today, saturday, sunday) when all venues are closed."""
+    if day_label == "Saturday":
+        if _resolve_wall_clock_date().weekday() < 5:
+            return "today or Sunday"
+        return "Sunday"
+    return "Saturday"
+
+
+def _origin_coords_for_ui(origin: dict[str, Any]) -> dict[str, float] | None:
+    """Return coarse 3dp origin coordinates ONLY for non-browser origins (never browser GPS)."""
+    if str(origin.get("source") or "") not in ("spoken", "persona"):
+        return None
+    return {
+        "lat": _quantize_coord_3dp(float(origin["lat"])),
+        "lng": _quantize_coord_3dp(float(origin["lng"])),
+    }
+
+
+def _resolve_effective_intent(
+    query: str,
+    pending_intent: str,
+    day_preference: str,
+    stage: str,
+    *,
+    cats_provided: bool = False,
+    pending_itinerary_extend: bool = False,
+) -> str:
+    """Apply explicit intent precedence: explicit query > saved pending_intent > extend > inferred."""
+    if query in ("nearby_offers", "weekend_itinerary"):
+        return query
+    if pending_intent in ("nearby_offers", "weekend_itinerary"):
+        return pending_intent
+    if stage == "itinerary_shown" and pending_itinerary_extend and cats_provided:
+        return "weekend_itinerary"
+    if day_preference in ("saturday", "sunday", "weekend") and stage not in (
+        "offers_shown",
+        "awaiting_categories",
+    ):
+        return "weekend_itinerary"
+    return "nearby_offers"
+
+
+def _handle_location_decline(
+    rewards_st: dict[str, Any],
+    stage: str,
+    eff_intent: str,
+    pre_day: str,
+    pre_mode: str,
+    pre_cats: list[str],
+) -> dict:
+    """Handle location_confirmed='no' at awaiting_location or awaiting_proposed_city while preserving non-location slots."""
+    context.state["unclear_count"] = "0"
+    _save_pending_slots(
+        rewards_st,
+        stage="awaiting_location",
+        intent=eff_intent,
+        day=pre_day,
+        travel_mode=pre_mode,
+        categories=pre_cats,
+        proposed_city="",
+    )
+    if stage == "awaiting_location":
+        rewards_st["override_location"] = {}
+        rewards_st["confirmed_origin_key"] = ""
+        rewards_st["last_overview_ids"] = []
+        context.state["rewards_state"] = rewards_st
+        return {
+            "agent_action": (
+                "No problem. Which UK city, neighbourhood, or postcode are you near? "
+                "You can also tap Use my location on the left if you prefer."
+            )
+        }
+    return {
+        "agent_action": (
+            "No problem. Which UK city, neighbourhood, or postcode would you like to explore instead? "
+            "You can also tap Use my location on the left if you prefer."
+        )
+    }
+
+
+def _handle_bare_confirmation_or_empty(
+    rewards_st: dict[str, Any],
+    stage: str,
+    location_confirmed: str,
+) -> tuple[str, dict | None]:
+    """Handle bare yes/empty turns (declines are handled earlier in _dispatch_rewards)."""
+    if location_confirmed == "yes":
+        if stage == "awaiting_proposed_city":
+            proposed_slug = str(rewards_st.get("pending_proposed_city") or "").strip()
+            if proposed_slug in _REWARDS_CITIES and _city_merchants(proposed_slug):
+                rewards_st["pending_proposed_city"] = ""
+                context.state["rewards_state"] = rewards_st
+                return str(_REWARDS_CITIES[proposed_slug]["display_name"]), None
+            return "", _handle_unclear_in_stage(rewards_st)
+        if stage == "awaiting_location":
+            return "", None
+        return "", _handle_unclear_in_stage(rewards_st)
+
+    return "", _handle_unclear_in_stage(rewards_st)
+
+
+def _sync_origin_change_and_revocation(
+    rewards_st: dict[str, Any],
+    origin: dict[str, Any],
+    city_slug: str,
+) -> tuple[str, bool, list[str]]:
+    """Persist browser revocation reset and origin-change invalidation directly onto rewards_state."""
+    confirmed_origin_key = str(rewards_st.get("confirmed_origin_key") or "")
+    was_browser = (
+        str(rewards_st.get("last_origin_source") or "") == "browser"
+        or confirmed_origin_key.startswith("browser|")
+    )
+    if was_browser and str(origin["source"]) == "persona":
+        confirmed_origin_key = ""
+        rewards_st["confirmed_origin_key"] = ""
+        rewards_st["selected_categories"] = []
+        rewards_st["last_overview_ids"] = []
+        rewards_st["confirmed_day_key"] = ""
+        rewards_st["confirmed_day_preference"] = ""
+        rewards_st["stage"] = ""
+        rewards_st["pending_proposed_city"] = ""
+        rewards_st["pending_itinerary_extend"] = False
+        rewards_st["pending_itinerary_retry"] = False
+        rewards_st["last_itinerary_day_pref"] = ""
+        rewards_st["last_itinerary_travel_mode"] = ""
+        rewards_st["last_origin_source"] = "persona"
+        context.state["rewards_state"] = rewards_st
+
+    cur_origin_key = _origin_key(origin)
+    origin_changed = bool(confirmed_origin_key) and (cur_origin_key != confirmed_origin_key)
+    city_avail_cats = _city_available_categories(city_slug)
+    if origin_changed:
+        rewards_st["last_overview_ids"] = []
+        rewards_st["pending_itinerary_extend"] = False
+        rewards_st["pending_itinerary_retry"] = False
+        rewards_st["last_itinerary_day_pref"] = ""
+        rewards_st["last_itinerary_travel_mode"] = ""
+        saved_cats = _coerce_saved_categories(rewards_st.get("selected_categories"))
+        if (
+            saved_cats
+            and saved_cats != ["all"]
+            and not any(c in city_avail_cats for c in saved_cats)
+        ):
+            rewards_st["selected_categories"] = []
+        context.state["rewards_state"] = rewards_st
+    return cur_origin_key, origin_changed, city_avail_cats
+
+
+def _resolve_effective_slots(
+    rewards_st: dict[str, Any],
+    query: str,
+    eff_intent: str,
+    parsed_cats: list[str],
+    cats_provided: bool,
+    travel_mode: str,
+    day_preference: str,
+    origin_changed: bool,
+) -> tuple[str, str, list[str], list[str]]:
+    """Resolve effective travel mode, day, categories, and valid overview carryover (binding itinerary extend/retry)."""
+    stage = str(rewards_st.get("stage") or "")
+    pending_day = str(rewards_st.get("pending_day") or "")
+    pending_mode = str(rewards_st.get("pending_travel_mode") or "")
+    pending_cats = _coerce_saved_categories(rewards_st.get("pending_categories"))
+    saved_cats = _coerce_saved_categories(rewards_st.get("selected_categories"))
+    confirmed_day_key = str(rewards_st.get("confirmed_day_key") or "")
+    confirmed_day_pref = str(rewards_st.get("confirmed_day_preference") or "")
+    last_itin_day = str(rewards_st.get("last_itinerary_day_pref") or "")
+    last_itin_mode = str(rewards_st.get("last_itinerary_travel_mode") or "")
+    pending_extend = bool(rewards_st.get("pending_itinerary_extend"))
+    pending_retry = bool(rewards_st.get("pending_itinerary_retry"))
+    overview_ids = [
+        str(x)
+        for x in (rewards_st.get("last_overview_ids") or [])
+        if isinstance(x, str)
+    ]
+
+    same_origin_itinerary = (
+        not origin_changed
+        and stage == "itinerary_shown"
+        and eff_intent == "weekend_itinerary"
+    )
+    is_itinerary_extend = (
+        same_origin_itinerary and pending_extend and not query and cats_provided
+    )
+    is_itinerary_retry = (
+        same_origin_itinerary and pending_retry and not cats_provided
+    )
+
+    eff_travel_mode = travel_mode or pending_mode
+    if not eff_travel_mode and (is_itinerary_extend or is_itinerary_retry) and last_itin_mode:
+        eff_travel_mode = last_itin_mode
+
+    eff_day = day_preference or pending_day
+    if not eff_day and (is_itinerary_extend or is_itinerary_retry) and last_itin_day:
+        eff_day = last_itin_day
+    elif (
+        not eff_day
+        and eff_intent == "weekend_itinerary"
+        and stage == "offers_shown"
+        and overview_ids
+        and not origin_changed
+        and confirmed_day_pref
+    ):
+        eff_day = confirmed_day_pref
+
+    resolved_day_key, _, _ = _resolve_target_day(
+        eff_day, for_itinerary=(eff_intent == "weekend_itinerary")
+    )
+    if day_preference and confirmed_day_key and resolved_day_key != confirmed_day_key:
+        overview_ids = []
+        rewards_st["last_overview_ids"] = []
+        context.state["rewards_state"] = rewards_st
+
+    if is_itinerary_extend:
+        if parsed_cats == ["all"] or saved_cats == ["all"]:
+            eff_categories = ["all"]
+        elif parsed_cats:
+            merged = set(saved_cats) | set(parsed_cats)
+            eff_categories = [c for c in _CANONICAL_CATEGORIES if c in merged]
+        else:
+            eff_categories = []
+    elif cats_provided:
+        eff_categories = parsed_cats
+    elif pending_cats:
+        eff_categories = pending_cats
+    elif saved_cats:
+        eff_categories = saved_cats
+    else:
+        eff_categories = []
+
+    prioritized = (
+        overview_ids
+        if (
+            not origin_changed
+            and (not confirmed_day_key or resolved_day_key == confirmed_day_key)
+        )
+        else []
+    )
+    return eff_travel_mode, eff_day, eff_categories, prioritized
 
 
 def _dispatch_rewards(
     rewards_st: dict[str, Any],
     query: str,
-    category: str,
+    categories_raw: str,
     location_override: str,
+    location_confirmed: str,
     travel_mode: str,
     day_preference: str,
     merchant_name: str,
 ) -> dict:
-    """Resolve slot defaults and dispatch a local rewards request."""
-    effective = query
-    if not effective:
-        if merchant_name:
-            effective = "merchant_details"
-        elif day_preference in ("saturday", "sunday", "weekend"):
-            effective = "weekend_itinerary"
-        elif category or location_override or travel_mode:
-            effective = "nearby_offers"
-
-    if effective == "source_info":
+    """Run explicit precedence dispatch and the 4-stage conversational discovery state machine."""
+    # Step 0: Immediate non-discovery intents (never blocked by Stage 1 or Stage 2 prompts).
+    if query == "source_info":
         context.state["unclear_count"] = "0"
         return _handle_source_info()
-    if effective == "nearby_offers":
-        context.state["unclear_count"] = "0"
-        return _handle_nearby_offers(
-            rewards_st, category or "all", location_override, travel_mode, day_preference
-        )
-    if effective == "weekend_itinerary":
-        context.state["unclear_count"] = "0"
-        return _handle_weekend_itinerary(
-            rewards_st, location_override, travel_mode, day_preference
-        )
-    if effective == "merchant_details":
+    if query == "merchant_details" or merchant_name:
         context.state["unclear_count"] = "0"
         return _handle_merchant_details(
             rewards_st, merchant_name, location_override, travel_mode, day_preference
         )
-    return _handle_unclear()
+
+    stage = str(rewards_st.get("stage") or "")
+    parsed_cats, cats_provided = _parse_categories_arg(categories_raw)
+    has_other_slot = bool(
+        query or cats_provided or location_override or travel_mode or day_preference
+    )
+
+    pending_intent = str(rewards_st.get("pending_intent") or "")
+    pending_day = str(rewards_st.get("pending_day") or "")
+    pending_mode = str(rewards_st.get("pending_travel_mode") or "")
+    pending_cats = _coerce_saved_categories(rewards_st.get("pending_categories"))
+    eff_intent = _resolve_effective_intent(
+        query,
+        pending_intent,
+        day_preference,
+        stage,
+        cats_provided=cats_provided,
+        pending_itinerary_extend=bool(rewards_st.get("pending_itinerary_extend")),
+    )
+    pre_day = day_preference or pending_day
+    pre_mode = travel_mode or pending_mode
+    pre_cats = parsed_cats if cats_provided else pending_cats
+
+    effective_override = location_override
+    if (
+        location_confirmed == "no"
+        and not effective_override
+        and stage in ("awaiting_location", "awaiting_proposed_city")
+    ):
+        return _handle_location_decline(
+            rewards_st, stage, eff_intent, pre_day, pre_mode, pre_cats
+        )
+    if not has_other_slot:
+        proposed_override, immediate = _handle_bare_confirmation_or_empty(
+            rewards_st, stage, location_confirmed
+        )
+        if immediate is not None:
+            return immediate
+        if proposed_override:
+            effective_override = proposed_override
+    elif (
+        location_confirmed == "yes"
+        and not effective_override
+        and stage == "awaiting_proposed_city"
+    ):
+        proposed_slug = str(rewards_st.get("pending_proposed_city") or "").strip()
+        if proposed_slug in _REWARDS_CITIES and _city_merchants(proposed_slug):
+            rewards_st["pending_proposed_city"] = ""
+            context.state["rewards_state"] = rewards_st
+            effective_override = str(_REWARDS_CITIES[proposed_slug]["display_name"])
+
+    mode_api = "DRIVE" if pre_mode == "driving" else "WALK"
+
+    origin, geo_sources, err_msg = _resolve_origin(effective_override, rewards_st)
+    if err_msg or origin is None:
+        _save_pending_slots(
+            rewards_st,
+            stage="awaiting_location",
+            intent=eff_intent,
+            day=pre_day,
+            travel_mode=pre_mode,
+            categories=pre_cats,
+        )
+        return {"agent_action": err_msg}
+
+    if float(origin["nearest_dist_m"]) > _OUT_OF_AREA_METERS:
+        context.state["unclear_count"] = "0"
+        return _handle_out_of_area(
+            rewards_st,
+            origin,
+            geo_sources,
+            eff_intent,
+            pre_day,
+            pre_mode,
+            pre_cats,
+            mode_api,
+        )
+
+    city_slug = str(origin["city_slug"])
+    if not _city_merchants(city_slug):
+        context.state["unclear_count"] = "0"
+        return _handle_zero_merchant_city(
+            rewards_st,
+            origin,
+            geo_sources,
+            eff_intent,
+            pre_day,
+            pre_mode,
+            pre_cats,
+            mode_api,
+        )
+
+    cur_origin_key, origin_changed, city_avail_cats = _sync_origin_change_and_revocation(
+        rewards_st, origin, city_slug
+    )
+    eff_travel_mode, eff_day, eff_categories, prioritized = _resolve_effective_slots(
+        rewards_st,
+        query,
+        eff_intent,
+        parsed_cats,
+        cats_provided,
+        travel_mode,
+        day_preference,
+        origin_changed,
+    )
+
+    confirmed_origin_key = str(rewards_st.get("confirmed_origin_key") or "")
+    cur_stage = str(rewards_st.get("stage") or "")
+    location_answered = (
+        bool(effective_override)
+        or str(origin["source"]) == "browser"
+        or (cur_stage == "awaiting_location" and location_confirmed == "yes")
+        or (bool(confirmed_origin_key) and confirmed_origin_key == cur_origin_key)
+    )
+    if not location_answered:
+        context.state["unclear_count"] = "0"
+        return _handle_location_prompt(
+            rewards_st, origin, eff_intent, eff_day, eff_travel_mode, pre_cats
+        )
+
+    # Persist confirmed_origin_key immediately upon passing Stage 1 so multi-turn follow-ups never loop back.
+    rewards_st["confirmed_origin_key"] = cur_origin_key
+    rewards_st["last_origin_source"] = str(origin["source"])
+    rewards_st["pending_proposed_city"] = ""
+    context.state["rewards_state"] = rewards_st
+
+    if not eff_categories:
+        context.state["unclear_count"] = "0"
+        return _handle_category_prompt(
+            rewards_st,
+            origin,
+            geo_sources,
+            eff_intent,
+            eff_day,
+            eff_travel_mode,
+            city_avail_cats,
+            unrecognised_category=cats_provided,
+        )
+
+    if eff_categories == ["all"]:
+        active_filter_cats: list[str] = []
+    else:
+        valid_cats = [c for c in eff_categories if c in city_avail_cats]
+        if not valid_cats:
+            context.state["unclear_count"] = "0"
+            return _handle_unavailable_categories(
+                rewards_st,
+                origin,
+                geo_sources,
+                eff_intent,
+                eff_day,
+                eff_travel_mode,
+                eff_categories,
+                city_avail_cats,
+            )
+        active_filter_cats = valid_cats
+        eff_categories = valid_cats
+
+    # Execution branch: both location and categories confirmed -> branch BEFORE Stage 3.
+    context.state["unclear_count"] = "0"
+    rewards_st["selected_categories"] = list(eff_categories)
+    rewards_st["pending_intent"] = ""
+    rewards_st["pending_day"] = ""
+    rewards_st["pending_travel_mode"] = ""
+    rewards_st["pending_categories"] = []
+    rewards_st["pending_proposed_city"] = ""
+    context.state["rewards_state"] = rewards_st
+
+    if eff_intent == "weekend_itinerary":
+        return _handle_weekend_itinerary(
+            rewards_st,
+            origin,
+            geo_sources,
+            active_filter_cats,
+            eff_travel_mode,
+            eff_day,
+            prioritized,
+        )
+    return _handle_nearby_offers(
+        rewards_st,
+        origin,
+        geo_sources,
+        active_filter_cats,
+        eff_travel_mode,
+        eff_day,
+    )
+
+
+def _handle_location_prompt(
+    rewards_st: dict[str, Any],
+    origin: dict[str, Any],
+    eff_intent: str,
+    eff_day: str,
+    eff_travel_mode: str,
+    pending_cats: list[str],
+) -> dict:
+    """Stage 1: Preview default city on screen and confirm the caller's UK area."""
+    city_slug = str(origin["city_slug"])
+    city_meta = _REWARDS_CITIES[city_slug]
+    rewards_st["stage"] = "awaiting_location"
+    rewards_st["pending_intent"] = eff_intent
+    rewards_st["pending_day"] = eff_day
+    rewards_st["pending_travel_mode"] = eff_travel_mode
+    rewards_st["pending_categories"] = list(pending_cats)
+    rewards_st["last_origin_source"] = str(origin["source"])
+    context.state["rewards_state"] = rewards_st
+
+    _emit_ui_view(
+        _build_rewards_ui_payload(
+            view="nearby",
+            categories=[],
+            city_display=str(city_meta["display_name"]),
+            area_label=str(origin["area_label"]),
+            location_source=str(origin["source"]),
+            location_grant_id=_coerce_grant_id(origin.get("grant_id")),
+            origin_coords=_origin_coords_for_ui(origin),
+            mode_api="DRIVE" if eff_travel_mode == "driving" else "WALK",
+            merchant_ids=[
+                str(m["id"]) for m in _city_merchants(city_slug)[:_MAX_NEARBY_CANDIDATES]
+            ],
+        )
+    )
+    return {
+        "agent_action": (
+            f"I can check your Cloudbank local rewards. Are you around {origin['area_label']} today, "
+            "or somewhere else in the UK? You can also tap Use my location on the left if you prefer."
+        )
+    }
+
+
+def _handle_category_prompt(
+    rewards_st: dict[str, Any],
+    origin: dict[str, Any],
+    geo_sources: list[dict[str, str]],
+    eff_intent: str,
+    eff_day: str,
+    eff_travel_mode: str,
+    available_cats: list[str],
+    *,
+    unrecognised_category: bool = False,
+) -> dict:
+    """Stage 2: Update Rewards UI for the confirmed area and suggest available city categories."""
+    city_slug = str(origin["city_slug"])
+    city_meta = _REWARDS_CITIES[city_slug]
+    rewards_st["stage"] = "awaiting_categories"
+    rewards_st["pending_intent"] = eff_intent
+    rewards_st["pending_day"] = eff_day
+    rewards_st["pending_travel_mode"] = eff_travel_mode
+    rewards_st["pending_categories"] = []
+    context.state["rewards_state"] = rewards_st
+
+    _emit_ui_view(
+        _build_rewards_ui_payload(
+            view="itinerary" if eff_intent == "weekend_itinerary" else "nearby",
+            categories=[],
+            city_display=str(city_meta["display_name"]),
+            area_label=str(origin["area_label"]),
+            location_source=str(origin["source"]),
+            location_grant_id=_coerce_grant_id(origin.get("grant_id")),
+            origin_coords=_origin_coords_for_ui(origin),
+            mode_api="DRIVE" if eff_travel_mode == "driving" else "WALK",
+            merchant_ids=[
+                str(m["id"]) for m in _city_merchants(city_slug)[:_MAX_NEARBY_CANDIDATES]
+            ],
+            sources=geo_sources,
+        )
+    )
+    cats_text = _format_categories_display_list(available_cats)
+    itinerary_hint = (
+        " for your walking itinerary" if eff_intent == "weekend_itinerary" else ""
+    )
+    if unrecognised_category:
+        return {
+            "agent_action": (
+                f"I do not have that category listed in {origin['area_label']}. "
+                f"Locally we have {cats_text}. You can pick one, combine a few, or say all."
+                f"{_maps_disclosure(bool(geo_sources))}"
+            )
+        }
+    return {
+        "agent_action": (
+            f"Great, I have set your area to {origin['area_label']}. "
+            f"Which categories are you interested in{itinerary_hint}? "
+            f"Locally we have {cats_text}. You can pick one, combine a few, or say all."
+            f"{_maps_disclosure(bool(geo_sources))}"
+        )
+    }
+
+
+def _handle_unavailable_categories(
+    rewards_st: dict[str, Any],
+    origin: dict[str, Any],
+    geo_sources: list[dict[str, str]],
+    eff_intent: str,
+    eff_day: str,
+    eff_travel_mode: str,
+    requested_cats: list[str],
+    available_cats: list[str],
+) -> dict:
+    """Report cleanly when requested canonical categories have zero venues in the active city."""
+    city_slug = str(origin["city_slug"])
+    city_meta = _REWARDS_CITIES[city_slug]
+    rewards_st["stage"] = "awaiting_categories"
+    rewards_st["pending_intent"] = eff_intent
+    rewards_st["pending_day"] = eff_day
+    rewards_st["pending_travel_mode"] = eff_travel_mode
+    rewards_st["pending_categories"] = []
+    context.state["rewards_state"] = rewards_st
+
+    _emit_ui_view(
+        _build_rewards_ui_payload(
+            view="nearby",
+            categories=requested_cats,
+            city_display=str(city_meta["display_name"]),
+            area_label=str(origin["area_label"]),
+            location_source=str(origin["source"]),
+            location_grant_id=_coerce_grant_id(origin.get("grant_id")),
+            origin_coords=_origin_coords_for_ui(origin),
+            mode_api="DRIVE" if eff_travel_mode == "driving" else "WALK",
+            merchant_ids=[],
+            sources=geo_sources,
+        )
+    )
+    req_label = _format_categories_spoken_list(requested_cats)
+    avail_text = _format_categories_display_list(available_cats)
+    return {
+        "agent_action": (
+            f"There are no participating {req_label} listed in {city_meta['display_name']} right now. "
+            f"Locally we have {avail_text}. Which would you like to explore, or would you like to see all?"
+            f"{_maps_disclosure(bool(geo_sources))}"
+        )
+    }
+
+
+def _handle_zero_merchant_city(
+    rewards_st: dict[str, Any],
+    origin: dict[str, Any],
+    geo_sources: list[dict[str, str]],
+    eff_intent: str,
+    eff_day: str,
+    eff_travel_mode: str,
+    pending_cats: list[str],
+    mode_api: str,
+) -> dict:
+    """Immediately report when a valid catalogue city currently lists zero participating offers."""
+    city_slug = str(origin["city_slug"])
+    city_meta = _REWARDS_CITIES[city_slug]
+    nearest_slug, _ = _nearest_city(
+        float(origin["lat"]), float(origin["lng"]), require_merchants=True
+    )
+    nearest_name = str(_REWARDS_CITIES[nearest_slug]["display_name"])
+    has_alternative = nearest_slug != city_slug and bool(_city_merchants(nearest_slug))
+    _save_pending_slots(
+        rewards_st,
+        stage="awaiting_proposed_city" if has_alternative else "awaiting_location",
+        intent=eff_intent,
+        day=eff_day,
+        travel_mode=eff_travel_mode,
+        categories=pending_cats,
+        proposed_city=nearest_slug if has_alternative else "",
+    )
+    note = (
+        f"No participating partners listed in {city_meta['display_name']} right now. "
+        f"Nearest participating city: {nearest_name}."
+    )
+    _emit_ui_view(
+        _build_rewards_ui_payload(
+            view="itinerary" if eff_intent == "weekend_itinerary" else "nearby",
+            categories=[],
+            city_display=str(city_meta["display_name"]),
+            area_label=str(origin["area_label"]),
+            location_source=str(origin["source"]),
+            location_grant_id=_coerce_grant_id(origin.get("grant_id")),
+            origin_coords=_origin_coords_for_ui(origin),
+            mode_api=mode_api,
+            merchant_ids=[],
+            sources=geo_sources,
+            out_of_area_note=note,
+        )
+    )
+    if has_alternative:
+        return {
+            "agent_action": (
+                f"There are no participating Cloudbank local offers listed in {city_meta['display_name']} right now. "
+                f"The closest participating city with offers is {nearest_name}. "
+                f"Would you like to explore local offers in {nearest_name} instead?{_maps_disclosure(bool(geo_sources))}"
+            )
+        }
+    return {
+        "agent_action": (
+            f"There are no participating Cloudbank local offers listed in {city_meta['display_name']} right now."
+            f"{_maps_disclosure(bool(geo_sources))}"
+        )
+    }
 
 
 def _handle_source_info() -> dict:
     """Explain offer catalogue provenance and Google Maps live enrichment clearly."""
-    disc_range = _discount_range_text()
+    summary_kind, spoken_summary = _catalogue_spoken_summary(
+        _REWARDS_MERCHANTS, _REWARDS_CATALOG_MODE
+    )
     cities_phrase = _participating_cities_phrase()
     current_ui = dict(context.state.get("ui_view_state") or {})
     if current_ui.get("page") != "rewards":
@@ -2405,16 +4748,19 @@ def _handle_source_info() -> dict:
         _emit_ui_view(
             _build_rewards_ui_payload(
                 view="nearby",
-                category="all",
+                categories=[],
                 city_display=str(city_meta["display_name"]),
                 area_label=str(city_meta["area_label"]),
                 location_source="persona",
+                origin_coords={
+                    "lat": _quantize_coord_3dp(float(city_meta["center_lat"])),
+                    "lng": _quantize_coord_3dp(float(city_meta["center_lng"])),
+                },
                 mode_api="WALK",
                 merchant_ids=[
                     str(m["id"])
-                    for m in _REWARDS_MERCHANTS
-                    if m["city"] == default_slug
-                ][:_MAX_CANDIDATES],
+                    for m in _city_merchants(default_slug)[:_MAX_NEARBY_CANDIDATES]
+                ],
             )
         )
 
@@ -2432,39 +4778,78 @@ def _handle_source_info() -> dict:
     )
 
     if _REWARDS_CATALOG_MODE == "sample_demo":
-        return {
-            "agent_action": (
-                f"These {disc_range} Cloudbank local rewards across {cities_phrase} are demo sample "
-                f"partner offers built for this preview. {maps_links_clause}"
+        if summary_kind == "only_discount":
+            lead = (
+                f"These {spoken_summary} Cloudbank local rewards across {cities_phrase} "
+                "are demo sample partner offers built for this preview."
             )
-        }
-    return {
-        "agent_action": (
-            f"These {disc_range} discounts come from Cloudbank's local partner rewards programme "
-            f"across {cities_phrase}. {maps_links_clause}"
+        elif summary_kind == "only_cashback":
+            lead = (
+                f"These {spoken_summary} cashback Cloudbank local rewards across {cities_phrase} "
+                "are demo sample partner offers built for this preview."
+            )
+        else:
+            lead = (
+                f"These Cloudbank local rewards across {cities_phrase} ({spoken_summary}) "
+                "are demo sample partner offers built for this preview."
+            )
+        return {"agent_action": f"{lead} {maps_links_clause}"}
+
+    if summary_kind == "only_discount":
+        lead = (
+            f"These {spoken_summary} discounts come from Cloudbank's local partner "
+            f"rewards programme across {cities_phrase}."
         )
-    }
+    elif summary_kind == "only_cashback":
+        lead = (
+            f"These {spoken_summary} cashback offers come from Cloudbank's local partner "
+            f"rewards programme across {cities_phrase}."
+        )
+    else:
+        lead = (
+            f"These local partner offers ({spoken_summary}) come from Cloudbank's local "
+            f"partner rewards programme across {cities_phrase}."
+        )
+    return {"agent_action": f"{lead} {maps_links_clause}"}
 
 
 def _handle_out_of_area(
+    rewards_st: dict[str, Any],
     origin: dict[str, Any],
     geo_sources: list[dict[str, str]],
-    view: str,
-    category: str,
+    eff_intent: str,
+    eff_day: str,
+    eff_travel_mode: str,
+    pending_cats: list[str],
     mode_api: str,
 ) -> dict:
-    """Emit out-of-area Rewards screen and offer nearest participating city."""
-    nearest_slug = str(origin["city_slug"])
+    """Emit out-of-area Rewards screen and record proposed nearest city for explicit yes/no resolution."""
+    nearest_slug, _ = _nearest_city(
+        float(origin["lat"]), float(origin["lng"]), require_merchants=True
+    )
     nearest_name = str(_REWARDS_CITIES[nearest_slug]["display_name"])
+    has_alt = bool(_city_merchants(nearest_slug))
+    _save_pending_slots(
+        rewards_st,
+        stage="awaiting_proposed_city" if has_alt else "awaiting_location",
+        intent=eff_intent,
+        day=eff_day,
+        travel_mode=eff_travel_mode,
+        categories=pending_cats,
+        proposed_city=nearest_slug if has_alt else "",
+    )
     area_label = str(origin["area_label"])
     note = f"No participating partners near {area_label} yet. Nearest participating city: {nearest_name}."
+    ui_cats = [c for c in pending_cats if c in _CATEGORY_DISPLAY_NAMES]
     _emit_ui_view(
         _build_rewards_ui_payload(
-            view=view,
-            category=category,
+            view="itinerary" if eff_intent == "weekend_itinerary" else "nearby",
+            categories=ui_cats,
             city_display=nearest_name,
             area_label=area_label,
             location_source=str(origin["source"]),
+            location_grant_id=_coerce_grant_id(origin.get("grant_id")),
+            origin_coords=_origin_coords_for_ui(origin),
             mode_api=mode_api,
             merchant_ids=[],
             sources=geo_sources,
@@ -2481,13 +4866,18 @@ def _handle_out_of_area(
 
 
 def _select_nearby_candidates(
-    city_slug: str, category: str, day_key: str, o_lat: float, o_lng: float
+    city_slug: str,
+    filter_cats: list[str],
+    day_key: str,
+    o_lat: float,
+    o_lng: float,
 ) -> list[dict[str, Any]]:
-    """Rank up to 4 city candidates: catalogue-open first, filling remaining slots with fallback-closed."""
+    """Rank up to 6 city candidates: catalogue-open first, filling remaining slots with fallback-closed."""
+    cat_set = set(filter_cats)
     matching = [
         m
         for m in _REWARDS_MERCHANTS
-        if m["city"] == city_slug and (category == "all" or m["category"] == category)
+        if m["city"] == city_slug and (not cat_set or m["category"] in cat_set)
     ]
     open_cands = [
         m
@@ -2505,53 +4895,33 @@ def _select_nearby_candidates(
     closed_cands.sort(
         key=lambda m: _haversine_meters(o_lat, o_lng, float(m["lat"]), float(m["lng"]))
     )
-    return (open_cands + closed_cands)[:_MAX_CANDIDATES]
+    return (open_cands + closed_cands)[:_MAX_NEARBY_CANDIDATES]
 
 
 def _handle_nearby_offers(
     rewards_st: dict[str, Any],
-    category: str,
-    location_override: str,
+    origin: dict[str, Any],
+    geo_sources: list[dict[str, str]],
+    filter_cats: list[str],
     travel_mode: str,
     day_preference: str,
 ) -> dict:
-    """Find up to 4 open participating venues nearby using the shared async batch pipeline."""
+    """Stage 3: Find up to 6 open matching venues, update UI, and offer details or walking itinerary."""
     mode_api = "DRIVE" if travel_mode == "driving" else "WALK"
-    origin, geo_sources, err_msg = _resolve_origin(location_override, rewards_st)
-    if err_msg or origin is None:
-        return {"agent_action": err_msg}
-    if float(origin["nearest_dist_m"]) > _OUT_OF_AREA_METERS:
-        return _handle_out_of_area(origin, geo_sources, "nearby", category, mode_api)
+    rewards_st["pending_itinerary_extend"] = False
+    rewards_st["pending_itinerary_retry"] = False
+    context.state["rewards_state"] = rewards_st
 
+    o_lat3 = _quantize_coord_3dp(float(origin["lat"]))
+    o_lng3 = _quantize_coord_3dp(float(origin["lng"]))
     day_key, target_date, day_label = _resolve_target_day(
         day_preference, for_itinerary=False
     )
     city_slug = str(origin["city_slug"])
     city_meta = _REWARDS_CITIES[city_slug]
     selected = _select_nearby_candidates(
-        city_slug, category, day_key, float(origin["lat"]), float(origin["lng"])
+        city_slug, filter_cats, day_key, o_lat3, o_lng3
     )
-
-    if not selected:
-        _emit_ui_view(
-            _build_rewards_ui_payload(
-                view="nearby",
-                category=category,
-                city_display=str(city_meta["display_name"]),
-                area_label=str(origin["area_label"]),
-                location_source=str(origin["source"]),
-                mode_api=mode_api,
-                merchant_ids=[],
-                sources=geo_sources,
-            )
-        )
-        cat_label = _CATEGORY_LABELS.get(category, "local businesses")
-        return {
-            "agent_action": (
-                f"There are no participating {cat_label} listed in {city_meta['display_name']} right now. "
-                f"Would you like to see all participating categories in the city?{_maps_disclosure(bool(geo_sources))}"
-            )
-        }
 
     specs: list[tuple[str, str, dict[str, Any]]] = []
     for m in selected:
@@ -2562,8 +4932,8 @@ def _handle_nearby_offers(
                 f"route:{mid}",
                 "compute_routes",
                 _build_route_request(
-                    float(origin["lat"]),
-                    float(origin["lng"]),
+                    o_lat3,
+                    o_lng3,
                     float(m["lat"]),
                     float(m["lng"]),
                     mode_api,
@@ -2581,14 +4951,13 @@ def _handle_nearby_offers(
     for m in selected:
         mid = str(m["id"])
         p_info = _verify_place_match(m, batch.get(f"place:{mid}"), target_date, day_key)
-        # Keep attribution even when a live check confirms the venue is closed.
         _add_source(sources, seen_uris, p_info["source"])
         if p_info["hours_status"] == "closed":
             closed_names.append(str(m["name"]))
             continue
 
         approx_m = _approx_distance_meters(
-            float(origin["lat"]), float(origin["lng"]), float(m["lat"]), float(m["lng"])
+            o_lat3, o_lng3, float(m["lat"]), float(m["lng"])
         )
         r_info = _parse_route_result(
             batch.get(f"route:{mid}"),
@@ -2605,32 +4974,58 @@ def _handle_nearby_offers(
     enriched.sort(key=lambda pair: pair[1]["distance_meters"])
     full_outage = attempted > 0 and failed == attempted
     partial_outage = 0 < failed < attempted
+    open_ids = [str(m["id"]) for m, _ in enriched]
+
     _emit_ui_view(
         _build_rewards_ui_payload(
             view="nearby",
-            category=category,
+            categories=filter_cats,
             city_display=str(city_meta["display_name"]),
             area_label=str(origin["area_label"]),
             location_source=str(origin["source"]),
+            location_grant_id=_coerce_grant_id(origin.get("grant_id")),
+            origin_coords=_origin_coords_for_ui(origin),
             mode_api=mode_api,
-            merchant_ids=[str(m["id"]) for m, _ in enriched],
+            merchant_ids=open_ids,
             items={str(m["id"]): item for m, item in enriched},
             sources=sources,
         )
     )
 
     if not enriched:
+        rewards_st["last_overview_ids"] = []
+        _save_pending_slots(
+            rewards_st,
+            stage="awaiting_categories",
+            intent="nearby_offers",
+            day=day_preference,
+            travel_mode=travel_mode,
+            categories=[],
+        )
         closed_clause = f" ({', '.join(closed_names[:2])})" if closed_names else ""
-        cat_label = _CATEGORY_LABELS.get(category, "participating venues")
+        cat_label = _format_categories_spoken_list(filter_cats)
+        alt_day = _alternative_day_suggestion(day_label)
         return {
             "agent_action": (
                 f"Participating {cat_label} near {origin['area_label']}{closed_clause} are closed on "
-                f"{day_label}. Would you like to check Saturday instead, or look at another category?"
+                f"{day_label}. Would you like to check {alt_day} instead, or look at another category?"
                 f"{_maps_disclosure(bool(sources))}"
             )
         }
 
-    top_items = enriched[:3]
+    rewards_st["stage"] = "offers_shown"
+    rewards_st["last_overview_ids"] = open_ids
+    rewards_st["confirmed_day_key"] = day_key
+    rewards_st["confirmed_day_preference"] = day_preference or (
+        "today" if day_key == "weekday" else day_key
+    )
+    rewards_st["pending_itinerary_extend"] = False
+    rewards_st["pending_itinerary_retry"] = False
+    rewards_st["last_itinerary_day_pref"] = ""
+    rewards_st["last_itinerary_travel_mode"] = ""
+    context.state["rewards_state"] = rewards_st
+
+    top_items = enriched[:4]
     all_verified = all(item["hours_status"] == "verified" for _, item in top_items)
     status_verb = "open" if all_verified else "listed"
     highlights = [
@@ -2655,7 +5050,7 @@ def _handle_nearby_offers(
         for p in (
             outage_note,
             _maps_disclosure(bool(sources)).strip(),
-            "Would you like me to turn these into a weekend walking itinerary?",
+            "Would you like more details on any of these offers, or shall I turn them into a walking itinerary?",
         )
         if p
     ]
@@ -2668,9 +5063,22 @@ def _handle_nearby_offers(
     }
 
 
-def _select_itinerary_stops(city_slug: str, day_key: str) -> list[dict[str, Any]]:
-    """Choose up to 4 ordered stops across slots, preferring catalogue-open venues."""
-    city_merchants = [m for m in _REWARDS_MERCHANTS if m["city"] == city_slug]
+def _select_itinerary_stops(
+    city_slug: str,
+    selected_categories: list[str],
+    day_key: str,
+    prioritized_ids: list[str] | None = None,
+    merchants: tuple[dict[str, Any], ...] | list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Deterministically choose up to 4 stops matching selected_categories with slot + catalogue ordering."""
+    pool_src = _REWARDS_MERCHANTS if merchants is None else merchants
+    cat_index = {str(m["id"]): idx for idx, m in enumerate(pool_src)}
+    filter_set = {c for c in selected_categories if c in _CATEGORY_DISPLAY_NAMES}
+    city_merchants = [
+        m
+        for m in pool_src
+        if m["city"] == city_slug and (not filter_set or m["category"] in filter_set)
+    ]
     city_open = [
         m
         for m in city_merchants
@@ -2681,94 +5089,113 @@ def _select_itinerary_stops(city_slug: str, day_key: str) -> list[dict[str, Any]
         for m in city_merchants
         if str(m["fallback_hours_by_day"][day_key]).lower() == "closed"
     ]
-    stops: list[dict[str, Any]] = []
-    used_ids: set[str] = set()
-    for slot in _ITINERARY_SLOTS:
-        for m in city_open:
-            if m["itinerary_slot"] == slot and str(m["id"]) not in used_ids:
-                stops.append(m)
-                used_ids.add(str(m["id"]))
+
+    if not city_open:
+        stops = list(city_closed[:_MAX_ITINERARY_STOPS])
+    else:
+        open_by_id = {str(m["id"]): m for m in city_open}
+        prio_list: list[dict[str, Any]] = []
+        prio_seen: set[str] = set()
+        for mid in prioritized_ids or []:
+            if mid in open_by_id and mid not in prio_seen:
+                prio_list.append(open_by_id[mid])
+                prio_seen.add(mid)
+        other_list = [m for m in city_open if str(m["id"]) not in prio_seen]
+
+        stops = []
+        used_ids: set[str] = set()
+        # Pass 1: distinct slots from prioritized overview stops.
+        for slot in _ITINERARY_SLOTS:
+            for m in prio_list:
+                mid = str(m["id"])
+                if m["itinerary_slot"] == slot and mid not in used_ids:
+                    stops.append(m)
+                    used_ids.add(mid)
+                    break
+        # Pass 2: remaining prioritized overview stops up to 4.
+        for m in prio_list:
+            if len(stops) >= _MAX_ITINERARY_STOPS:
                 break
-    for m in city_open:
-        if len(stops) >= _MAX_CANDIDATES:
-            break
-        if str(m["id"]) not in used_ids:
-            stops.append(m)
-            used_ids.add(str(m["id"]))
-    # If all venues in a sparse city look closed in fallback data, still check live Maps within budget.
-    if not stops:
-        stops = city_closed[:_MAX_CANDIDATES]
+            mid = str(m["id"])
+            if mid not in used_ids:
+                stops.append(m)
+                used_ids.add(mid)
+        # Pass 3: fill unused itinerary slots from other open matching-category venues.
+        used_slots = {str(m["itinerary_slot"]) for m in stops}
+        for slot in _ITINERARY_SLOTS:
+            if len(stops) >= _MAX_ITINERARY_STOPS:
+                break
+            if slot in used_slots:
+                continue
+            for m in other_list:
+                mid = str(m["id"])
+                if m["itinerary_slot"] == slot and mid not in used_ids:
+                    stops.append(m)
+                    used_ids.add(mid)
+                    used_slots.add(slot)
+                    break
+        # Pass 4: fill remaining seats in deterministic catalogue order.
+        for m in other_list:
+            if len(stops) >= _MAX_ITINERARY_STOPS:
+                break
+            mid = str(m["id"])
+            if mid not in used_ids:
+                stops.append(m)
+                used_ids.add(mid)
+
     slot_rank = {slot: idx for idx, slot in enumerate(_ITINERARY_SLOTS)}
-    stops.sort(key=lambda m: slot_rank.get(str(m.get("itinerary_slot") or ""), 99))
-    return stops[:_MAX_CANDIDATES]
-
-
-def _handle_weekend_itinerary(
-    rewards_st: dict[str, Any],
-    location_override: str,
-    travel_mode: str,
-    day_preference: str,
-) -> dict:
-    """Build an ordered 3-4 stop day-out itinerary with street polylines and weather."""
-    mode_api = "DRIVE" if travel_mode == "driving" else "WALK"
-    origin, geo_sources, err_msg = _resolve_origin(location_override, rewards_st)
-    if err_msg or origin is None:
-        return {"agent_action": err_msg}
-    if float(origin["nearest_dist_m"]) > _OUT_OF_AREA_METERS:
-        return _handle_out_of_area(origin, geo_sources, "itinerary", "all", mode_api)
-
-    day_key, target_date, day_label = _resolve_target_day(
-        day_preference, for_itinerary=True
+    stops.sort(
+        key=lambda m: (
+            slot_rank.get(str(m.get("itinerary_slot") or ""), 99),
+            cat_index.get(str(m["id"]), 9999),
+        )
     )
-    city_slug = str(origin["city_slug"])
-    city_meta = _REWARDS_CITIES[city_slug]
-    stops = _select_itinerary_stops(city_slug, day_key)
+    return stops[:_MAX_ITINERARY_STOPS]
 
+
+def _build_itinerary_route_specs(
+    o_lat3: float,
+    o_lng3: float,
+    stops: list[dict[str, Any]],
+    mode_api: str,
+    *,
+    include_arrival: bool = True,
+    skip_leg_keys: set[str] | None = None,
+) -> list[tuple[str, str, dict[str, Any]]]:
+    """Build ordered WALK arrival + optional DRIVE arrival + inter-stop WALK compute_routes specs."""
+    specs: list[tuple[str, str, dict[str, Any]]] = []
     if not stops:
-        _emit_ui_view(
-            _build_rewards_ui_payload(
-                view="itinerary",
-                category="all",
-                city_display=str(city_meta["display_name"]),
-                area_label=str(origin["area_label"]),
-                location_source=str(origin["source"]),
-                mode_api=mode_api,
-                merchant_ids=[],
-                sources=geo_sources,
-            )
-        )
-        return {
-            "agent_action": (
-                f"There are no participating businesses listed in {city_meta['display_name']} right now. "
-                f"Would you like to check another city?{_maps_disclosure(bool(geo_sources))}"
-            )
-        }
-
-    # Build one batch for Hop 2: stop places + arrival route + walking legs + weather.
-    specs: list[tuple[str, str, dict[str, Any]]] = [
-        (f"place:{m['id']}", "search_places", _build_place_search_request(m))
-        for m in stops
-    ]
-    first_stop = stops[0]
-    specs.append(
-        (
-            "arrival",
-            "compute_routes",
-            _build_route_request(
-                float(origin["lat"]),
-                float(origin["lng"]),
-                float(first_stop["lat"]),
-                float(first_stop["lng"]),
-                mode_api,
-                False,
-            ),
-        )
-    )
-    for idx in range(len(stops) - 1):
-        src_m, dst_m = stops[idx], stops[idx + 1]
+        return specs
+    if include_arrival:
+        first = stops[0]
         specs.append(
             (
-                f"leg:{src_m['id']}:{dst_m['id']}",
+                "arrival_walk",
+                "compute_routes",
+                _build_route_request(
+                    o_lat3, o_lng3, float(first["lat"]), float(first["lng"]), "WALK", True
+                ),
+            )
+        )
+        if mode_api == "DRIVE":
+            specs.append(
+                (
+                    "arrival_drive",
+                    "compute_routes",
+                    _build_route_request(
+                        o_lat3, o_lng3, float(first["lat"]), float(first["lng"]), "DRIVE", False
+                    ),
+                )
+            )
+    excluded = skip_leg_keys or set()
+    for idx in range(len(stops) - 1):
+        src_m, dst_m = stops[idx], stops[idx + 1]
+        leg_key = f"leg:{src_m['id']}:{dst_m['id']}"
+        if leg_key in excluded:
+            continue
+        specs.append(
+            (
+                leg_key,
                 "compute_routes",
                 _build_route_request(
                     float(src_m["lat"]),
@@ -2780,65 +5207,117 @@ def _handle_weekend_itinerary(
                 ),
             )
         )
-    specs.append(
-        (
-            "weather",
-            "lookup_weather",
-            _build_weather_request(str(city_meta["display_name"]), target_date),
+    return specs
+
+
+def _bridge_closed_itinerary_routes(
+    o_lat3: float,
+    o_lng3: float,
+    stops: list[dict[str, Any]],
+    open_stops: list[dict[str, Any]],
+    planned_leg_keys: set[str],
+    mode_api: str,
+    batch: dict[str, dict[str, Any] | None],
+    skipped_closed: list[str],
+) -> tuple[dict[str, dict[str, Any] | None], int, int]:
+    """Reuse valid Hop 2 routes and run Hop 2b bridging for closed first or middle stops."""
+    first_remained = bool(open_stops) and str(open_stops[0]["id"]) == str(stops[0]["id"])
+    active_routes: dict[str, dict[str, Any] | None] = {}
+    if first_remained:
+        if "arrival_walk" in batch:
+            active_routes["arrival_walk"] = batch["arrival_walk"]
+        if mode_api == "DRIVE" and "arrival_drive" in batch:
+            active_routes["arrival_drive"] = batch["arrival_drive"]
+    for leg_key in planned_leg_keys:
+        if leg_key in batch:
+            active_routes[leg_key] = batch[leg_key]
+
+    if not open_stops or not skipped_closed:
+        return active_routes, 0, 0
+
+    bridge_specs = _build_itinerary_route_specs(
+        o_lat3,
+        o_lng3,
+        open_stops,
+        mode_api,
+        include_arrival=not first_remained,
+        skip_leg_keys=planned_leg_keys,
+    )
+    if not bridge_specs:
+        return active_routes, 0, 0
+    bridge_batch, b_attempted, b_failed = _execute_mcp_batch(bridge_specs)
+    for key, val in bridge_batch.items():
+        active_routes[key] = val
+    return active_routes, b_attempted, b_failed
+
+
+def _parse_itinerary_routes_and_items(
+    o_lat3: float,
+    o_lng3: float,
+    open_stops: list[dict[str, Any]],
+    place_results: dict[str, dict[str, Any]],
+    active_routes: dict[str, dict[str, Any] | None],
+    mode_api: str,
+    sources: list[dict[str, str]],
+    seen_uris: set[str],
+) -> tuple[
+    dict[str, Any] | None,
+    dict[str, Any] | None,
+    dict[str, Any] | None,
+    list[dict[str, Any]],
+    dict[str, dict[str, Any]],
+]:
+    """Parse arrival route, inter-stop WALK legs, and per-stop rewards_items entries."""
+    arr_walk_info: dict[str, Any] | None = None
+    arr_drive_info: dict[str, Any] | None = None
+    arrival_leg_ui: dict[str, Any] | None = None
+    if open_stops:
+        active_first = open_stops[0]
+        arr_approx = _approx_distance_meters(
+            o_lat3, o_lng3, float(active_first["lat"]), float(active_first["lng"])
         )
-    )
-    batch, attempted, failed = _execute_mcp_batch(specs)
-
-    sources: list[dict[str, str]] = list(geo_sources)
-    seen_uris = {s["uri"] for s in sources}
-    open_stops: list[dict[str, Any]] = []
-    skipped_closed: list[str] = []
-    place_results: dict[str, dict[str, Any]] = {}
-
-    for m in stops:
-        mid = str(m["id"])
-        p_info = _verify_place_match(m, batch.get(f"place:{mid}"), target_date, day_key)
-        _add_source(sources, seen_uris, p_info["source"])
-        if p_info["hours_status"] == "closed":
-            skipped_closed.append(str(m["name"]))
-            continue
-        open_stops.append(m)
-        place_results[mid] = p_info
-
-    # Only include arrival route attribution/metrics when stops[0] remained the first open stop.
-    first_remained = bool(open_stops) and str(open_stops[0]["id"]) == str(first_stop["id"])
-    arr_approx = _approx_distance_meters(
-        float(origin["lat"]),
-        float(origin["lng"]),
-        float(first_stop["lat"]),
-        float(first_stop["lng"]),
-    )
-    arr_info = (
-        _parse_route_result(
-            batch.get("arrival"),
+        arr_walk_info = _parse_route_result(
+            active_routes.get("arrival_walk"),
             arr_approx,
-            mode_api,
-            False,
-            route_label=f"Directions to {first_stop['name']} - Google Maps",
+            "WALK",
+            True,
+            route_label=f"Walk to {active_first['name']} - Google Maps",
         )
-        if first_remained
-        else None
-    )
-    if arr_info is not None:
-        _add_source(sources, seen_uris, arr_info["source"])
+        _add_source(sources, seen_uris, arr_walk_info["source"])
+        if arr_walk_info["within_bounds"]:
+            arrival_leg_ui = {
+                "to_id": str(active_first["id"]),
+                "distance_meters": arr_walk_info["distance_meters"],
+                "duration_minutes": arr_walk_info["duration_minutes"],
+                "distance_status": arr_walk_info["distance_status"],
+            }
+            if arr_walk_info["encoded_polyline"]:
+                arrival_leg_ui["encoded_polyline"] = arr_walk_info["encoded_polyline"]
+        if mode_api == "DRIVE":
+            arr_drive_info = _parse_route_result(
+                active_routes.get("arrival_drive"),
+                arr_approx,
+                "DRIVE",
+                False,
+                route_label=f"Drive to {active_first['name']} - Google Maps",
+            )
+            _add_source(sources, seen_uris, arr_drive_info["source"])
 
     itinerary_legs: list[dict[str, Any]] = []
     for idx in range(len(open_stops) - 1):
         src_m, dst_m = open_stops[idx], open_stops[idx + 1]
         leg_key = f"leg:{src_m['id']}:{dst_m['id']}"
         approx_leg = _approx_distance_meters(
-            float(src_m["lat"]), float(src_m["lng"]), float(dst_m["lat"]), float(dst_m["lng"])
+            float(src_m["lat"]),
+            float(src_m["lng"]),
+            float(dst_m["lat"]),
+            float(dst_m["lng"]),
         )
         leg_info = _parse_route_result(
-            batch.get(leg_key) if leg_key in batch else None,
+            active_routes.get(leg_key),
             approx_leg,
             "WALK",
-            leg_key in batch,
+            True,
             route_label=f"Walk: {src_m['name']} to {dst_m['name']} - Google Maps",
         )
         _add_source(sources, seen_uris, leg_info["source"])
@@ -2854,62 +5333,49 @@ def _handle_weekend_itinerary(
                 leg_ui["encoded_polyline"] = leg_info["encoded_polyline"]
             itinerary_legs.append(leg_ui)
 
-    all_indoor = bool(open_stops) and all(bool(m["indoor"]) for m in open_stops)
-    weather_ui, weather_source = _parse_weather_result(
-        batch.get("weather"), day_label, all_indoor
-    )
-    if weather_ui is not None and open_stops:
-        _add_source(sources, seen_uris, weather_source)
-    elif not open_stops:
-        weather_ui = None
-
     items_ui: dict[str, dict[str, Any]] = {}
     for idx, m in enumerate(open_stops):
         mid = str(m["id"])
-        if idx == 0 and arr_info is not None:
-            r_info = arr_info
+        if idx == 0 and (arr_drive_info is not None or arr_walk_info is not None):
+            r_info = (
+                arr_drive_info
+                if (mode_api == "DRIVE" and arr_drive_info is not None)
+                else arr_walk_info
+            )
         else:
             approx_d = _approx_distance_meters(
-                float(origin["lat"]),
-                float(origin["lng"]),
-                float(m["lat"]),
-                float(m["lng"]),
+                o_lat3, o_lng3, float(m["lat"]), float(m["lng"])
             )
             r_info = _parse_route_result(None, approx_d, mode_api, False)
-        entry = _format_item_entry(place_results[mid], r_info)
-        if entry is not None:
-            items_ui[mid] = entry
+        if r_info is not None:
+            entry = _format_item_entry(place_results[mid], r_info)
+            if entry is not None:
+                items_ui[mid] = entry
 
-    full_outage = attempted > 0 and failed == attempted
-    partial_outage = 0 < failed < attempted
-    _emit_ui_view(
-        _build_rewards_ui_payload(
-            view="itinerary",
-            category="all",
-            city_display=str(city_meta["display_name"]),
-            area_label=str(origin["area_label"]),
-            location_source=str(origin["source"]),
-            mode_api=mode_api,
-            merchant_ids=[str(m["id"]) for m in open_stops],
-            items=items_ui,
-            legs=itinerary_legs,
-            weather=weather_ui,
-            sources=sources,
-        )
-    )
+    return arrival_leg_ui, arr_walk_info, arr_drive_info, itinerary_legs, items_ui
 
-    if not open_stops:
-        return {
-            "agent_action": (
-                f"All participating stops in {city_meta['display_name']} appear closed on {day_label}. "
-                f"Would you like to check Saturday instead, or look at another city?{_maps_disclosure(bool(sources))}"
-            )
-        }
 
-    total_saving_pence = sum(
-        _half_up(int(m["typical_spend_pence"]) * int(m["discount_pct"]), 100)
-        for m in open_stops
-    )
+def _render_itinerary_speech(
+    *,
+    city_display: str,
+    area_label: str,
+    day_label: str,
+    mode_api: str,
+    open_stops: list[dict[str, Any]],
+    place_results: dict[str, dict[str, Any]],
+    arr_walk_info: dict[str, Any] | None,
+    arr_drive_info: dict[str, Any] | None,
+    itinerary_legs: list[dict[str, Any]],
+    weather_ui: dict[str, Any] | None,
+    skipped_closed: list[str],
+    filter_cats: list[str],
+    full_outage: bool,
+    partial_outage: bool,
+    has_incomplete_route: bool,
+    has_sources: bool,
+) -> str:
+    """Format spoken/chat walking itinerary summary with separate arrival and inter-stop totals."""
+    total_saving_pence = sum(_merchant_saving_pence(m) for m in open_stops)
     legs_by_pair = {
         (str(leg["from_id"]), str(leg["to_id"])): leg for leg in itinerary_legs
     }
@@ -2921,7 +5387,27 @@ def _handle_weekend_itinerary(
             str(p_res["hours_text"]), str(p_res["hours_status"])
         )
         line = f"- Stop {idx + 1}: {m['name']} ({_format_offer_phrase(m)}, {hrs_phrase})"
-        if idx > 0:
+        if idx == 0 and arr_walk_info is not None:
+            if mode_api == "DRIVE" and arr_drive_info is not None:
+                drive_str = _format_travel_phrase(
+                    int(arr_drive_info["duration_minutes"]),
+                    "DRIVE",
+                    str(arr_drive_info["distance_status"]),
+                )
+                walk_str = _format_travel_phrase(
+                    int(arr_walk_info["duration_minutes"]),
+                    "WALK",
+                    str(arr_walk_info["distance_status"]),
+                )
+                line = f"{line}, {drive_str} from {area_label} ({walk_str} on foot)"
+            else:
+                arr_str = _format_travel_phrase(
+                    int(arr_walk_info["duration_minutes"]),
+                    "WALK",
+                    str(arr_walk_info["distance_status"]),
+                )
+                line = f"{line}, {arr_str} from {area_label}"
+        elif idx > 0:
             prev_stop = open_stops[idx - 1]
             leg = legs_by_pair.get((str(prev_stop["id"]), mid))
             if leg is not None:
@@ -2930,6 +5416,17 @@ def _handle_weekend_itinerary(
                 )
                 line = f"{line}, {leg_str} from {prev_stop['name']}"
         stop_phrases.append(f"{line}.")
+
+    inter_stop_clause = ""
+    if len(open_stops) >= 2 and itinerary_legs:
+        inter_stop_mins = sum(int(leg["duration_minutes"]) for leg in itinerary_legs)
+        all_legs_live = all(leg["distance_status"] == "live" for leg in itinerary_legs)
+        approx_prefix = "" if all_legs_live else "about "
+        min_unit = "minute" if inter_stop_mins == 1 else "minutes"
+        inter_stop_clause = (
+            f" Walking between stops takes {approx_prefix}{inter_stop_mins} {min_unit} in total, "
+            "separate from getting to Stop 1."
+        )
 
     weather_clause = ""
     if weather_ui is not None:
@@ -2940,8 +5437,9 @@ def _handle_weekend_itinerary(
             else f"around {weather_ui['temp_c']} {deg_unit}"
         )
         precip_label = str(weather_ui.get("precip_type") or "precipitation")
+        weather_day_lead = "Today's weather" if day_label == "today" else f"{day_label} weather"
         weather_clause = (
-            f" {day_label} weather is forecast as {weather_ui['summary'].lower()} "
+            f" {weather_day_lead} is forecast as {weather_ui['summary'].lower()} "
             f"{temp_phrase} ({weather_ui['rain_chance_pct']}% {precip_label} chance). "
             f"{weather_ui['indoor_hint']}"
         )
@@ -2950,26 +5448,223 @@ def _handle_weekend_itinerary(
         if skipped_closed
         else ""
     )
-    sparse_note = (
-        f" Only {len(open_stops)} participating {'stop is' if len(open_stops) == 1 else 'stops are'} listed in {city_meta['display_name']} right now."
-        if len(open_stops) < 3 and not skipped_closed
-        else ""
+    single_or_sparse_note = ""
+    if len(open_stops) == 1:
+        single_or_sparse_note = (
+            f" Only 1 matching stop is open in {city_display} for {day_label}; "
+            "would you like to add another category to extend your walk?"
+        )
+    elif len(open_stops) < 3 and not skipped_closed and not filter_cats:
+        single_or_sparse_note = (
+            f" Only {len(open_stops)} participating stops are listed in "
+            f"{city_display} right now."
+        )
+
+    if full_outage:
+        outage_note = " Live Google Maps routes, hours, and weather are unavailable right now, so these show approximate walking times and typical hours."
+    elif has_incomplete_route:
+        outage_note = " Part of the street walking path could not be loaded on the map right now, so approximate walking times or typical hours are shown where needed. You can ask me to try again to refresh the full route."
+    elif partial_outage:
+        outage_note = " Some live Google Maps details could not be loaded, so approximate times or typical hours are shown where needed."
+    else:
+        outage_note = ""
+
+    return (
+        f"Here is your local high street walking plan for {day_label} in {city_display}:\n"
+        f"{chr(10).join(stop_phrases)}\n\n"
+        f"Across typical spend, you can save around {_format_gbp(total_saving_pence)} in total."
+        f"{inter_stop_clause}{skipped_note}{weather_clause}{single_or_sparse_note}{outage_note}{_maps_disclosure(has_sources)}"
     )
-    outage_note = (
-        " Live Google Maps routes, hours, and weather are unavailable right now, so these show approximate walking times and typical hours."
-        if full_outage
-        else (
-            " Some live Google Maps details could not be loaded, so approximate times or typical hours are shown where needed."
-            if partial_outage
-            else ""
+
+
+def _handle_weekend_itinerary(
+    rewards_st: dict[str, Any],
+    origin: dict[str, Any],
+    geo_sources: list[dict[str, str]],
+    filter_cats: list[str],
+    travel_mode: str,
+    day_preference: str,
+    prioritized_ids: list[str],
+) -> dict:
+    """Orchestrate Hop 2 + Hop 2b walking itinerary lookup, UI emission, and spoken summary."""
+    mode_api = "DRIVE" if travel_mode == "driving" else "WALK"
+    rewards_st["pending_itinerary_extend"] = False
+    rewards_st["pending_itinerary_retry"] = False
+    context.state["rewards_state"] = rewards_st
+
+    o_lat3 = _quantize_coord_3dp(float(origin["lat"]))
+    o_lng3 = _quantize_coord_3dp(float(origin["lng"]))
+    day_key, target_date, day_label = _resolve_target_day(
+        day_preference, for_itinerary=True
+    )
+    city_slug = str(origin["city_slug"])
+    city_meta = _REWARDS_CITIES[city_slug]
+    stops = _select_itinerary_stops(city_slug, filter_cats, day_key, prioritized_ids)
+
+    if not stops:
+        _save_pending_slots(
+            rewards_st,
+            stage="awaiting_categories",
+            intent="weekend_itinerary",
+            day=day_preference,
+            travel_mode=travel_mode,
+            categories=[],
+        )
+        _emit_ui_view(
+            _build_rewards_ui_payload(
+                view="itinerary",
+                categories=filter_cats,
+                city_display=str(city_meta["display_name"]),
+                area_label=str(origin["area_label"]),
+                location_source=str(origin["source"]),
+                location_grant_id=_coerce_grant_id(origin.get("grant_id")),
+                origin_coords=_origin_coords_for_ui(origin),
+                mode_api=mode_api,
+                merchant_ids=[],
+                sources=geo_sources,
+            )
+        )
+        alt_day = _alternative_day_suggestion(day_label)
+        return {
+            "agent_action": (
+                f"There are no matching open stops in {city_meta['display_name']} for {day_label}. "
+                f"Would you like to check {alt_day} instead, or add another category?{_maps_disclosure(bool(geo_sources))}"
+            )
+        }
+
+    route_specs = _build_itinerary_route_specs(o_lat3, o_lng3, stops, mode_api)
+    planned_leg_keys = {key for key, _, _ in route_specs if key.startswith("leg:")}
+    specs: list[tuple[str, str, dict[str, Any]]] = [
+        (f"place:{m['id']}", "search_places", _build_place_search_request(m))
+        for m in stops
+    ]
+    specs.extend(route_specs)
+    specs.append(
+        (
+            "weather",
+            "lookup_weather",
+            _build_weather_request(str(city_meta["display_name"]), target_date),
         )
     )
+    batch, attempted, failed = _execute_mcp_batch(specs)
+
+    sources: list[dict[str, str]] = list(geo_sources)
+    seen_uris = {s["uri"] for s in sources}
+    open_stops: list[dict[str, Any]] = []
+    skipped_closed: list[str] = []
+    place_results: dict[str, dict[str, Any]] = {}
+    for m in stops:
+        mid = str(m["id"])
+        p_info = _verify_place_match(m, batch.get(f"place:{mid}"), target_date, day_key)
+        _add_source(sources, seen_uris, p_info["source"])
+        if p_info["hours_status"] == "closed":
+            skipped_closed.append(str(m["name"]))
+            continue
+        open_stops.append(m)
+        place_results[mid] = p_info
+
+    active_routes, b_attempted, b_failed = _bridge_closed_itinerary_routes(
+        o_lat3, o_lng3, stops, open_stops, planned_leg_keys, mode_api, batch, skipped_closed
+    )
+    arrival_leg_ui, arr_walk_info, arr_drive_info, itinerary_legs, items_ui = (
+        _parse_itinerary_routes_and_items(
+            o_lat3,
+            o_lng3,
+            open_stops,
+            place_results,
+            active_routes,
+            mode_api,
+            sources,
+            seen_uris,
+        )
+    )
+
+    all_indoor = bool(open_stops) and all(bool(m["indoor"]) for m in open_stops)
+    weather_ui, weather_source = _parse_weather_result(
+        batch.get("weather"), day_label, all_indoor
+    )
+    if weather_ui is not None and open_stops:
+        _add_source(sources, seen_uris, weather_source)
+    elif not open_stops:
+        weather_ui = None
+
+    total_attempted = attempted + b_attempted
+    total_failed = failed + b_failed
+    full_outage = total_attempted > 0 and total_failed == total_attempted
+    partial_outage = 0 < total_failed < total_attempted
+    arrival_has_poly = bool(arrival_leg_ui and arrival_leg_ui.get("encoded_polyline"))
+    legs_complete = (
+        len(itinerary_legs) == max(0, len(open_stops) - 1)
+        and all(bool(leg.get("encoded_polyline")) for leg in itinerary_legs)
+    )
+    has_incomplete_route = bool(open_stops) and (not arrival_has_poly or not legs_complete)
+
+    _emit_ui_view(
+        _build_rewards_ui_payload(
+            view="itinerary",
+            categories=filter_cats,
+            city_display=str(city_meta["display_name"]),
+            area_label=str(origin["area_label"]),
+            location_source=str(origin["source"]),
+            location_grant_id=_coerce_grant_id(origin.get("grant_id")),
+            origin_coords=_origin_coords_for_ui(origin),
+            mode_api=mode_api,
+            merchant_ids=[str(m["id"]) for m in open_stops],
+            items=items_ui,
+            arrival_leg=arrival_leg_ui,
+            legs=itinerary_legs,
+            weather=weather_ui,
+            sources=sources,
+        )
+    )
+
+    if not open_stops:
+        _save_pending_slots(
+            rewards_st,
+            stage="awaiting_categories",
+            intent="weekend_itinerary",
+            day=day_preference,
+            travel_mode=travel_mode,
+            categories=[],
+        )
+        alt_day = _alternative_day_suggestion(day_label)
+        return {
+            "agent_action": (
+                f"All matching stops in {city_meta['display_name']} appear closed on {day_label}. "
+                f"Would you like to check {alt_day} instead, or add another category?{_maps_disclosure(bool(sources))}"
+            )
+        }
+
+    resolved_day_pref = day_preference or (
+        "today" if day_key == "weekday" else day_key
+    )
+    rewards_st["stage"] = "itinerary_shown"
+    rewards_st["confirmed_day_key"] = day_key
+    rewards_st["confirmed_day_preference"] = resolved_day_pref
+    rewards_st["last_itinerary_day_pref"] = resolved_day_pref
+    rewards_st["last_itinerary_travel_mode"] = travel_mode
+    rewards_st["pending_itinerary_extend"] = len(open_stops) == 1
+    rewards_st["pending_itinerary_retry"] = has_incomplete_route
+    context.state["rewards_state"] = rewards_st
+
     return {
-        "agent_action": (
-            f"Here is your local high street plan for {day_label} in {city_meta['display_name']}:\n"
-            f"{chr(10).join(stop_phrases)}\n\n"
-            f"Across typical spend, you can save around {_format_gbp(total_saving_pence)} in total."
-            f"{skipped_note}{weather_clause}{sparse_note}{outage_note}{_maps_disclosure(bool(sources))}"
+        "agent_action": _render_itinerary_speech(
+            city_display=str(city_meta["display_name"]),
+            area_label=str(origin["area_label"]),
+            day_label=day_label,
+            mode_api=mode_api,
+            open_stops=open_stops,
+            place_results=place_results,
+            arr_walk_info=arr_walk_info,
+            arr_drive_info=arr_drive_info,
+            itinerary_legs=itinerary_legs,
+            weather_ui=weather_ui,
+            skipped_closed=skipped_closed,
+            filter_cats=filter_cats,
+            full_outage=full_outage,
+            partial_outage=partial_outage,
+            has_incomplete_route=has_incomplete_route,
+            has_sources=bool(sources),
         )
     }
 
@@ -3004,18 +5699,37 @@ def _handle_merchant_details(
     travel_mode: str,
     day_preference: str,
 ) -> dict:
-    """Return offer, address, hours, and bounded route for one participating merchant."""
+    """Return offer, address, natural spoken hours, and bounded route for one participating merchant."""
     mode_api = "DRIVE" if travel_mode == "driving" else "WALK"
     origin, geo_sources, err_msg = _resolve_origin(location_override, rewards_st)
     if err_msg or origin is None:
         return {"agent_action": err_msg}
 
+    rewards_st["pending_itinerary_extend"] = False
+    rewards_st["pending_itinerary_retry"] = False
+    context.state["rewards_state"] = rewards_st
+
+    o_lat3 = _quantize_coord_3dp(float(origin["lat"]))
+    o_lng3 = _quantize_coord_3dp(float(origin["lng"]))
+    if (
+        (location_override or str(origin["source"]) == "browser")
+        and float(origin["nearest_dist_m"]) <= _OUT_OF_AREA_METERS
+    ):
+        prev_key = str(rewards_st.get("confirmed_origin_key") or "")
+        new_key = _origin_key(origin)
+        if prev_key and new_key != prev_key:
+            rewards_st["last_overview_ids"] = []
+        rewards_st["confirmed_origin_key"] = new_key
+        rewards_st["last_origin_source"] = str(origin["source"])
+        rewards_st["pending_proposed_city"] = ""
+        context.state["rewards_state"] = rewards_st
+
     preferred_city = str(origin["city_slug"])
     merchant = _match_merchant_by_name(merchant_name, preferred_city)
     if merchant is None:
         city_meta = _REWARDS_CITIES[preferred_city]
-        city_merchants = [m for m in _REWARDS_MERCHANTS if m["city"] == preferred_city]
-        sample_names = ", ".join(str(m["name"]) for m in city_merchants[:_MAX_CANDIDATES])
+        city_merchants = _city_merchants(preferred_city)
+        sample_names = ", ".join(str(m["name"]) for m in city_merchants[:4])
         is_origin_out = float(origin["nearest_dist_m"]) > _OUT_OF_AREA_METERS
         note = (
             f"No participating partners near {origin['area_label']} yet. Nearest participating city: {city_meta['display_name']}."
@@ -3025,12 +5739,16 @@ def _handle_merchant_details(
         _emit_ui_view(
             _build_rewards_ui_payload(
                 view="nearby",
-                category="all",
+                categories=[],
                 city_display=str(city_meta["display_name"]),
                 area_label=str(origin["area_label"]),
                 location_source=str(origin["source"]),
+                location_grant_id=_coerce_grant_id(origin.get("grant_id")),
+                origin_coords=_origin_coords_for_ui(origin),
                 mode_api=mode_api,
-                merchant_ids=[] if is_origin_out else [str(m["id"]) for m in city_merchants[:_MAX_CANDIDATES]],
+                merchant_ids=[]
+                if is_origin_out
+                else [str(m["id"]) for m in city_merchants[:_MAX_NEARBY_CANDIDATES]],
                 sources=geo_sources,
                 out_of_area_note=note,
             )
@@ -3060,8 +5778,8 @@ def _handle_merchant_details(
     mid = str(merchant["id"])
     city_meta = _REWARDS_CITIES[str(merchant["city"])]
     dist_from_origin = _haversine_meters(
-        float(origin["lat"]),
-        float(origin["lng"]),
+        o_lat3,
+        o_lng3,
         float(merchant["lat"]),
         float(merchant["lng"]),
     )
@@ -3076,8 +5794,8 @@ def _handle_merchant_details(
                 "route",
                 "compute_routes",
                 _build_route_request(
-                    float(origin["lat"]),
-                    float(origin["lng"]),
+                    o_lat3,
+                    o_lng3,
                     float(merchant["lat"]),
                     float(merchant["lng"]),
                     mode_api,
@@ -3102,8 +5820,8 @@ def _handle_merchant_details(
         travel_clause = f"is in {city_meta['display_name']} (outside {origin['area_label']})"
     else:
         approx_m = _approx_distance_meters(
-            float(origin["lat"]),
-            float(origin["lng"]),
+            o_lat3,
+            o_lng3,
             float(merchant["lat"]),
             float(merchant["lng"]),
         )
@@ -3129,10 +5847,12 @@ def _handle_merchant_details(
     _emit_ui_view(
         _build_rewards_ui_payload(
             view="nearby",
-            category=str(merchant["category"]),
+            categories=[str(merchant["category"])],
             city_display=str(city_meta["display_name"]),
             area_label=str(city_meta["area_label"] if is_distant else origin["area_label"]),
             location_source=str(origin["source"]),
+            location_grant_id=_coerce_grant_id(origin.get("grant_id")),
+            origin_coords=_origin_coords_for_ui(origin),
             mode_api=mode_api,
             merchant_ids=[mid],
             items=items_ui or None,
@@ -3159,11 +5879,16 @@ def _handle_merchant_details(
         if full_outage
         else ""
     )
+    followup = (
+        " Would you like me to build a walking itinerary around here, or check another category?"
+        if not is_distant
+        else ""
+    )
     return {
         "agent_action": (
             f"{merchant['name']} at {merchant['address']} ({merchant['postcode']}) offers "
             f"{_format_offer_phrase(merchant)} with Cloudbank. It {travel_clause}. "
-            f"{hours_sentence}{outage_note}{_maps_disclosure(bool(sources))}"
+            f"{hours_sentence}{outage_note}{_maps_disclosure(bool(sources))}{followup}"
         )
     }
 
@@ -3191,11 +5916,56 @@ def _handle_switch_intent(switch_intent: str) -> dict:
             return {
                 "agent_action": f"Sure, tell me what you would like to check on your {label}."
             }
+        # Clear transient multi-turn stage and pending slots on cross-spoke pivots.
+        rewards_st = dict(context.state.get("rewards_state") or {})
+        if rewards_st:
+            _clear_transient_stage(rewards_st)
+            rewards_st["last_overview_ids"] = []
+            context.state["rewards_state"] = rewards_st
         context.state["unclear_count"] = "0"
         context.state["handoff_context"] = {}
         context.state["target_agent"] = target
         return {"agent_action": f"Customer wants to explore {label}."}
 
+    return _handle_unclear()
+
+
+def _handle_unclear_in_stage(rewards_st: dict[str, Any]) -> dict:
+    """Apply two-strike unclear ladder respecting active location/proposed-city/category prompts."""
+    stage = str(rewards_st.get("stage") or "")
+    if stage == "awaiting_location":
+        strike_one = _increment_unclear(
+            "Sorry, I did not quite catch that. Are you in that local area today, or somewhere else in the UK?"
+        )
+        if strike_one is not None:
+            return strike_one
+        _clear_transient_stage(rewards_st)
+        context.state["rewards_state"] = rewards_st
+        return _unclear_reset_home_response()
+    if stage == "awaiting_proposed_city":
+        proposed = str(rewards_st.get("pending_proposed_city") or "")
+        city_name = (
+            str(_REWARDS_CITIES[proposed]["display_name"])
+            if proposed in _REWARDS_CITIES
+            else "our nearest participating city"
+        )
+        strike_one = _increment_unclear(
+            f"Sorry, I did not quite catch that. Would you like to explore local offers in {city_name}, or somewhere else in the UK?"
+        )
+        if strike_one is not None:
+            return strike_one
+        _clear_transient_stage(rewards_st)
+        context.state["rewards_state"] = rewards_st
+        return _unclear_reset_home_response()
+    if stage == "awaiting_categories":
+        strike_one = _increment_unclear(
+            "Sorry, I did not quite catch which categories you would like. You can pick one or more local categories, or say all."
+        )
+        if strike_one is not None:
+            return strike_one
+        _clear_transient_stage(rewards_st)
+        context.state["rewards_state"] = rewards_st
+        return _unclear_reset_home_response()
     return _handle_unclear()
 
 

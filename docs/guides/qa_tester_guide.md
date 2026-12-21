@@ -87,27 +87,32 @@ Switch to **Tom · First-Time Buyer** in the top bar.
 
 ---
 
-### Scenario E: Chloe (Local Rewards Nearby, Weekend High Street Plan & Opt-In Location)
+### Scenario E: Chloe (Conversational Local Rewards, Full Walking-Path Itinerary & Opt-In Location)
 
 Switch to **Chloe · Homeowner** in the top bar.
 
-1. Manual Browsing, Map Fallback & Privacy Check
+1. Manual Browsing, Multi-Category Chips & Privacy Check
    - Confirm no browser location permission prompt appears when the app first loads.
-   - Open the **Rewards** tab (or click the **Local Rewards** row on **Home**) and verify you can browse participating cities, filter categories, and view **Weekend Itinerary** manually before asking the concierge anything.
+   - Open the **Rewards** tab (or click the **Local Rewards** row on **Home**) and verify you can browse Manchester, Leeds, Bristol, and London manually, combine multiple category chips at once (for example, **Cafes & Bakeries** and **Independent Shops**), see varied reward badges (percentage discounts, cashback, fixed pounds off, free perks, and 2-for-1 offers), and switch to **Weekend Itinerary**.
+   - On the manual **Weekend Itinerary** tab, confirm the **Build live walking route with Concierge** button appears and sends a Saturday walking request matching your selected categories and city.
    - Confirm the map renders cleanly in either mode: when running locally without a live static map key, an accessible editorial schematic map is displayed; when deployed to the cloud with Google Static Maps enabled, a Google-served map with Google's watermark appears.
    - Confirm the **Use my location** area explains clearly before clicking that location is shared with the Cloudbank concierge and Google Maps for this session only and can be cleared anytime.
-2. Rewards Near Me & Category Filter
-   - **Say or type:** *"Where can I get my Cloudbank discount nearby this Saturday?"*
-   - **Expected screen:** Left side stays on or opens **Rewards -> Nearby Offers** with numbered venues on the map, walking times, Saturday opening hours, a subtle `Demo preview` badge in the header, and human-labelled Google Maps source links at the bottom of the left-hand **Rewards** panel (keeping the right-hand chat panel clean); header shows **Local Rewards**.
-   - **Expected reply:** Presents participating Manchester rewards in scannable bullet points with walking times, Saturday hours, and a brief Google Maps disclosure pointing to the Rewards panel.
-   - Follow up with *"What about local florists nearby?"* and *"Where do those offers and opening hours come from?"* to verify category filtering and transparent source explanation.
-3. Weekend High Street Champion & Postcode Override
-   - **Say or type:** *"Help me support local businesses this Saturday."*
-   - **Expected screen & reply:** Switches **Rewards** to **Weekend Itinerary** for Manchester. With the default Saturday schedule and live Maps data available, it displays up to 4 open stops with walking times between stops, a walking route caution notice, a Saturday weather forecast, estimated combined savings, and linked Google Maps sources on the Rewards panel, while the chat panel presents each stop in a clean bullet list. If a venue is closed on the requested day (for example, florists on Sunday) or live forecast data is temporarily unavailable, closed stops are skipped and the weather strip is omitted cleanly rather than inventing data.
-   - Follow up with *"What about local offers near BS8 4AA this Saturday?"* to confirm the concierge switches smoothly to Clifton Village in Bristol.
+2. Conversational 4-Stage Local Rewards Flow & Natural Spoken Opening Hours
+   - **Say or type:** *"What local rewards are available?"* (also available as a starter question in the concierge panel).
+   - **Expected reply (Stage 1):** Asks Chloe to confirm whether she is around Northern Quarter, Manchester today or somewhere else in the UK, mentioning she can also tap **Use my location** on the left.
+   - **Say or type:** *"Yes, I am in Manchester."*
+   - **Expected reply (Stage 2):** Confirms Manchester and suggests the local categories available there, asking which one or more categories she would like (or all).
+   - **Say or type:** *"Independent shops and cafes, please."*
+   - **Expected screen (Stage 3):** **Rewards -> Nearby Offers** selects both **Cafes & Bakeries** and **Independent Shops** chips, updates map pins and offer cards with varied reward badges, shows a subtle `Demo preview` badge in the header, and lists human-labelled Google Maps source links at the bottom of the left-hand **Rewards** panel (keeping the right-hand chat panel clean). Header pill shows **Local Rewards**.
+   - **Expected reply (Stage 3):** Presents matching Manchester offers in scannable bullet points with walking times and natural 12-hour opening times (for example, `7am to 4pm` or `10am to 5:30pm`, never `"ten hundred"` or `"twenty-two hundred"` when spoken aloud), and asks whether she wants more details on any offer or wants to turn them into a walking itinerary.
+   - Optional check: ask *"Tell me more about Siop Shop"* or *"Where do those offers and opening hours come from?"* to verify venue details and transparent source explanation.
+3. Full Walking-Path Itinerary & Postcode Override
+   - **Say or type:** *"Turn them into a walking itinerary."*
+   - **Expected screen & reply (Stage 4):** Switches **Rewards** to **Weekend Itinerary** for Manchester. Confirm the map draws a continuous street-level walking path from the starting point to Stop 1 and between every subsequent stop, shows the arrival walk row above Stop 1 alongside the separate **Walking between stops:** summary below the list, displays the walking route caution notice, weekend weather forecast, estimated combined savings, and linked Google Maps sources on the Rewards panel, and speaks each stop cleanly in 12-hour time. If a venue is closed on the requested day or live forecast data is temporarily unavailable, closed stops are bridged cleanly and the weather strip is omitted rather than invented.
+   - Follow up with *"What about local offers near BS8 4AA this Saturday?"* to confirm the concierge switches smoothly to Clifton Village in Bristol and preserves that spoken area if you switch tabs manually.
 4. Opt-In Browser Location & Revocation (Controlled Location Check)
    - Because the optional approximate map pin toggle is intentionally hidden whenever the viewed city is more than 25 km from your browser's reported location, first switch the **Rewards** city selector to the city matching your test location (or, in Chrome DevTools -> **Sensors**, set Location to Manchester `53.4824, -2.2356` and select **Manchester** on **Rewards**).
-   - Click **Use my location** on **Rewards** and allow location access in Chrome; confirm **Clear location** appears, and when viewing a city within 25 km of your browser location, confirm the optional **Show approximate pin on map (~110 m)** toggle appears and defaults to off. (If your browser location is more than 25 km from all participating cities, asking for nearby offers returns an honest out-of-area message naming the closest participating city.)
+   - Click **Use my location** on **Rewards** and allow location access in Chrome; confirm **Clear location** appears, and when viewing a city within 25 km of your browser location, confirm the optional **Show approximate pin on map (~110 m)** toggle appears and defaults to off (withholding both the approximate browser pin and the arrival walking line on live itineraries until turned on). (If your browser location is more than 25 km from all participating cities, asking for nearby offers returns an honest out-of-area message offering the closest participating city.)
    - Click **Clear location** to confirm browser location sharing is revoked immediately for the session and the approximate pin toggle disappears.
 
 ---

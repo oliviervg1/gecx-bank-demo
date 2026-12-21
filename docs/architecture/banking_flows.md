@@ -103,7 +103,14 @@ flowchart TD
 
 ## 6. Local Rewards and Weekend High Street Itineraries (Google Maps MCP)
 
-Customers can ask *"Where can I get my Cloudbank discount nearby?"* or *"Help me support local businesses this weekend."* The Local Rewards specialist pairs Cloudbank's curated merchant catalogue (`cloudbank/shared/rewards_merchants.json`) with live Google Maps place, walking and driving route, and weekend weather data via the detached `google_maps` MCP toolset. Location precedence always prefers an explicit spoken UK city, neighbourhood, street address, or postcode over opt-in session-only browser geolocation, falling back to the customer persona's default UK city. Out-of-area origins (>25 km from the nearest participating city) receive honest guidance rather than misleading distances, and every live Google Maps reply carries both a spoken disclosure and persistent linked Google Maps source chips on screen.
+Customers can ask *"What local rewards are available?"* or *"Help me plan a local high street walking itinerary."* The Local Rewards specialist guides customers conversationally through four steps across Cloudbank's 64-venue UK independent catalogue (`cloudbank/shared/rewards_merchants.json`, covering 7 categories and 5 reward variants across Manchester, Leeds, Bristol, and London) paired with live Google Maps place, walking route, and weekend weather data via the detached `google_maps` MCP toolset:
+
+1. Confirm the customer's UK location (or honour an already-spoken UK area or opt-in browser location directly).
+2. Suggest the categories available in that city so the customer can pick one, combine several, or choose all.
+3. Update the multi-category Rewards screen to match and give a scannable bulleted overview with varied offers, walking times, and natural 12-hour spoken opening hours (for example, *"10am to 5:30pm"* rather than raw 24-hour clock readouts).
+4. Offer either more details on any offer or a complete street-level walking itinerary showing the full walking path from the starting point to Stop 1 and between every stop on the map.
+
+Location precedence always prefers an explicit spoken UK city, neighbourhood, street address, or postcode over opt-in session-only browser geolocation, falling back to the customer persona's default UK city. Out-of-area origins (>25 km from the nearest participating city) receive honest guidance and an offer to explore the nearest participating city, and every live Google Maps reply carries both a spoken disclosure and persistent linked Google Maps source chips on the left-hand Rewards panel.
 
 ```mermaid
 flowchart TD
@@ -112,12 +119,14 @@ flowchart TD
     classDef state fill:#fef9c3,stroke:#a16207,color:#713f12;
     classDef route fill:#f3e8ff,stroke:#7e22ce,color:#581c87;
 
-    In(["Local Rewards Request or Pivot"]):::entry --> Rew["assist_rewards(query_type, category, location_override, travel_mode, day_preference, merchant_name, switch_intent)"]:::ctrl
-    Rew -->|"source_info"| Src["Explain curated Cloudbank offers and live Google Maps data"]:::state
-    Rew -->|"nearby_offers / merchant_details"| Nearby["Concurrent search_places + compute_routes -> emit Rewards nearby UI + maps_sources"]:::ctrl
-    Rew -->|"weekend_itinerary"| Itin["Select 3-4 open slots + concurrent places, WALK polylines, wall-clock weather -> emit itinerary UI"]:::ctrl
-    Rew -->|"Origin > 25 km away"| Out["Report nearest participating city honestly via rewards_out_of_area_note"]:::state
-    Rew -->|"switch_intent = EVERYDAY_BANKING | SAVINGS | MORTGAGES"| Pivot["Stage target_agent for silent handoff"]:::route
+    In(["Local Rewards Request or Pivot"]):::entry --> Rew["assist_rewards(query_type, categories, location_override, location_confirmed, travel_mode, day_preference, merchant_name, switch_intent)"]:::ctrl
+    Rew -->|"source_info / merchant_details"| Direct["Answer provenance or single-venue details immediately"]:::state
+    Rew -->|"Stage 1: Location unconfirmed"| AskLoc["Confirm UK area or prompt for city/postcode (awaiting_location)"]:::state
+    Rew -->|"Stage 2: Categories unset"| AskCat["Suggest city-specific categories (awaiting_categories)"]:::state
+    Rew -->|"Stage 3: nearby_offers"| Nearby["Concurrent search_places + compute_routes -> multi-category UI + 12h overview + Stage 4 offer"]:::ctrl
+    Rew -->|"Stage 4: weekend_itinerary"| Itin["Select up to 4 open stops -> arrival + inter-stop WALK polylines + Hop 2b bridging + weather"]:::ctrl
+    Rew -->|"Origin > 25 km away"| Out["Report nearest participating city honestly (awaiting_proposed_city)"]:::state
+    Rew -->|"switch_intent = EVERYDAY_BANKING | SAVINGS | MORTGAGES"| Pivot["Clear transient stage and stage target_agent for silent handoff"]:::route
 ```
 
 ---

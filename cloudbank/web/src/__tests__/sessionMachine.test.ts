@@ -1051,6 +1051,7 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       lat: 53.4824,
       lng: -2.2356,
       resetOverride: true,
+      grantId: 1,
     })
     expect(onNewReady.state.locationSessionId).toBe('sess-opt-in')
 
@@ -1164,6 +1165,7 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       lat: 53.4824,
       lng: -2.2356,
       resetOverride: true,
+      grantId: 1,
     })
     expect(onRecoveredReady.effects[1]).toEqual({
       type: 'SEND_CLIENT_TEXT',
@@ -1298,5 +1300,167 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       msg: { type: 'go_away', sessionId: 'sess-cont' },
     })
     expect(goAwayWithMic.effects.some((e) => e.type === 'STOP_MIC_CAPTURE')).toBe(true)
+  })
+
+  it('correlates browser ui_state strictly by rewards_location_grant_id, clears browser latestUiState across grant changes, and rejects stale browser frames on any page without mutating activeAgentName', () => {
+    const withGrantA = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-grant-corr' } },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+    )
+    expect(withGrantA.state.locationGrantId).toBe(1)
+    expect(withGrantA.effects.find((e) => e.type === 'SEND_CLIENT_LOCATION')).toEqual({
+      type: 'SEND_CLIENT_LOCATION',
+      lat: 53.4824,
+      lng: -2.2356,
+      resetOverride: true,
+      grantId: 1,
+    })
+
+    // 1. Apply browser Grant A payload carrying arrival leg + Maps sources, then verify same-grant resume preserves it
+    const appliedA = reduceSessionMachine(withGrantA.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: {
+        type: 'ui_state',
+        tier: 1,
+        state: {
+          seq: 1,
+          page: 'rewards',
+          rewards_area_label: 'Grant A Manchester',
+          rewards_location_source: 'browser',
+          rewards_location_grant_id: 1,
+          rewards_arrival_leg: {
+            to_id: 'manchester-unitom',
+            distance_meters: 90,
+            duration_minutes: 1,
+            distance_status: 'live',
+            encoded_polyline: '_p~iF~ps|U_ulLnnqC',
+          },
+          maps_sources: [
+            {
+              title: 'Grant A Route',
+              uri: 'https://maps.google.com/?cid=111',
+              kind: 'route',
+            },
+          ],
+        },
+      },
+    }).state
+    expect(appliedA.latestUiState?.rewards_arrival_leg?.to_id).toBe('manchester-unitom')
+
+    const resumedSameGrant = step(
+      appliedA,
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'go_away', sessionId: 'sess-grant-corr' } },
+      { type: 'SERVER_MESSAGE', epoch: 2, msg: { type: 'ready', sessionId: 'sess-grant-corr' } },
+    ).state
+    expect(resumedSameGrant.latestUiState?.rewards_arrival_leg?.to_id).toBe('manchester-unitom')
+
+    // 2. Clearing Grant A wipes browser-derived latestUiState/latestUiTier immediately; issuing Grant B
+    //    before any B response leaves latestUiState null (never retaining A's geometry/URLs).
+    const clearedA = reduceSessionMachine(resumedSameGrant, { type: 'LOCATION_CLEARED' }).state
+    expect(clearedA.latestUiState).toBeNull()
+    expect(clearedA.latestUiTier).toBeNull()
+
+    const withGrantB = reduceSessionMachine(clearedA, {
+      type: 'LOCATION_SET',
+      lat: 51.5128,
+      lng: -0.1322,
+      resetOverride: true,
+    }).state
+    expect(withGrantB.locationGrantId).toBe(2)
+    expect(withGrantB.latestUiState).toBeNull()
+    expect(withGrantB.latestUiTier).toBeNull()
+
+    // 3. Matching Grant B frame applies cleanly; then direct re-grant (Grant C) without explicit clear also wipes B's latestUiState
+    const appliedB = reduceSessionMachine(withGrantB, {
+      type: 'SERVER_MESSAGE',
+      epoch: 2,
+      msg: {
+        type: 'ui_state',
+        tier: 1,
+        state: {
+          seq: 2,
+          page: 'rewards',
+          rewards_area_label: 'Grant B London',
+          rewards_location_source: 'browser',
+          rewards_location_grant_id: 2,
+          rewards_arrival_leg: {
+            to_id: 'london-koya-soho',
+            distance_meters: 150,
+            duration_minutes: 2,
+            distance_status: 'live',
+            encoded_polyline: '_p~iF~ps|U_ulLnnqC',
+          },
+        },
+      },
+    })
+    expect(appliedB.effects.some((e) => e.type === 'APPLY_UI_STATE')).toBe(true)
+    expect(appliedB.state.latestUiState?.rewards_area_label).toBe('Grant B London')
+
+    // Replacement sessionId clears browser-derived latestUiState cleanly
+    const replacedSess = step(
+      appliedB.state,
+      { type: 'SERVER_MESSAGE', epoch: 2, msg: { type: 'go_away', sessionId: 'sess-grant-corr' } },
+      { type: 'SERVER_MESSAGE', epoch: 3, msg: { type: 'ready', sessionId: 'sess-replaced-new' } },
+    ).state
+    expect(replacedSess.latestUiState).toBeNull()
+    expect(replacedSess.latestUiTier).toBeNull()
+
+    // 4. Pivot to savings_agent, then send (a) stale browser-tagged `home` frame and (b) stale browser-tagged `rewards` frame:
+    //    BOTH must be suppressed, advance seenUiSeqKey, leave latestUiState on savings, and keep activeAgentName === 'savings_agent'!
+    const onSavings = reduceSessionMachine(appliedB.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: 2,
+      msg: {
+        type: 'ui_state',
+        tier: 1,
+        state: { seq: 3, page: 'savings', extra_monthly_pence: 4500 },
+      },
+    }).state
+    expect(onSavings.activeAgentName).toBe('savings_agent')
+
+    const staleBrowserHome = reduceSessionMachine(onSavings, {
+      type: 'SERVER_MESSAGE',
+      epoch: 2,
+      msg: {
+        type: 'ui_state',
+        tier: 1,
+        state: {
+          seq: 4,
+          page: 'home',
+          rewards_location_source: 'browser',
+          rewards_location_grant_id: 1,
+        },
+      },
+    })
+    expect(staleBrowserHome.effects.some((e) => e.type === 'APPLY_UI_STATE')).toBe(false)
+    expect(staleBrowserHome.state.seenUiSeqKey).toEqual({ sessionId: 'sess-grant-corr', maxSeq: 4 })
+    expect(staleBrowserHome.state.latestUiState?.page).toBe('savings')
+    expect(staleBrowserHome.state.activeAgentName).toBe('savings_agent')
+
+    const lateGrantARewards = reduceSessionMachine(staleBrowserHome.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: 2,
+      msg: {
+        type: 'ui_state',
+        tier: 1,
+        state: {
+          seq: 5,
+          page: 'rewards',
+          rewards_area_label: 'Late Grant A Manchester',
+          rewards_location_source: 'browser',
+          rewards_location_grant_id: 1,
+        },
+      },
+    })
+    expect(lateGrantARewards.effects.some((e) => e.type === 'APPLY_UI_STATE')).toBe(false)
+    expect(lateGrantARewards.state.seenUiSeqKey).toEqual({
+      sessionId: 'sess-grant-corr',
+      maxSeq: 5,
+    })
+    expect(lateGrantARewards.state.latestUiState?.page).toBe('savings')
+    expect(lateGrantARewards.state.activeAgentName).toBe('savings_agent')
   })
 })

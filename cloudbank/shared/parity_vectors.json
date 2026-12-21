@@ -770,5 +770,302 @@
       "valid": false,
       "resolved": [2026, 11, 24]
     }
-  ]
+  ],
+  "rewards_offer_vectors": {
+    "saving_and_badge_cases": [
+      {
+        "id": "percentage_off_whole_penny",
+        "merchant": {
+          "reward_type": "percentage_off",
+          "discount_pct": 15,
+          "typical_spend_pence": 2400,
+          "offer_title": "design books and prints"
+        },
+        "expected_saving_pence": 360,
+        "expected_badge": "15% off"
+      },
+      {
+        "id": "percentage_off_half_penny_rounds_up",
+        "merchant": {
+          "reward_type": "percentage_off",
+          "discount_pct": 15,
+          "typical_spend_pence": 1350,
+          "offer_title": "hand-tied flowers"
+        },
+        "expected_saving_pence": 203,
+        "expected_badge": "15% off"
+      },
+      {
+        "id": "percentage_off_omitted_type_defaults",
+        "merchant": {
+          "discount_pct": 10,
+          "typical_spend_pence": 1275,
+          "offer_title": "deli items"
+        },
+        "expected_saving_pence": 128,
+        "expected_badge": "10% off"
+      },
+      {
+        "id": "cashback_half_penny_rounds_up",
+        "merchant": {
+          "reward_type": "cashback",
+          "discount_pct": 15,
+          "typical_spend_pence": 2150,
+          "offer_title": "reformer pilates sessions"
+        },
+        "expected_saving_pence": 323,
+        "expected_badge": "15% cashback"
+      },
+      {
+        "id": "fixed_off_with_min_spend",
+        "merchant": {
+          "reward_type": "fixed_off",
+          "discount_pence": 500,
+          "min_spend_pence": 2500,
+          "typical_spend_pence": 2800,
+          "offer_title": "sharing boards and lunch"
+        },
+        "expected_saving_pence": 500,
+        "expected_badge": "£5 off £25+"
+      },
+      {
+        "id": "fixed_off_without_min_spend",
+        "merchant": {
+          "reward_type": "fixed_off",
+          "discount_pence": 350,
+          "typical_spend_pence": 1800,
+          "offer_title": "street food stalls"
+        },
+        "expected_saving_pence": 350,
+        "expected_badge": "£3.50 off"
+      },
+      {
+        "id": "free_perk_saving_and_badge",
+        "merchant": {
+          "reward_type": "free_perk",
+          "reward_badge": "Free doughnut",
+          "estimated_saving_pence": 420,
+          "typical_spend_pence": 1200,
+          "offer_title": "with any speciality coffee"
+        },
+        "expected_saving_pence": 420,
+        "expected_badge": "Free doughnut"
+      },
+      {
+        "id": "two_for_one_saving_and_badge",
+        "merchant": {
+          "reward_type": "two_for_one",
+          "estimated_saving_pence": 1200,
+          "typical_spend_pence": 2400,
+          "offer_title": "independent cinema tickets"
+        },
+        "expected_saving_pence": 1200,
+        "expected_badge": "2-for-1"
+      }
+    ],
+    "catalogue_summary_cases": [
+      {
+        "id": "only_percentage_single_demo",
+        "catalog_mode": "sample_demo",
+        "merchants": [{ "reward_type": "percentage_off", "discount_pct": 10 }],
+        "expected_header": "10% local rewards"
+      },
+      {
+        "id": "only_percentage_range_pilot",
+        "catalog_mode": "partner_pilot",
+        "merchants": [
+          { "reward_type": "percentage_off", "discount_pct": 15 },
+          { "reward_type": "percentage_off", "discount_pct": 20 }
+        ],
+        "expected_header": "15%\u201320% partner offers"
+      },
+      {
+        "id": "only_cashback_single_pilot",
+        "catalog_mode": "partner_pilot",
+        "merchants": [{ "reward_type": "cashback", "discount_pct": 15 }],
+        "expected_header": "15% cashback offers"
+      },
+      {
+        "id": "only_cashback_range_demo",
+        "catalog_mode": "sample_demo",
+        "merchants": [
+          { "reward_type": "cashback", "discount_pct": 10 },
+          { "reward_type": "cashback", "discount_pct": 15 }
+        ],
+        "expected_header": "10%\u201315% cashback rewards"
+      },
+      {
+        "id": "mixed_discount_and_perks_no_cashback",
+        "catalog_mode": "sample_demo",
+        "merchants": [
+          { "reward_type": "percentage_off", "discount_pct": 15 },
+          { "reward_type": "fixed_off", "discount_pence": 500 }
+        ],
+        "expected_header": "Up to 15% off & local perks"
+      },
+      {
+        "id": "mixed_discount_cashback_and_perks_keeps_discount_cap_separate",
+        "catalog_mode": "sample_demo",
+        "merchants": [
+          { "reward_type": "percentage_off", "discount_pct": 15 },
+          { "reward_type": "cashback", "discount_pct": 25 },
+          { "reward_type": "free_perk", "reward_badge": "Free pastry" }
+        ],
+        "expected_header": "Up to 15% off, cashback & perks"
+      },
+      {
+        "id": "cashback_and_perks_without_discount",
+        "catalog_mode": "partner_pilot",
+        "merchants": [
+          { "reward_type": "cashback", "discount_pct": 15 },
+          { "reward_type": "two_for_one", "estimated_saving_pence": 1200 }
+        ],
+        "expected_header": "Up to 15% cashback & local perks"
+      },
+      {
+        "id": "non_percentage_only_demo",
+        "catalog_mode": "sample_demo",
+        "merchants": [
+          { "reward_type": "fixed_off", "discount_pence": 400 },
+          { "reward_type": "free_perk", "reward_badge": "Free coffee" }
+        ],
+        "expected_header": "Local rewards & perks"
+      },
+      {
+        "id": "non_percentage_only_pilot",
+        "catalog_mode": "partner_pilot",
+        "merchants": [
+          { "reward_type": "fixed_off", "discount_pence": 400 },
+          { "reward_type": "two_for_one", "estimated_saving_pence": 1000 }
+        ],
+        "expected_header": "Local partner perks & savings"
+      }
+    ],
+    "coord_3dp_vectors": [
+      { "id": "positive_even_half_tie", "raw": 53.4805, "expected_float": 53.481, "expected_str": "53.481" },
+      { "id": "positive_odd_half_tie", "raw": 53.4815, "expected_float": 53.482, "expected_str": "53.482" },
+      { "id": "negative_odd_half_tie", "raw": -2.0035, "expected_float": -2.004, "expected_str": "-2.004" },
+      { "id": "negative_even_half_tie", "raw": -2.0025, "expected_float": -2.003, "expected_str": "-2.003" },
+      { "id": "raw_below_half_no_double_round", "raw": 53.48049, "expected_float": 53.48, "expected_str": "53.480" },
+      { "id": "negative_near_zero_no_minus_zero", "raw": -0.0004, "expected_float": 0.0, "expected_str": "0.000" },
+      { "id": "negative_half_near_zero", "raw": -0.0005, "expected_float": -0.001, "expected_str": "-0.001" }
+    ],
+    "itinerary_pool": [
+      {
+        "id": "pool-cafe-morning",
+        "city": "testville",
+        "category": "coffee_and_bakery",
+        "itinerary_slot": "morning",
+        "fallback_hours_by_day": { "weekday": "08:00-16:00", "saturday": "09:00-16:00", "sunday": "09:00-15:00" }
+      },
+      {
+        "id": "pool-cafe-morning-2",
+        "city": "testville",
+        "category": "coffee_and_bakery",
+        "itinerary_slot": "morning",
+        "fallback_hours_by_day": { "weekday": "07:30-18:00", "saturday": "08:30-18:00", "sunday": "09:00-17:00" }
+      },
+      {
+        "id": "pool-deli-late-morning",
+        "city": "testville",
+        "category": "food_markets",
+        "itinerary_slot": "late_morning",
+        "fallback_hours_by_day": { "weekday": "08:00-21:00", "saturday": "08:00-21:30", "sunday": "09:00-20:00" }
+      },
+      {
+        "id": "pool-shop-late-morning",
+        "city": "testville",
+        "category": "shops",
+        "itinerary_slot": "late_morning",
+        "fallback_hours_by_day": { "weekday": "10:00-18:00", "saturday": "10:00-18:00", "sunday": "11:00-17:00" }
+      },
+      {
+        "id": "pool-shop-records",
+        "city": "testville",
+        "category": "shops",
+        "itinerary_slot": "late_morning",
+        "fallback_hours_by_day": { "weekday": "10:00-18:00", "saturday": "10:00-18:00", "sunday": "11:00-17:00" }
+      },
+      {
+        "id": "pool-florist-sun-closed",
+        "city": "testville",
+        "category": "florists",
+        "itinerary_slot": "late_morning",
+        "fallback_hours_by_day": { "weekday": "09:30-17:30", "saturday": "10:00-17:00", "sunday": "closed" }
+      },
+      {
+        "id": "pool-florist-sun-open",
+        "city": "testville",
+        "category": "florists",
+        "itinerary_slot": "late_morning",
+        "fallback_hours_by_day": { "weekday": "09:30-17:30", "saturday": "10:00-17:00", "sunday": "10:30-16:00" }
+      },
+      {
+        "id": "pool-dining-lunch",
+        "city": "testville",
+        "category": "dining",
+        "itinerary_slot": "lunch",
+        "fallback_hours_by_day": { "weekday": "09:00-22:00", "saturday": "09:00-22:30", "sunday": "09:00-21:00" }
+      },
+      {
+        "id": "pool-wellness-afternoon",
+        "city": "testville",
+        "category": "wellness",
+        "itinerary_slot": "afternoon",
+        "fallback_hours_by_day": { "weekday": "07:00-20:00", "saturday": "08:00-17:00", "sunday": "09:00-16:00" }
+      }
+    ],
+    "itinerary_selection_cases": [
+      {
+        "id": "all_categories_saturday_slot_balanced",
+        "city_slug": "testville",
+        "selected_categories": [],
+        "day_key": "saturday",
+        "prioritized_ids": [],
+        "expected_ids": [
+          "pool-cafe-morning",
+          "pool-deli-late-morning",
+          "pool-dining-lunch",
+          "pool-wellness-afternoon"
+        ]
+      },
+      {
+        "id": "shops_and_cafes_overview_carryover",
+        "city_slug": "testville",
+        "selected_categories": ["shops", "coffee_and_bakery"],
+        "day_key": "weekday",
+        "prioritized_ids": [
+          "pool-shop-late-morning",
+          "pool-shop-records",
+          "pool-cafe-morning-2",
+          "pool-cafe-morning"
+        ],
+        "expected_ids": [
+          "pool-cafe-morning",
+          "pool-cafe-morning-2",
+          "pool-shop-late-morning",
+          "pool-shop-records"
+        ]
+      },
+      {
+        "id": "florists_strict_category_filter_no_silent_injection",
+        "city_slug": "testville",
+        "selected_categories": ["florists"],
+        "day_key": "saturday",
+        "prioritized_ids": [],
+        "expected_ids": [
+          "pool-florist-sun-closed",
+          "pool-florist-sun-open"
+        ]
+      },
+      {
+        "id": "florists_sunday_skips_closed",
+        "city_slug": "testville",
+        "selected_categories": ["florists"],
+        "day_key": "sunday",
+        "prioritized_ids": [],
+        "expected_ids": ["pool-florist-sun-open"]
+      }
+    ]
+  }
 }

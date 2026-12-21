@@ -75,6 +75,7 @@ class ClientStart(BaseModel):
     demoDate: StrictStr | None = None
     sessionId: StrictStr | None = Field(default=None, min_length=1)
     lastUiSeq: StrictInt | None = Field(default=None, ge=0)
+    clientVersion: StrictInt | None = Field(default=None, ge=1, le=100)
 
 
 class AudioFrame(BaseModel):
@@ -122,6 +123,7 @@ class ClientLocation(BaseModel):
     lat: StrictFloat | StrictInt | None
     lng: StrictFloat | StrictInt | None
     resetOverride: StrictBool = False
+    grantId: StrictInt | None = Field(default=None, ge=1, le=1_000_000)
 
     @field_validator("lat")
     @classmethod
@@ -147,6 +149,16 @@ class ClientLocation(BaseModel):
     def _validate_paired_coords(self) -> ClientLocation:
         if (self.lat is None) != (self.lng is None):
             raise ValueError("lat and lng must both be numbers or both be null")
+        if self.lat is None and self.grantId is not None:
+            raise ValueError("grantId must be null or omitted when clearing location")
+        if (
+            self.lat is not None
+            and "grantId" in self.model_fields_set
+            and self.grantId is None
+        ):
+            raise ValueError(
+                "grantId must be a positive integer when coordinates are provided"
+            )
         return self
 
 
@@ -171,11 +183,13 @@ _SAFE_CLIENT_FIELDS = frozenset(
         "demoDate",
         "sessionId",
         "lastUiSeq",
+        "clientVersion",
         "data",
         "text",
         "lat",
         "lng",
         "resetOverride",
+        "grantId",
     }
 )
 
@@ -231,9 +245,13 @@ def parse_client_msg(raw: str) -> ClientMsg:
 
 def serialize_client_msg(msg: ClientMsg) -> str:
     if isinstance(msg, ClientLocation):
-        # Preserve explicit `lat: null, lng: null` required by ws_protocol.schema.json.
+        # Preserve explicit `lat: null, lng: null` required by ws_protocol.schema.json,
+        # while omitting `grantId` when unset so non-null coordinate frames stay schema-valid.
+        dumped = msg.model_dump(mode="json")
+        if dumped.get("grantId") is None:
+            dumped.pop("grantId", None)
         return json.dumps(
-            msg.model_dump(mode="json"),
+            dumped,
             separators=(",", ":"),
         )
     return json.dumps(

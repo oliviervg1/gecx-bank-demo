@@ -1,5 +1,6 @@
-import { CloudSun, ExternalLink, Footprints } from 'lucide-react'
+import { CloudSun, ExternalLink, Footprints, Route } from 'lucide-react'
 import type {
+  RewardsArrivalLegState,
   RewardsItemState,
   RewardsItineraryLegState,
   RewardsWeatherState,
@@ -7,7 +8,7 @@ import type {
 import {
   ITINERARY_SLOT_LABELS,
   estimateCombinedSavingsPence,
-  formatOfferDetail,
+  formatOfferBadge,
   formatTravelDuration,
   formatUkDistance,
   resolveDisplayedHours,
@@ -19,21 +20,29 @@ import { formatGBPFromPence } from '../../util/currency'
 interface RewardsItineraryViewProps {
   stops: readonly RewardsMerchant[]
   itemsById: Record<string, RewardsItemState>
+  arrivalLeg: RewardsArrivalLegState | null
+  showArrivalInfo: boolean
   legs: readonly RewardsItineraryLegState[]
   weather: RewardsWeatherState | null
   selectedMerchantId: string
   onSelectMerchant: (merchantId: string) => void
+  areaLabel: string
   cityDisplayName: string
+  onBuildLiveItinerary?: () => void
 }
 
 export function RewardsItineraryView({
   stops,
   itemsById,
+  arrivalLeg,
+  showArrivalInfo,
   legs,
   weather,
   selectedMerchantId,
   onSelectMerchant,
+  areaLabel,
   cityDisplayName,
+  onBuildLiveItinerary,
 }: RewardsItineraryViewProps) {
   const openStops = stops.filter((stop) => itemsById[stop.id]?.hours_status !== 'closed')
   const combinedSavingsPence = estimateCombinedSavingsPence(openStops)
@@ -58,9 +67,32 @@ export function RewardsItineraryView({
     }
   }
   const hasCompleteLegCoverage = stops.length >= 2 && matchedLegCount === stops.length - 1
+  const matchingArrivalLeg =
+    showArrivalInfo && arrivalLeg && stops[0] && arrivalLeg.to_id === stops[0].id
+      ? arrivalLeg
+      : null
 
   return (
     <div className="pt-3" data-testid="rewards-itinerary-panel">
+      {/* Manual itinerary tab CTA to request live street-level walking routes from Concierge */}
+      {onBuildLiveItinerary && stops.length > 0 && (
+        <div className="pb-3 mb-3 border-b border-brand-divider flex flex-wrap items-center justify-between gap-2">
+          <p className="text-[0.8125rem] text-brand-muted leading-snug">
+            Previewing Saturday-open stops. Ask the concierge to plot a live walking route with
+            opening hours and weather.
+          </p>
+          <button
+            type="button"
+            data-testid="build-live-itinerary-cta"
+            onClick={onBuildLiveItinerary}
+            className="min-h-11 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-brand-green bg-brand-green text-white text-[0.75rem] font-semibold hover:bg-brand-green-deep transition-colors shrink-0"
+          >
+            <Route size={14} aria-hidden="true" />
+            <span>Build live walking route with Concierge</span>
+          </button>
+        </div>
+      )}
+
       {/* Weekend weather row: rendered strictly when live forecast is present, never invented. */}
       {weather && (
         <div
@@ -75,11 +107,38 @@ export function RewardsItineraryView({
           <div className="min-w-0 leading-snug">
             <span className="font-semibold">{weather.date_label} forecast:</span>{' '}
             <span>
-              {weather.summary}, {weather.is_daily_high ? `high ${weather.temp_c}°C` : `${weather.temp_c}°C`} (
+              {weather.summary},{' '}
+              {weather.is_daily_high ? `high ${weather.temp_c}°C` : `${weather.temp_c}°C`} (
               {weather.rain_chance_pct}% {weather.precip_type ?? 'precipitation'} chance).
             </span>{' '}
             <span className="text-brand-muted">{weather.indoor_hint}</span>
           </div>
+        </div>
+      )}
+
+      {/* Arrival walk leg from starting area to Stop 1 (kept distinct from inter-stop walking total) */}
+      {matchingArrivalLeg && (
+        <div
+          data-testid="rewards-arrival-leg"
+          className="pb-3 mb-1 border-b border-brand-divider flex items-center gap-1.5 text-[0.75rem] text-brand-muted tabular-nums"
+        >
+          <Footprints size={13} aria-hidden="true" className="text-brand-green shrink-0" />
+          <span>
+            Walk from {areaLabel} to Stop 1:{' '}
+            <strong className="font-semibold text-brand-text">
+              {formatTravelDuration(
+                matchingArrivalLeg.duration_minutes,
+                'WALK',
+                matchingArrivalLeg.distance_status === 'approximate',
+              )}
+            </strong>{' '}
+            (
+            {formatUkDistance(
+              matchingArrivalLeg.distance_meters,
+              matchingArrivalLeg.distance_status === 'approximate',
+            )}
+            )
+          </span>
         </div>
       )}
 
@@ -143,8 +202,14 @@ export function RewardsItineraryView({
                       </div>
 
                       <div className="mt-1.5 pl-7 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                        <span className="text-[0.8125rem] font-semibold text-brand-green">
-                          {formatOfferDetail(stop)}
+                        <span
+                          data-testid="rewards-itinerary-badge"
+                          className="text-[0.8125rem] font-semibold text-brand-green"
+                        >
+                          {formatOfferBadge(stop)}
+                        </span>
+                        <span className="text-[0.8125rem] text-brand-text">
+                          {stop.offer_title}
                         </span>
                       </div>
 
@@ -181,10 +246,12 @@ export function RewardsItineraryView({
                           'WALK',
                           legToNext.distance_status === 'approximate',
                         )}{' '}
-                        ({formatUkDistance(
+                        (
+                        {formatUkDistance(
                           legToNext.distance_meters,
                           legToNext.distance_status === 'approximate',
-                        )})
+                        )}
+                        )
                       </span>
                     </div>
                   )}
@@ -201,7 +268,7 @@ export function RewardsItineraryView({
             <span className="text-brand-muted">
               {hasCompleteLegCoverage ? (
                 <>
-                  Total walking:{' '}
+                  Walking between stops:{' '}
                   <strong className="font-semibold text-brand-text">
                     {formatTravelDuration(totalWalkMinutes, 'WALK', anyApproxLeg)}
                   </strong>

@@ -126,6 +126,7 @@ def test_every_client_msg_round_trips_and_validates_against_ws_protocol_schema()
 
     cases: list[ClientMsg] = [
         ClientStart(type="start", persona="chloe"),
+        ClientStart(type="start", persona="chloe", clientVersion=2),
         ClientStart(
             type="start",
             persona="david",
@@ -133,6 +134,7 @@ def test_every_client_msg_round_trips_and_validates_against_ws_protocol_schema()
             demoDate="2026-11-24",
             sessionId="3f1c8a2e-9b47-4d6a-8e21-5c7b0d9f4a13",
             lastUiSeq=4,
+            clientVersion=2,
         ),
         ClientStart(
             type="start",
@@ -143,7 +145,7 @@ def test_every_client_msg_round_trips_and_validates_against_ws_protocol_schema()
         AudioFrame(type="audio", data=even_pcm_b64),
         ClientText(type="text", text="How much did I spend this month?"),
         ClientLocation(type="location", lat=53.4824, lng=-2.2356),
-        ClientLocation(type="location", lat=53, lng=-2, resetOverride=True),
+        ClientLocation(type="location", lat=53, lng=-2, resetOverride=True, grantId=3),
         ClientLocation(type="location", lat=None, lng=None),
         ClientStop(type="stop"),
     ]
@@ -219,9 +221,11 @@ def test_every_server_msg_round_trips_and_validates_against_ws_protocol_schema()
                     "page": "rewards",
                     "rewards_view": "itinerary",
                     "rewards_category": "all",
+                    "rewards_categories": ["coffee_and_bakery", "shops"],
                     "rewards_city": "Manchester",
                     "rewards_area_label": "Northern Quarter, Manchester",
                     "rewards_location_source": "browser",
+                    "rewards_location_grant_id": 2,
                     "rewards_travel_mode": "WALK",
                     "rewards_sample_offers": True,
                     "rewards_merchant_ids": ["manchester-chapter-one-books"],
@@ -234,6 +238,13 @@ def test_every_server_msg_round_trips_and_validates_against_ws_protocol_schema()
                             "hours_status": "verified",
                             "maps_uri": "https://maps.google.com/?cid=1234567890",
                         }
+                    },
+                    "rewards_arrival_leg": {
+                        "to_id": "manchester-chapter-one-books",
+                        "distance_meters": 180,
+                        "duration_minutes": 3,
+                        "distance_status": "live",
+                        "encoded_polyline": "_p~iF~ps|U_ulLnnqC",
                     },
                     "rewards_itinerary_legs": [
                         {
@@ -274,9 +285,11 @@ def test_every_server_msg_round_trips_and_validates_against_ws_protocol_schema()
                     "page": "rewards",
                     "rewards_view": "itinerary",
                     "rewards_category": "all",
+                    "rewards_categories": ["coffee_and_bakery", "shops"],
                     "rewards_city": "Manchester",
                     "rewards_area_label": "Northern Quarter, Manchester",
                     "rewards_location_source": "browser",
+                    "rewards_location_grant_id": 2,
                     "rewards_travel_mode": "WALK",
                     "rewards_sample_offers": True,
                     "rewards_merchant_ids": ["manchester-chapter-one-books"],
@@ -289,6 +302,13 @@ def test_every_server_msg_round_trips_and_validates_against_ws_protocol_schema()
                             "hours_status": "verified",
                             "maps_uri": "https://maps.google.com/?cid=1234567890",
                         }
+                    },
+                    "rewards_arrival_leg": {
+                        "to_id": "manchester-chapter-one-books",
+                        "distance_meters": 180,
+                        "duration_minutes": 3,
+                        "distance_status": "live",
+                        "encoded_polyline": "_p~iF~ps|U_ulLnnqC",
                     },
                     "rewards_itinerary_legs": [
                         {
@@ -390,6 +410,12 @@ def test_rejects_malformed_client_frames_and_odd_byte_pcm() -> None:
     with pytest.raises(ValueError):
         parse_client_msg('{"type":"start","persona":"chloe","lastUiSeq":true}')
     with pytest.raises(ValueError):
+        parse_client_msg('{"type":"start","persona":"chloe","clientVersion":0}')
+    with pytest.raises(ValueError):
+        parse_client_msg('{"type":"start","persona":"chloe","clientVersion":101}')
+    with pytest.raises(ValueError):
+        parse_client_msg('{"type":"start","persona":"chloe","clientVersion":true}')
+    with pytest.raises(ValueError):
         parse_client_msg('{"type":"stop","unexpected":1}')
     with pytest.raises(ValueError):
         parse_client_msg('{"type":"text","text":"hi","extraTopKey":1}')
@@ -427,6 +453,10 @@ def test_rejects_malformed_client_location_frames_without_leaking_coordinates() 
         f'{{"type":"location","lat":{huge_int},"lng":-2.235619}}',
         f'{{"type":"location","lat":53.482491,"lng":-{huge_int}}}',
         '{"type":"location","lat":53.482491,"lng":-2.235619,"resetOverride":"yes"}',
+        '{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":0}',
+        '{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":null}',
+        '{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":true}',
+        '{"type":"location","lat":null,"lng":null,"grantId":2}',
         '{"type":"location","lat":53.482491,"lng":-2.235619,"extra":1}',
         '{"type":"location","lat":53.482491,"lng":-2.235619',  # malformed JSON with coords
     ]

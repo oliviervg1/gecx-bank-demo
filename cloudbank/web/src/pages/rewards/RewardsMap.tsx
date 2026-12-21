@@ -1,24 +1,34 @@
 import { useEffect, useMemo, useState } from 'react'
+import { RefreshCw } from 'lucide-react'
 import type {
+  RewardsArrivalLegState,
   RewardsItineraryLegState,
   RewardsTravelMode,
   RewardsViewId,
 } from '../../agent/protocol'
-import { decodeGooglePolyline, type DecodedPoint, type RewardsMerchant } from '../../data/rewardsCatalog'
+import {
+  decodeGooglePolyline,
+  quantizeCoord3dp,
+  type DecodedPoint,
+  type RewardsMerchant,
+} from '../../data/rewardsCatalog'
 
 interface RewardsMapProps {
   merchants: readonly RewardsMerchant[]
   mode: RewardsViewId
   travelMode: RewardsTravelMode
+  arrivalLeg: RewardsArrivalLegState | null
   itineraryLegs: readonly RewardsItineraryLegState[]
   selectedMerchantId: string
   originCoords: { lat: number; lng: number } | null
   showOriginPin: boolean
   areaLabel: string
   hasLiveRoutes: boolean
+  onRetryWalkingRoute?: () => void
 }
 
 const MAX_MAP_MERCHANTS = 6
+const MAX_STATIC_MAP_POLYLINES = 6
 const SVG_WIDTH = 640
 const SVG_HEIGHT = 320
 const SVG_PAD_X = 52
@@ -31,27 +41,118 @@ function isSafeStaticMapUrl(raw: unknown): raw is string {
   )
 }
 
+interface OrderedRouteSegment {
+  role: 'arrival' | 'leg'
+  encoded: string
+  decoded: DecodedPoint[]
+}
+
+interface ResolvedRouteGeometry {
+  orderedSegments: OrderedRouteSegment[]
+  orderedEncodedPolylines: string[]
+  hasCompleteWalkingPath: boolean
+  hasPartialMissingGeometry: boolean
+}
+
+function resolveOrderedRouteGeometry(
+  merchants: readonly RewardsMerchant[],
+  mode: RewardsViewId,
+  arrivalLeg: RewardsArrivalLegState | null,
+  itineraryLegs: readonly RewardsItineraryLegState[],
+  originCoords: { lat: number; lng: number } | null,
+  showOriginPin: boolean,
+  hasLiveRoutes: boolean,
+): ResolvedRouteGeometry {
+  if (mode !== 'itinerary' || merchants.length === 0) {
+    return {
+      orderedSegments: [],
+      orderedEncodedPolylines: [],
+      hasCompleteWalkingPath: false,
+      hasPartialMissingGeometry: false,
+    }
+  }
+
+  const orderedSegments: OrderedRouteSegment[] = []
+  const includeArrivalOnMap = showOriginPin && originCoords !== null
+  const firstStop = merchants[0]
+
+  let arrivalDecoded: DecodedPoint[] = []
+  if (
+    includeArrivalOnMap &&
+    firstStop &&
+    arrivalLeg &&
+    arrivalLeg.to_id === firstStop.id &&
+    typeof arrivalLeg.encoded_polyline === 'string' &&
+    arrivalLeg.encoded_polyline.length >= 2
+  ) {
+    arrivalDecoded = decodeGooglePolyline(arrivalLeg.encoded_polyline)
+    if (arrivalDecoded.length >= 2) {
+      orderedSegments.push({
+        role: 'arrival',
+        encoded: arrivalLeg.encoded_polyline,
+        decoded: arrivalDecoded,
+      })
+    }
+  }
+
+  const legByPair = new Map<string, RewardsItineraryLegState>()
+  for (const leg of itineraryLegs) {
+    legByPair.set(`${leg.from_id}->${leg.to_id}`, leg)
+  }
+
+  let allAdjacentDecoded = true
+  for (let i = 0; i < merchants.length - 1; i++) {
+    const cur = merchants[i]
+    const nxt = merchants[i + 1]
+    if (!cur || !nxt) continue
+    const leg = legByPair.get(`${cur.id}->${nxt.id}`)
+    const poly =
+      leg && typeof leg.encoded_polyline === 'string' && leg.encoded_polyline.length >= 2
+        ? leg.encoded_polyline
+        : ''
+    const decoded = poly ? decodeGooglePolyline(poly) : []
+    if (decoded.length >= 2) {
+      orderedSegments.push({ role: 'leg', encoded: poly, decoded })
+    } else {
+      allAdjacentDecoded = false
+    }
+  }
+
+  const arrivalComplete = !includeArrivalOnMap || arrivalDecoded.length >= 2
+  const hasCompleteWalkingPath =
+    allAdjacentDecoded &&
+    arrivalComplete &&
+    (merchants.length >= 2 || arrivalDecoded.length >= 2)
+  const hasPartialMissingGeometry =
+    hasLiveRoutes && (!allAdjacentDecoded || (includeArrivalOnMap && arrivalDecoded.length < 2))
+
+  const orderedEncodedPolylines = orderedSegments
+    .slice(0, MAX_STATIC_MAP_POLYLINES)
+    .map((seg) => seg.encoded)
+
+  return {
+    orderedSegments,
+    orderedEncodedPolylines,
+    hasCompleteWalkingPath,
+    hasPartialMissingGeometry,
+  }
+}
+
 interface ProjectedSchematic {
   pins: Array<{ id: string; name: string; index: number; x: number; y: number }>
   origin: { x: number; y: number } | null
-  decodedSegments: Array<Array<{ x: number; y: number }>>
+  decodedSegments: Array<{ role: 'arrival' | 'leg'; points: Array<{ x: number; y: number }> }>
   illustrativeConnector: Array<{ x: number; y: number }>
 }
 
 function projectSchematic(
   merchants: readonly RewardsMerchant[],
   mode: RewardsViewId,
-  itineraryLegs: readonly RewardsItineraryLegState[],
+  orderedSegments: readonly OrderedRouteSegment[],
   originCoords: { lat: number; lng: number } | null,
   showOriginPin: boolean,
+  hasLiveRoutes: boolean,
 ): ProjectedSchematic {
-  const decodedRaw: DecodedPoint[][] =
-    mode === 'itinerary'
-      ? itineraryLegs
-          .map((leg) => (leg.encoded_polyline ? decodeGooglePolyline(leg.encoded_polyline) : []))
-          .filter((pts) => pts.length >= 2)
-      : []
-
   const allPoints: DecodedPoint[] = []
   for (const m of merchants) {
     allPoints.push({ lat: m.lat, lng: m.lng })
@@ -59,8 +160,8 @@ function projectSchematic(
   if (showOriginPin && originCoords) {
     allPoints.push(originCoords)
   }
-  for (const seg of decodedRaw) {
-    for (const pt of seg) {
+  for (const seg of orderedSegments) {
+    for (const pt of seg.decoded) {
       allPoints.push(pt)
     }
   }
@@ -103,9 +204,13 @@ function projectSchematic(
   })
 
   const origin = showOriginPin && originCoords ? project(originCoords) : null
-  const decodedSegments = decodedRaw.map((seg) => seg.map(project))
+  const decodedSegments = orderedSegments.map((seg) => ({
+    role: seg.role,
+    points: seg.decoded.map(project),
+  }))
+  // Show a faint dashed stop-order preview ONLY on the manual itinerary tab (never fabricating chords over live incomplete routes).
   const illustrativeConnector =
-    mode === 'itinerary' && decodedSegments.length === 0 && pins.length >= 2
+    mode === 'itinerary' && !hasLiveRoutes && decodedSegments.length === 0 && pins.length >= 2
       ? pins.map((p) => ({ x: p.x, y: p.y }))
       : []
 
@@ -116,12 +221,14 @@ export function RewardsMap({
   merchants,
   mode,
   travelMode,
+  arrivalLeg,
   itineraryLegs,
   selectedMerchantId,
   originCoords,
   showOriginPin,
   areaLabel,
   hasLiveRoutes,
+  onRetryWalkingRoute,
 }: RewardsMapProps) {
   const [mapFetchState, setMapFetchState] = useState<{ key: string; url: string | null }>({
     key: '',
@@ -134,18 +241,35 @@ export function RewardsMap({
     () => boundedMerchants.map((m) => m.id).join(','),
     [boundedMerchants],
   )
-  const polylinesKey = useMemo(
-    () =>
-      mode === 'itinerary'
-        ? itineraryLegs
-            .map((leg) => leg.encoded_polyline)
-            .filter((p): p is string => typeof p === 'string' && p.length >= 2)
-            .join('\n')
-        : '',
-    [mode, itineraryLegs],
+  const originLat = showOriginPin && originCoords ? quantizeCoord3dp(originCoords.lat) : null
+  const originLng = showOriginPin && originCoords ? quantizeCoord3dp(originCoords.lng) : null
+  const quantizedOriginCoords = useMemo(
+    () => (originLat !== null && originLng !== null ? { lat: originLat, lng: originLng } : null),
+    [originLat, originLng],
   )
-  const originLat = showOriginPin && originCoords ? Math.round(originCoords.lat * 1000) / 1000 : null
-  const originLng = showOriginPin && originCoords ? Math.round(originCoords.lng * 1000) / 1000 : null
+  const geometry = useMemo(
+    () =>
+      resolveOrderedRouteGeometry(
+        boundedMerchants,
+        mode,
+        arrivalLeg,
+        itineraryLegs,
+        quantizedOriginCoords,
+        showOriginPin,
+        hasLiveRoutes,
+      ),
+    [
+      boundedMerchants,
+      mode,
+      arrivalLeg,
+      itineraryLegs,
+      quantizedOriginCoords,
+      showOriginPin,
+      hasLiveRoutes,
+    ],
+  )
+
+  const polylinesKey = geometry.orderedEncodedPolylines.join('\n')
   const requestKey = `${merchantIdsKey}\u0000${mode}\u0000${polylinesKey}\u0000${originLat ?? ''}\u0000${originLng ?? ''}`
 
   useEffect(() => {
@@ -194,8 +318,23 @@ export function RewardsMap({
   }, [requestKey, merchantIdsKey, mode, polylinesKey, originLat, originLng])
 
   const schematic = useMemo(
-    () => projectSchematic(boundedMerchants, mode, itineraryLegs, originCoords, showOriginPin),
-    [boundedMerchants, mode, itineraryLegs, originCoords, showOriginPin],
+    () =>
+      projectSchematic(
+        boundedMerchants,
+        mode,
+        geometry.orderedSegments,
+        quantizedOriginCoords,
+        showOriginPin,
+        hasLiveRoutes,
+      ),
+    [
+      boundedMerchants,
+      mode,
+      geometry.orderedSegments,
+      quantizedOriginCoords,
+      showOriginPin,
+      hasLiveRoutes,
+    ],
   )
 
   const activeStaticUrl = mapFetchState.key === requestKey ? mapFetchState.url : null
@@ -207,9 +346,10 @@ export function RewardsMap({
   // Walking itineraries always use pedestrian inter-stop routes regardless of arrival travelMode.
   const showWalkingBetaNotice =
     mode === 'itinerary' || (travelMode === 'WALK' && hasLiveRoutes)
-  const showIllustrativeStopOrderCaption =
+  const showManualStopOrderCaption =
     !useLiveGoogleImg &&
     mode === 'itinerary' &&
+    !hasLiveRoutes &&
     boundedMerchants.length >= 2 &&
     schematic.decodedSegments.length === 0
 
@@ -247,12 +387,13 @@ export function RewardsMap({
               <line x1="480" y1="0" x2="480" y2={SVG_HEIGHT} />
             </g>
 
-            {/* Real decoded street-level walking polylines when available */}
+            {/* Real decoded street-level walking polylines in exact route order (arrival + inter-stop legs) */}
             {schematic.decodedSegments.map((seg, idx) => (
               <polyline
-                key={`poly-${idx}`}
+                key={`poly-${seg.role}-${idx}`}
                 data-testid="rewards-svg-polyline"
-                points={seg.map((pt) => `${pt.x},${pt.y}`).join(' ')}
+                data-segment-role={seg.role}
+                points={seg.points.map((pt) => `${pt.x},${pt.y}`).join(' ')}
                 fill="none"
                 stroke="#0a4d35"
                 strokeWidth="3.5"
@@ -261,7 +402,7 @@ export function RewardsMap({
               />
             ))}
 
-            {/* Faint dashed connector only for illustrative manual stop order */}
+            {/* Faint dashed connector only for manual stop-order preview before asking Concierge */}
             {schematic.illustrativeConnector.length >= 2 && (
               <polyline
                 data-testid="rewards-svg-illustrative-line"
@@ -273,7 +414,7 @@ export function RewardsMap({
               />
             )}
 
-            {/* Optional browser origin marker */}
+            {/* Origin marker (confirmed spoken/persona anchor, or opt-in approximate browser pin) */}
             {schematic.origin && (
               <g data-testid="rewards-svg-origin-pin">
                 <circle
@@ -319,15 +460,39 @@ export function RewardsMap({
       </div>
 
       {/* Captions and beta cautions strictly below the map frame (never covering Google attribution). */}
-      <div className="mt-2 space-y-1 text-[0.75rem] text-brand-muted leading-snug">
-        {showIllustrativeStopOrderCaption && (
+      <div className="mt-2 space-y-1.5 text-[0.75rem] text-brand-muted leading-snug">
+        {geometry.hasPartialMissingGeometry && (
+          <div
+            role="status"
+            data-testid="rewards-incomplete-route-caption"
+            className="flex flex-wrap items-center justify-between gap-2 text-brand-text"
+          >
+            <span>
+              Part of the street walking path could not be loaded. Open the route links below or
+              retry.
+            </span>
+            {onRetryWalkingRoute && (
+              <button
+                type="button"
+                data-testid="retry-walking-route-btn"
+                onClick={onRetryWalkingRoute}
+                className="min-h-11 inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-brand-border-strong bg-white text-[0.75rem] font-semibold text-brand-green hover:border-brand-green transition-colors shrink-0"
+              >
+                <RefreshCw size={13} aria-hidden="true" />
+                <span>Retry walking route</span>
+              </button>
+            )}
+          </div>
+        )}
+        {showManualStopOrderCaption && (
           <p data-testid="rewards-illustrative-caption">
-            Suggested stop order. Open Google Maps for walking directions.
+            Suggested stop order. Ask the concierge for a live street-level walking route or open
+            Google Maps for directions.
           </p>
         )}
-        {!useLiveGoogleImg && !showIllustrativeStopOrderCaption && (
+        {!useLiveGoogleImg && !showManualStopOrderCaption && !geometry.hasPartialMissingGeometry && (
           <p>
-            {schematic.decodedSegments.length > 0
+            {geometry.hasCompleteWalkingPath || schematic.decodedSegments.length > 0
               ? `Neighbourhood walking schematic for ${areaLabel}.`
               : `Neighbourhood overview for ${areaLabel}.`}
           </p>

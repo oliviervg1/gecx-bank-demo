@@ -6,40 +6,43 @@
 
 ## 1. Overview and Architectural Principles
 
-`assist_rewards` powers two local retail rewards journeys on CX Agent Studio (CXAS): finding participating independent local businesses nearby with live walking or driving times and day-specific opening hours, and building ordered weekend high street day-out itineraries with street-level walking polylines, inter-stop walking durations, weekend weather forecasts, and estimated combined savings.
+`assist_rewards` powers Cloudbank's conversational-first local retail rewards experience on CX Agent Studio (CXAS): guiding customers through location confirmation and city-specific category selection across a 64-venue UK independent catalogue (7 categories and 5 strictly disjoint reward variants), updating the multi-category Rewards screen with live walking or driving times and natural 12-hour spoken opening hours, and offering either specific venue details or a complete street-level walking itinerary (arrival leg from the starting point to Stop 1 plus every inter-stop walking leg, weekend weather forecast, and integer-pence estimated savings).
 
 Core invariants:
 
 - Single-key return: always returns `{"agent_action": "..."}` and catches unexpected errors cleanly without crashing the conversation.
+- Conversational 4-stage discovery state machine: Stage 1 confirms the customer's UK location (unless already answered by a valid in-area spoken location or active browser geolocation), immediately persisting `confirmed_origin_key`; Stage 2 suggests only the categories available in that city; Stage 3 updates the multi-category Rewards view and returns a scannable 3 to 4 venue bulleted overview with natural 12-hour spoken opening hours (`_format_spoken_hours`, avoiding raw 24-hour voice readouts); Stage 4 offers deeper venue details or converts the selected offers into a walking itinerary. Immediate intents (`switch_intent`, `source_info`, and `merchant_details`) always bypass Stage 1 and Stage 2 prompts.
 - Detached native Google Maps MCP toolset: `google_maps` (`https://mapstools.googleapis.com/mcp`, `timeout: "5s"`, `serviceAccountAuthConfig` with `maps-platform.mapstools` scope, `toolFakeConfig.enableFakeMode: true`) is never attached directly to `rewards_agent`. `assist_rewards` calls `search_places`, `compute_routes`, and `lookup_weather` strictly asynchronously via `async_tools` through `_execute_mcp_batch`, degrading cleanly to local catalogue fallbacks when Maps MCP calls are unavailable or fail.
-- Deterministic location precedence: resolves the customer's active origin in strict order:
+- Deterministic location precedence, 3-decimal quantization, and browser grant correlation: resolves the active origin in strict order:
   1. Explicit spoken `location_override` persisted in `rewards_state["override_location"]`. Exact city overrides matching `_REWARDS_CITIES` keys or `display_name` resolve directly from `_REWARDS_CITIES` without a `search_places` geocode call, whereas neighbourhoods, street addresses, UK postcodes, and non-catalogue cities geocode via `search_places`.
   2. Sticky `override_location` from an earlier turn, unless cleared by a fresh browser geolocation grant carrying a new `clear_override_id`.
-  3. Opt-in session-only browser geolocation in `context.state["customer_location"]` (`source: "browser"`, rounded to 4 decimal places by `cloudbank/proxy`).
+  3. Opt-in session-only browser geolocation in `context.state["customer_location"]` (`source: "browser"`, quantized to 3 decimal places (~110 m) via exact Decimal half-up arithmetic and carrying an exact integral `grant_id`).
   4. Customer persona's UK city anchor from `cloudbank/shared/rewards_merchants.json` (`Manchester`, `Leeds`, `Bristol`, or `London`).
-- Out-of-area honesty and UK corroboration: when the resolved origin lies more than 25 km (`_OUT_OF_AREA_METERS`) from the nearest participating city, `assist_rewards` states honestly that no participating partners are listed near that area yet and names the nearest participating city rather than pretending distant venues are nearby. Non-UK geocodes and ambiguous UK place matches (>50 km apart) are rejected or clarified cleanly.
+  Before calling `compute_routes` on any origin, `_quantize_coord_3dp` coarsens coordinates to 3 decimal places (~110 m) so route calculations, attribution URLs, and arrival polylines never expose fine-grained coordinates. For browser origins (`rewards_location_source == "browser"`), `assist_rewards` echoes `rewards_location_grant_id` and never emits `rewards_origin_coords`; for confirmed `"spoken"` or `"persona"` origins, it emits the coarse 3-decimal `rewards_origin_coords` anchor so the itinerary map plots the starting point automatically.
+- Complete walking-path itineraries with Hop 2b closure bridging and RDP compaction: itinerary routes always compute both `rewards_arrival_leg` (Origin to Stop 1) and every adjacent `rewards_itinerary_legs` segment (`Stop i` to `Stop i+1`) with `travelMode: "WALK"` and `includePolyline: true` (computing driving arrival duration separately when `travel_mode="driving"`). If live place verification reveals that Stop 1 or a middle stop is closed, `_bridge_closed_itinerary_routes` runs a bounded Hop 2b `compute_routes` batch to compute the replacement arrival leg and any newly adjacent inter-stop legs. Valid raw polylines up to 20,000 characters are simplified via bounded-error Ramer-Douglas-Peucker (`_simplify_encoded_polyline`, synced from `cloudbank/cxas_shared/polyline_utils.py`) to fit the 500-character wire cap without drawing straight chords across turns.
+- Out-of-area honesty and UK corroboration: when the resolved origin lies more than 25 km (`_OUT_OF_AREA_METERS`) from the nearest participating city, `assist_rewards` states honestly that no participating partners are listed near that area yet, names the nearest participating city, and remembers it in `pending_proposed_city` (`awaiting_proposed_city`) so replying "yes" opens that city cleanly. Non-UK geocodes and ambiguous UK place matches (>50 km apart) are rejected or clarified without wiping prior confirmed context.
 - Verified place matching and strict attribution retention: `_verify_place_match` accepts either an exact pinned `place_id` match (when `place_id` is configured on a merchant) or, when unpinned, 250 m coordinate proximity corroborated by significant venue tokens and street or postcode tokens before trusting live Google Maps hours. Live hours, routes, and weather are emitted only when accompanied by validated Google Maps or Google Search attribution links in `ui_view_state["maps_sources"]` (up to 16 entries), paired with a plain-English Google Maps data disclosure in `agent_action`.
-- Wall-clock weekend weather and rate-neutral offers: weekend forecasts are requested using wall-clock `Europe/London` dates from platform `current_date` (never the statement `demo_date` in November 2026) and omitted silently when unavailable rather than invented. Discount percentages and estimated savings (`_half_up`) are computed dynamically from the synced merchant catalogue (`_REWARDS_CATALOG_MODE`, `_REWARDS_CITIES`, `_REWARDS_MERCHANTS`), returning assertive bulleted responses and human-readable Google Maps route attribution labels for the Rewards panel.
+- Wall-clock weekend weather and separated reward summaries: weekend forecasts are requested using wall-clock `Europe/London` dates from platform `current_date` (never the statement `demo_date` in November 2026) and omitted silently when unavailable. Estimated savings (`_merchant_saving_pence` using integer `_half_up`) and separated discount vs cashback catalogue summaries (`_catalogue_header_summary`, `_catalogue_spoken_summary`) are derived dynamically from the synced catalogue across all 5 disjoint reward variants (`percentage_off`, `cashback`, `fixed_off`, `free_perk`, and `two_for_one`).
 
 ## 2. Complete Workflow Flowchart
 
 ```mermaid
 flowchart TD
-    Entry["assist_rewards(query_type, category, location_override, travel_mode, day_preference, merchant_name, switch_intent)"] --> Switch{"switch_intent != ''?"}
-    Switch -->|"EVERYDAY_BANKING / SAVINGS / MORTGAGES"| Stage["Clear handoff_context and stage target_agent (with loop guard)"]
+    Entry["assist_rewards(query_type, categories, location_override, location_confirmed, travel_mode, day_preference, merchant_name, switch_intent)"] --> Switch{"switch_intent != ''?"}
+    Switch -->|"EVERYDAY_BANKING / SAVINGS / MORTGAGES"| Stage["Clear transient rewards stage + handoff_context and stage target_agent"]
     Switch -->|"NAVIGATE_HOME / NAVIGATE_PROFILE / CAPABILITIES / FAREWELL"| LocalNav["_handle_switch_intent() locally"]
-    Switch -->|"Empty"| Source{"query_type == source_info?"}
-    Source -->|"Yes"| SrcReply["Explain curated offers and live Google Maps data"]
-    Source -->|"No"| Origin["Resolve origin: spoken override > browser GPS > persona city"]
-    Origin --> Ambig{"Ambiguous or unmatched override?"}
-    Ambig -->|"Yes"| Clarify["Ask concise UK clarification without inventing venues"]
-    Ambig -->|"No"| Out{"Origin > 25 km from nearest city?"}
-    Out -->|"Yes"| OutArea["Emit out-of-area note and nearest participating city"]
-    Out -->|"No"| Mode{"query_type"}
-    Mode -->|"nearby_offers"| Nearby["Concurrent search_places + compute_routes -> emit Rewards nearby UI"]
-    Mode -->|"weekend_itinerary"| Itin["Select 3-4 open slots + concurrent places, WALK polylines, weather -> emit itinerary UI"]
-    Mode -->|"merchant_details"| Detail["Verify single venue place + route -> emit selected venue UI"]
-    Mode -->|"Unclear"| Unclear["_handle_unclear() (2-strike non-terminating ladder)"]
+    Switch -->|"Empty"| Immediate{"source_info or merchant_details?"}
+    Immediate -->|"Yes"| Direct["Answer provenance or single-venue details immediately (bypasses Stage 1/2)"]
+    Immediate -->|"No"| Origin["Resolve 3dp origin: spoken override > browser GPS (grant_id) > persona city"]
+    Origin --> Out{"Unmatched or > 25 km away?"}
+    Out -->|"Yes"| OutArea["Clarify UK area or propose nearest city (awaiting_proposed_city)"]
+    Out -->|"No"| LocGate{"Stage 1: Location confirmed?"}
+    LocGate -->|"No"| AskLoc["Persist pending slots, emit preview, ask location (awaiting_location)"]
+    LocGate -->|"Yes"| CatGate{"Stage 2: Categories selected?"}
+    CatGate -->|"No"| AskCat["Persist confirmed_origin_key, suggest city categories (awaiting_categories)"]
+    CatGate -->|"Yes"| Exec{"Effective intent?"}
+    Exec -->|"nearby_offers"| Nearby["Stage 3: Concurrent places + routes -> multi-category UI + 12h overview + Stage 4 offer"]
+    Exec -->|"weekend_itinerary"| Itin["Stage 4: Select up to 4 open stops -> places + arrival & inter-stop WALK polylines + Hop 2b bridging + weather"]
 ```
 
 ## 3. Tool Signature and Parameters
@@ -53,15 +56,9 @@ def assist_rewards(
         "merchant_details",
         "source_info",
     ] = "",
-    category: Literal[
-        "",
-        "all",
-        "food_and_drink",
-        "florists",
-        "shops",
-        "activities",
-    ] = "",
+    categories: str = "",
     location_override: str = "",
+    location_confirmed: Literal["", "yes", "no"] = "",
     travel_mode: Literal["", "walking", "driving"] = "",
     day_preference: Literal["", "today", "saturday", "sunday", "weekend"] = "",
     merchant_name: str = "",
@@ -81,9 +78,10 @@ def assist_rewards(
 | Parameter | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | `query_type` | `Literal[...]` | No (default `""`) | Rewards action (`"nearby_offers"`, `"weekend_itinerary"`, `"merchant_details"`, or `"source_info"`). |
-| `category` | `Literal[...]` | No (default `""`) | Optional category filter (`"all"`, `"food_and_drink"`, `"florists"`, `"shops"`, or `"activities"`). |
+| `categories` | `str` | No (default `""`) | Comma-separated canonical category slugs (`"coffee_and_bakery"`, `"dining"`, `"food_markets"`, `"shops"`, `"florists"`, `"wellness"`, `"activities"`), or `"all"` / `"mix"` for all local categories. |
 | `location_override` | `str` | No (default `""`) | Spoken UK city, neighbourhood, street address, or postcode overriding browser or default location. |
-| `travel_mode` | `Literal["", "walking", "driving"]` | No (default `""`) | Requested travel mode for nearby or arrival routing (`"walking"` or `"driving"`); itinerary inter-stop legs always use walking routes. |
+| `location_confirmed` | `Literal["", "yes", "no"]` | No (default `""`) | Confirmation response to a Stage 1 location prompt or an out-of-area proposed-city prompt (`"yes"` or `"no"`). |
+| `travel_mode` | `Literal["", "walking", "driving"]` | No (default `""`) | Requested travel mode for nearby or arrival duration (`"walking"` or `"driving"`); itinerary map polylines and inter-stop legs always use walking routes. |
 | `day_preference` | `Literal[...]` | No (default `""`) | Target day spoken by the caller (`"today"`, `"saturday"`, `"sunday"`, or `"weekend"`). |
 | `merchant_name` | `str` | No (default `""`) | Participating business name spoken by the caller for `"merchant_details"`. |
 | `switch_intent` | `Literal[...]` | No (default `""`) | Cross-product pivot or local navigation (`"EVERYDAY_BANKING"`, `"SAVINGS"`, `"MORTGAGES"`, `"NAVIGATE_HOME"`, `"NAVIGATE_PROFILE"`, `"CAPABILITIES"`, or `"FAREWELL"`). |
@@ -92,21 +90,21 @@ def assist_rewards(
 
 ### Helper Index ([python_code.py](../../cloudbank/cxas_app/Cloudbank/tools/assist_rewards/python_function/python_code.py))
 
-- `_clean_text_input`, `_parse_strict_https_url`, `_is_valid_maps_attribution_url`, `_haversine_meters`, and `_resolve_target_day`: input sanitisation, strict HTTPS Google Maps and Search attribution URL validation, great-circle distance calculation, and wall-clock `Europe/London` date resolution.
+- `_clean_text_input`, `_parse_strict_https_url`, `_is_valid_maps_attribution_url`, `_haversine_meters`, `_quantize_coord_3dp`, `_simplify_encoded_polyline`, and `_resolve_target_day`: input sanitisation, strict HTTPS Google Maps and Search attribution URL validation, great-circle distance calculation, exact Decimal half-up 3-decimal quantization, bounded-error RDP polyline compaction (synced from `cloudbank/cxas_shared/polyline_utils.py`), and wall-clock `Europe/London` date resolution.
 - `_build_place_search_request`, `_build_route_request`, `_build_weather_request`, and `_execute_mcp_batch`: documented Maps MCP payload builders and launch-all / resolve-all concurrent invocation strictly via `async_tools`, with local catalogue degradation and outage accounting.
-- `_verify_place_match`, `_parse_route_result`, and `_parse_weather_result`: strict venue corroboration, exact-day opening-hours extraction, bounded route and `encodedPolyline` parsing, and nested weather forecast parsing with mandatory attribution checks.
-- `_build_rewards_ui_payload`, `_handle_switch_intent`, and `_handle_unclear`: monotonic `ui_view_state` emission for `page: "rewards"`, spoke-local navigation, guarded cross-spoke pivots, and non-terminating 2-strike unclear recovery.
+- `_verify_place_match`, `_format_spoken_hours`, `_parse_route_result`, `_parse_weather_result`, `_merchant_saving_pence`, and `_catalogue_header_summary`: strict venue corroboration, exact-day opening-hours extraction and natural 12-hour British English spoken formatting, bounded route and `encodedPolyline` parsing, nested weather forecast parsing, 5-variant integer-pence savings calculation, and separated discount vs cashback catalogue summaries.
+- `_dispatch_rewards`, `_resolve_effective_intent`, `_resolve_effective_slots`, `_handle_location_decline`, `_select_itinerary_stops`, `_bridge_closed_itinerary_routes`, `_build_rewards_ui_payload`, `_handle_switch_intent`, and `_handle_unclear_in_stage`: 4-stage conversational discovery state machine, single-stop extend and incomplete-route retry binding, deterministic 4-pass itinerary selection, Hop 2b closure bridging, monotonic `ui_view_state` emission for `page: "rewards"`, spoke-local navigation, guarded cross-spoke pivots, and stage-aware 2-strike unclear recovery.
 
 ### Session State Reads and Writes
 
 | Variable | Direction | Purpose |
 | :--- | :--- | :--- |
-| `customer_location` | Read | Optional session-scoped browser coordinates `{lat, lng, source: "browser", clear_override_id?}` forwarded by `cloudbank/proxy` when the customer opts in. |
+| `customer_location` | Read | Optional session-scoped browser coordinates `{lat, lng, source: "browser", grant_id, clear_override_id?}` quantized to 3 decimal places (~110 m) and forwarded by `cloudbank/proxy` when the customer opts in. |
 | `persona_id` / `first_name` | Read | Resolves default UK city anchor and personalises farewells. |
 | `current_date` | Read | Platform wall-clock date used for `Europe/London` day-of-week hours and weekend weather forecasts. |
 | `pass_count` | Read | Bounds cross-spoke pivots (`int(pass_count) > 4` prevents ping-pong loops). |
-| `rewards_state` | Read / Write | Tracks sticky `override_location` and `last_cleared_override_id` so explicit browser-location refreshes supersede prior spoken overrides cleanly without re-resetting on reconnects. |
-| `ui_view_state` | Read / Write | Emits `page: "rewards"` with `rewards_view`, `rewards_category`, `rewards_city`, `rewards_area_label`, `rewards_location_source`, `rewards_travel_mode`, `rewards_sample_offers`, `rewards_merchant_ids`, `rewards_items`, `rewards_itinerary_legs`, `rewards_weather`, `rewards_out_of_area_note`, and `maps_sources`. |
+| `rewards_state` | Read / Write | Tracks `stage` (`awaiting_location`, `awaiting_proposed_city`, `awaiting_categories`, `offers_shown`, `itinerary_shown`), `confirmed_origin_key`, `confirmed_day_key`, `selected_categories`, `last_overview_ids`, pending intent/day/mode/categories/proposed-city/extend/retry slots, sticky `override_location`, and `last_cleared_override_id`. |
+| `ui_view_state` | Read / Write | Emits `page: "rewards"` with `rewards_view`, `rewards_categories`, `rewards_city`, `rewards_area_label`, `rewards_location_source`, `rewards_location_grant_id` (browser origins only), `rewards_origin_coords` (coarse 3dp non-browser origins only), `rewards_travel_mode`, `rewards_sample_offers`, `rewards_merchant_ids`, `rewards_items`, `rewards_arrival_leg`, `rewards_itinerary_legs`, `rewards_weather`, `rewards_out_of_area_note`, and `maps_sources`. |
 | `target_agent` | Write | Stages `everyday_banking_agent`, `savings_agent`, or `mortgage_agent` on cross-spoke pivots. |
 | `unclear_count` | Read / Write | Shared 2-strike non-terminating unclear counter. |
 | `call_complete` / `escalation_reason` | Write | Set on `switch_intent="FAREWELL"`. |
@@ -140,8 +138,8 @@ export CLOUDBANK_MAPS_MCP_SERVICE_ACCOUNT="${PILOT_MAPS_SA}"
 (cd cloudbank && uv run --locked python scripts/manage_app.py resolve-resource "${PILOT_APP_ID}")
 ```
 
-2. Replace `cloudbank/shared/rewards_merchants.json` with your partner cities and merchants, setting `"catalog_mode": "partner_pilot"`, rate-neutral `offer_title` strings, and integer `discount_pct` values conforming to `cloudbank/shared/rewards_merchants.schema.json`.
-3. Synchronize the catalogue across `assist_rewards`, the Google Maps toolset fake, `rewards_agent/instruction.txt` example outputs, and `evals/goldens/rewards_journeys.yaml`:
+2. Replace `cloudbank/shared/rewards_merchants.json` with your partner cities and merchants, setting `"catalog_mode": "partner_pilot"`, canonical category slugs (`coffee_and_bakery`, `dining`, `food_markets`, `shops`, `florists`, `wellness`, `activities`), rate-neutral `offer_title` strings, and one strictly disjoint `oneOf` reward variant per merchant (`percentage_off`, `cashback`, `fixed_off`, `free_perk`, or `two_for_one`) conforming to `cloudbank/shared/rewards_merchants.schema.json`.
+3. Synchronize the catalogue across `assist_rewards`, `maps_static_url.py`, the Google Maps toolset fake, multi-turn `rewards_agent/instruction.txt` examples, and `evals/goldens/rewards_journeys.yaml`:
 
 ```bash
 (cd cloudbank && uv run --locked python scripts/sync_shared.py --write)

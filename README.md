@@ -96,7 +96,7 @@ LICENSE                             # Apache License 2.0
 SECURITY.md                         # Localhost ADC, Cloud Run Direct IAP, and snapshot trust boundaries
 cloudbank/                          # Cloudbank application workspace
 ├── cxas_app/Cloudbank/             # 5-agent CXAS bundle, guardrails, Google Maps MCP toolset, synced callbacks, Python tools
-├── cxas_shared/                    # Canonical callbacks (capture_utterance, release_line) and controller_common.py
+├── cxas_shared/                    # Canonical callbacks (capture_utterance, release_line), controller_common.py, polyline_utils.py
 ├── evals/                          # Multi-segment NAIVE golden YAML suites (including rewards_journeys) and SimulationEvals
 ├── proxy/                          # Hardened FastAPI BidiRunSession WebSocket, Maps Static URL builder, and static SPA proxy
 ├── scripts/                        # Lifecycle (manage_app.py), Cloud Run IAP deploy, sync, audit, and golden scripts
@@ -121,7 +121,7 @@ docs/                               # Architecture guides, per-tool symbol specs
 
 Copyright 2026 Google LLC. Licensed under the [Apache License, Version 2.0](LICENSE).
 
-Venue coordinates in `cloudbank/shared/rewards_merchants.json` are approximate UK postcode-area / postcode-centroid coordinates rather than exact storefront geocodes, including UK postcode centroids derived from public ONS Postcode Directory / Code-Point Open datasets under the [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/):
+Venue coordinates in `cloudbank/shared/rewards_merchants.json` (64 UK independent venues across Manchester, Leeds, Bristol, and London covering 7 categories and 5 reward variants) are approximate UK postcode centroids derived from the public ONS Postcode Directory (ONSPD August 2026, accessed via Postcodes.io) under the [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/), rather than exact storefront geocodes or third-party map data:
 
 - Contains OS data © Crown copyright and database right 2026
 - Contains Royal Mail data © Royal Mail copyright and database right 2026

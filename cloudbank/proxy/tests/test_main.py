@@ -443,7 +443,14 @@ def test_rejects_invalid_demo_date_without_leaking_schema_internals(
 ) -> None:
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
         ws.send_text(
-            json.dumps({"type": "start", "persona": "chloe", "demoDate": bad_date})
+            json.dumps(
+                {
+                    "type": "start",
+                    "persona": "chloe",
+                    "demoDate": bad_date,
+                    "clientVersion": 2,
+                }
+            )
         )
         err = _recv_error_payload(ws)
     assert err == {"type": "error", "message": "invalid demoDate", "field": "demoDate"}
@@ -548,7 +555,14 @@ def test_session_binding_resume_and_persona_swap_rejection(
             "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
         ) as ws:
             ws.send_text(
-                json.dumps({"type": "start", "persona": "chloe", "sessionId": hostile})
+                json.dumps(
+                    {
+                        "type": "start",
+                        "persona": "chloe",
+                        "sessionId": hostile,
+                        "clientVersion": 2,
+                    }
+                )
             )
             err = _recv_error_payload(ws)
         assert err == {
@@ -561,7 +575,7 @@ def test_session_binding_resume_and_persona_swap_rejection(
     # 2. Fresh session seeds server-owned variables, binds sessionId -> chloe, and omits project ID in INFO logs
     with caplog.at_level(logging.INFO, logger="proxy"):
         with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
-            ws.send_text(json.dumps({"type": "start", "persona": "chloe"}))
+            ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
             ready = json.loads(ws.receive_text())
     assert "cloudbank-demo-01" not in caplog.text
     sid = ready["sessionId"]
@@ -578,7 +592,7 @@ def test_session_binding_resume_and_persona_swap_rejection(
     captured_upstream_frames.clear()
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
         ws.send_text(
-            json.dumps({"type": "start", "persona": "david", "sessionId": sid})
+            json.dumps({"type": "start", "persona": "david", "sessionId": sid, "clientVersion": 2})
         )
         swap_err = _recv_error_payload(ws)
     assert swap_err == {
@@ -627,6 +641,7 @@ def test_session_binding_resume_and_persona_swap_rejection(
                     "persona": "chloe",
                     "sessionId": sid.upper(),
                     "lastUiSeq": 3,
+                    "clientVersion": 2,
                 }
             )
         )
@@ -662,6 +677,7 @@ def test_session_binding_resume_and_persona_swap_rejection(
                     "persona": "chloe",
                     "sessionId": stale_browser_sid,
                     "lastUiSeq": 9,
+                    "clientVersion": 2,
                 }
             )
         )
@@ -741,7 +757,7 @@ def test_session_persona_lru_cap_bounds_memory_and_protects_active_sessions(
     )
     main._session_personas.clear()
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
-        ws.send_text(json.dumps({"type": "start", "persona": "chloe"}))
+        ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
         assert _recv_error_payload(ws)["message"] == "could not reach upstream"
     assert len(main._session_personas) == 0
 
@@ -792,7 +808,7 @@ def test_binary_frames_close_with_1003_and_oversized_utf8_rejected(
     monkeypatch.setattr(main.websockets, "connect", lambda *_a, **_kw: HoldingUpstream())
 
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
-        ws.send_text(json.dumps({"type": "start", "persona": "chloe"}))
+        ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
         assert json.loads(ws.receive_text())["type"] == "ready"
         ws.send_bytes(b"\xff\xfe\xfd\xfc")
         mid_err = _recv_error_payload(ws)
@@ -1062,7 +1078,7 @@ def test_real_loopback_websockets_server_handshake_and_sanitized_errors(
         with client.websocket_connect(
             "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
         ) as ws:
-            ws.send_text(json.dumps({"type": "start", "persona": "chloe"}))
+            ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
             assert json.loads(ws.receive_text())["type"] == "ready"
             ws.send_text(json.dumps({"type": "text", "text": "Check balance"}))
             reply_text = json.loads(ws.receive_text())
@@ -1094,7 +1110,7 @@ def test_real_loopback_websockets_server_handshake_and_sanitized_errors(
         with client.websocket_connect(
             "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
         ) as ws:
-            ws.send_text(json.dumps({"type": "start", "persona": "chloe"}))
+            ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
             err_403 = _recv_error_payload(ws)
             with pytest.raises(WebSocketDisconnect) as close_exc:
                 ws.receive_text()
@@ -1125,7 +1141,7 @@ def test_real_loopback_websockets_server_handshake_and_sanitized_errors(
         with client.websocket_connect(
             "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
         ) as ws:
-            ws.send_text(json.dumps({"type": "start", "persona": "chloe"}))
+            ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
             ready_first = json.loads(ws.receive_text())
             assert ready_first["type"] == "ready"
             err_closed = _recv_error_payload(ws)
@@ -1153,7 +1169,7 @@ def _async_return(value: str) -> Any:
 def test_config_auth_network_and_farewell_drop_errors_reported_safely(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    valid_start = json.dumps({"type": "start", "persona": "chloe"})
+    valid_start = json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2})
 
     def missing_cfg() -> tuple[str, str]:
         raise FileNotFoundError("/home/secret/gecx-config.json")
@@ -1982,7 +1998,7 @@ async def test_iap_session_sub_binding_per_user_cap_and_log_privacy(
                 "x-goog-iap-jwt-assertion": alice_tok,
             },
         ) as ws:
-            ws.send_text(json.dumps({"type": "start", "persona": "chloe"}))
+            ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
             alice_ready = json.loads(ws.receive_text())
     alice_sid = alice_ready["sessionId"]
     assert main._session_personas[alice_sid] == ("chloe", "accounts.google.com:alice-111")
@@ -2002,7 +2018,7 @@ async def test_iap_session_sub_binding_per_user_cap_and_log_privacy(
         },
     ) as ws:
         ws.send_text(
-            json.dumps({"type": "start", "persona": "david", "sessionId": alice_sid})
+            json.dumps({"type": "start", "persona": "david", "sessionId": alice_sid, "clientVersion": 2})
         )
         bob_ready = json.loads(ws.receive_text())
     bob_sid = bob_ready["sessionId"]
@@ -2022,7 +2038,7 @@ async def test_iap_session_sub_binding_per_user_cap_and_log_privacy(
         },
     ) as ws:
         ws.send_text(
-            json.dumps({"type": "start", "persona": "chloe", "sessionId": alice_sid})
+            json.dumps({"type": "start", "persona": "chloe", "sessionId": alice_sid, "clientVersion": 2})
         )
         alice_resumed = json.loads(ws.receive_text())
     assert alice_resumed == {"type": "ready", "sessionId": alice_sid}
@@ -2263,7 +2279,7 @@ _ISOLATED_MAPS_CATALOG: dict[str, Any] = {
             "postcode": "EH1 2HG",
             "lat": 55.9486,
             "lng": -3.1932,
-            "category": "food_and_drink",
+            "category": "coffee_and_bakery",
             "offer_title": "coffee and pastries",
             "discount_pct": 15,
             "typical_spend_pence": 1200,
@@ -2446,7 +2462,7 @@ def test_maps_static_url_itinerary_polylines_and_length_cap(
     itin_url = r_itin.json()["url"]
     assert len(itin_url) <= maps_static_url.MAX_STATIC_MAP_URL_LEN
     qs_itin = urllib.parse.parse_qs(urllib.parse.urlsplit(itin_url).query)
-    assert qs_itin["path"] == [f"color:0x006A4DFF|weight:4|enc:{pipe_poly}"]
+    assert qs_itin["path"] == [f"color:0x0A4D35FF|weight:5|enc:{pipe_poly}"]
     assert qs_itin["key"] == [test_api_key]
 
     # 5 huge polylines whose URL-encoded length exceeds 8,192 chars -> drop ALL path params cleanly
@@ -2842,7 +2858,7 @@ def test_session_binding_retains_clear_override_id_across_resume_and_clears_on_r
     with client.websocket_connect(
         "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
     ) as ws1:
-        ws1.send_text(json.dumps({"type": "start", "persona": "chloe"}))
+        ws1.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
         ready1 = json.loads(ws1.receive_text())
         assert ready1["type"] == "ready"
         sid = ready1["sessionId"]
@@ -2878,7 +2894,7 @@ def test_session_binding_retains_clear_override_id_across_resume_and_clears_on_r
         "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
     ) as ws2:
         ws2.send_text(
-            json.dumps({"type": "start", "persona": "chloe", "sessionId": sid})
+            json.dumps({"type": "start", "persona": "chloe", "sessionId": sid, "clientVersion": 2})
         )
         ready2 = json.loads(ws2.receive_text())
         assert ready2["sessionId"] == sid
@@ -2910,7 +2926,7 @@ def test_session_binding_retains_clear_override_id_across_resume_and_clears_on_r
         "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
     ) as ws3:
         ws3.send_text(
-            json.dumps({"type": "start", "persona": "chloe", "sessionId": sid})
+            json.dumps({"type": "start", "persona": "chloe", "sessionId": sid, "clientVersion": 2})
         )
         assert json.loads(ws3.receive_text())["sessionId"] == sid
         ws3.send_text(json.dumps({"type": "location", "lat": None, "lng": None}))
@@ -2921,7 +2937,7 @@ def test_session_binding_retains_clear_override_id_across_resume_and_clears_on_r
     with client.websocket_connect(
         "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
     ) as ws_new:
-        ws_new.send_text(json.dumps({"type": "start", "persona": "chloe"}))
+        ws_new.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
         ready_new = json.loads(ws_new.receive_text())
         assert ready_new["sessionId"] != sid
         ws_new.send_text(
@@ -2987,7 +3003,7 @@ def test_abnormal_upstream_close_omits_untrusted_reason_from_logs(
     with client.websocket_connect(
         "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
     ) as ws:
-        ws.send_text(json.dumps({"type": "start", "persona": "chloe"}))
+        ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
         assert json.loads(ws.receive_text())["type"] == "ready"
         err = _recv_error_payload(ws)
         assert err["message"] == "upstream connection closed unexpectedly"
@@ -2996,3 +3012,54 @@ def test_abnormal_upstream_close_omits_untrusted_reason_from_logs(
     assert "code=1011" in full_logs
     assert "53.482491" not in full_logs
     assert "AIzaSySecretReason" not in full_logs
+
+
+def test_ws_start_rejects_stale_v1_clients_fresh_and_resumed_before_upstream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stale v1 tabs (clientVersion omitted or < 2) get immediate ServerSessionExpired without opening upstream."""
+    _set_valid_gcp_env(monkeypatch)
+    monkeypatch.setattr(main._tokens, "get_token", _async_return("tok-v1-gate"))
+    connect_calls = 0
+
+    def _fail_connect(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal connect_calls
+        connect_calls += 1
+        raise AssertionError("upstream must never open for outdated v1 clients")
+
+    monkeypatch.setattr(main.websockets, "connect", _fail_connect)
+
+    stale_sid = str(uuid.uuid4())
+    main._record_session_binding(stale_sid, "chloe")
+
+    for start_payload in (
+        {"type": "start", "persona": "chloe"},
+        {"type": "start", "persona": "chloe", "clientVersion": 1},
+        {
+            "type": "start",
+            "persona": "chloe",
+            "sessionId": stale_sid,
+            "lastUiSeq": 2,
+        },
+        {
+            "type": "start",
+            "persona": "chloe",
+            "sessionId": stale_sid,
+            "lastUiSeq": 2,
+            "clientVersion": 1,
+        },
+    ):
+        with client.websocket_connect(
+            "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
+        ) as ws:
+            ws.send_text(json.dumps(start_payload))
+            resp = json.loads(ws.receive_text())
+            assert resp == {
+                "type": "session_expired",
+                "message": "A newer version of Cloudbank is available. Reload the page to continue.",
+            }
+            with pytest.raises(WebSocketDisconnect) as close_exc:
+                ws.receive_text()
+            assert close_exc.value.code == 1008
+
+    assert connect_calls == 0

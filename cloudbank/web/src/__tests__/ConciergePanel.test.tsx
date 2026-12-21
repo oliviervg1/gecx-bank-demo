@@ -90,6 +90,10 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
 
     expect(document.title).toBe('Cloudbank — Home')
     expect(screen.getByText('How can I help today, Chloe?')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'What local rewards are available?' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Help me plan a local high street walking itinerary.' }),
+    ).toBeInTheDocument()
     expect(screen.queryByTestId('active-specialist-pill')).toBeNull()
 
     const attributeStrings: string[] = []

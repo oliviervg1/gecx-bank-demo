@@ -43,7 +43,7 @@ flowchart TD
 | `agents/everyday_banking_agent/` | `assist_everyday_banking` | `search_help`, `end_session` | Current account balance, 3-month spending, category/vendor drilldown, subscriptions, anomaly check (`yes`/`no`), UK cancellation search + savings redirect offer. | `savings_agent`, `mortgage_agent`, `rewards_agent` |
 | `agents/savings_agent/` | `assist_savings` | `end_session` | Savings pot balance, AER vs gross rate, monthly contribution, compound goal projections (consuming `handoff_context.freed_monthly_pence`). | `everyday_banking_agent`, `mortgage_agent`, `rewards_agent` |
 | `agents/mortgage_agent/` | `assist_mortgages` | `end_session` | Mortgage summary, next payment, 10% ERC-free allowance, overpayment amortisation savings, integer-bisection fixed-rate renewals, renter readiness (`accounts.mortgage` omitted). | `everyday_banking_agent`, `savings_agent`, `rewards_agent` |
-| `agents/rewards_agent/` | `assist_rewards` | `google_maps` (`McpToolset`), `end_session` | Nearby independent local offers, category/location overrides, weekend high street walking itineraries with street polylines and wall-clock weather, source disclosure. | `everyday_banking_agent`, `savings_agent`, `mortgage_agent` |
+| `agents/rewards_agent/` | `assist_rewards` | `google_maps` (`McpToolset`), `end_session` | Conversational 4-stage local rewards discovery (location confirmation, city category selection, multi-category overview with natural 12-hour spoken opening times, venue details, and full walking-path itineraries with arrival and inter-stop polylines and wall-clock weather). | `everyday_banking_agent`, `savings_agent`, `mortgage_agent` |
 
 See [`docs/tools/README.md`](../docs/tools/README.md) for function-symbol specifications of all five Python controllers.
 
@@ -92,7 +92,7 @@ All `OBJECT` variables declare `{"type": "OBJECT", "required": []}` with no `pro
 | `demo_date` | `STRING` | `cloudbank/proxy` (`ClientStart.demoDate`) | `global_instruction.txt`, Controllers | Validated statement anchor date (`YYYY-MM-DD`, default `2026-11-24`). |
 | `time_of_day` | `STRING` | `cloudbank/proxy` (`ClientStart.timeOfDay`) | `route_banking_intent` | `morning`, `afternoon` (default), or `evening`. |
 | `customer_snapshot` | `OBJECT` | `cloudbank/proxy` (`shared/personas/*.json`) | Spoke controllers | Server-loaded persona fixture in integer `*_pence` and `*_bps` (skipped only on verified active session resumes). |
-| `customer_location` | `OBJECT` | `cloudbank/proxy` (`ClientLocation`) | `assist_rewards` | Optional session-scoped browser coordinates `{lat, lng, source: "browser", clear_override_id?}` or `{}` when revoked. |
+| `customer_location` | `OBJECT` | `cloudbank/proxy` (`ClientLocation`) | `assist_rewards` | Optional session-scoped browser coordinates `{lat, lng, source: "browser", grant_id, clear_override_id?}` quantized to 3 decimal places (~110 m), or `{}` when revoked. |
 | `target_agent` | `STRING` | All 5 controllers | `capture_utterance`, `release_line` | Next agent ID for silent callback transfer (`""` once consumed). |
 | `handoff_context` | `OBJECT` | `assist_everyday_banking` | `assist_savings`, `assist_mortgages` | One-shot `{from_agent, vendor, freed_monthly_pence}` preserved across Everyday Banking / Savings / Mortgages hops; explicitly cleared to `{}` on `REWARDS` pivots (alongside spoke pending flags), `Home`/`Profile` navigation, or local consumption. |
 | `ui_view_state` | `OBJECT` | All 5 controllers | `capture_utterance`, `release_line`, `relay.py` | Monotonic `{seq, page, ...}` screen state (including per-merchant `anomaly_by_vendor` and rewards map/itinerary fields) synchronised to React. |
@@ -100,7 +100,7 @@ All `OBJECT` variables declare `{"type": "OBJECT", "required": []}` with no `pro
 | `unclear_count` | `STRING` | All 5 controllers | All 5 controllers | Shared 2-strike counter (`"0"` / `"1"`, resets to `"0"` and clears pending flags on Strike 2 without hanging up). |
 | `everyday_state` | `OBJECT` | `assist_everyday_banking` | `assist_everyday_banking` | Tracks `pending_anomaly_vendor`, `anomaly_by_vendor`, `pending_redirect_offer`, `last_discussed_subscription`. |
 | `mortgage_state` | `OBJECT` | `assist_mortgages` | `assist_mortgages` | Tracks `pending_savings_pivot` for renter deposit-timeline follow-up turns. |
-| `rewards_state` | `OBJECT` | `assist_rewards` | `assist_rewards` | Tracks sticky `override_location` and `last_cleared_override_id` for location precedence. |
+| `rewards_state` | `OBJECT` | `assist_rewards` | `assist_rewards` | Tracks the 4-stage conversational discovery state (`stage`, `confirmed_origin_key`, `selected_categories`, `last_overview_ids`, pending intent/day/mode/categories/extend/retry slots, sticky `override_location`, and `last_cleared_override_id`). |
 | `pass_turn_id` / `pass_count` | `STRING` | `capture_utterance` | `capture_utterance`, Controllers | Per-invocation loop guard (`_MAX_PASSES = 8`). |
 | `call_complete` | `STRING` | All 5 controllers, callbacks | `capture_utterance`, `release_line` | `""` -> `"true"` (farewell staged) -> `"released"` (`end_session` emitted). |
 | `escalation_reason` | `STRING` | Controllers, callbacks | `capture_utterance`, `release_line` | Reason attached to `Part.from_end_session` (e.g. `CALL_COMPLETED`). |
@@ -124,6 +124,8 @@ flowchart LR
     Rewards["shared/rewards_merchants.json"] --> SyncShared
     Rewards --> ProxyMaps["proxy/src/proxy/maps_static_url.py"]
     Rewards --> WebRewards["web/src/data/rewardsCatalog.ts"]
+    PolyUtils["cxas_shared/polyline_utils.py"] --> SyncShared
+    SyncShared --> ProxyMaps
     Tags["shared/composite_v2_tags.json"] --> Audit["scripts/audit_agent.py"]
     Tags --> ProxyRelay
     Parity["shared/parity_vectors.json"] --> PyParity["tests/test_parity_vectors.py"]
@@ -143,7 +145,7 @@ flowchart LR
 ### DO / DO NOT Cheatsheet
 
 - **DO** store all money in integer `*_pence` and rates in integer `*_bps`, using integer `half_up(n, d)` and integer bisection.
-- **DO** stage agent transfers exclusively via `context.state["target_agent"]`, edit shared callbacks in `cxas_shared/callbacks/`, shared controller helpers in `cxas_shared/controller_common.py`, official help hosts in `shared/official_help_hosts.json`, and personas in `shared/personas/*.json`, then run `uv run --locked python scripts/sync_shared.py --write`.
+- **DO** stage agent transfers exclusively via `context.state["target_agent"]`, edit shared callbacks in `cxas_shared/callbacks/`, shared controller helpers in `cxas_shared/controller_common.py`, canonical polyline helpers in `cxas_shared/polyline_utils.py`, official help hosts in `shared/official_help_hosts.json`, and personas in `shared/personas/*.json`, then run `uv run --locked python scripts/sync_shared.py --write`.
 - **DO** deploy via `./push.sh --yes` (`OVERWRITE` import via `scripts/manage_app.py` + orphan tool check + `run_golden_evals.py sync`) using gitignored `gecx-config.json` (copied from `gecx-config.example.json`) or `CLOUDBANK_*` environment variables.
 - **DO NOT** reference `{customer_snapshot}` or `{ui_view_state}` in any prompt, use `{@AGENT: ...}` tokens, or expose `transfer_to_agent`, `end_session`, or `search_help` to the model.
 - **DO NOT** run `cxas push-eval` (it mis-orders multi-agent transfer steps) or bind `cloudbank/proxy` to `0.0.0.0` outside single-origin Cloud Run Direct IAP (`scripts/deploy_cloud_run.sh` with `PROXY_IAP_AUDIENCE` and a dedicated least-privilege `--service-account`).

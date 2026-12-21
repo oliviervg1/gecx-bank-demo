@@ -303,12 +303,19 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     await expect(page.getByRole('heading', { name: 'Spending › Subscriptions' })).toBeVisible()
   })
 
-  test('supports 6-tab Rewards browsing, opt-in geolocation + revocation, live SVG itinerary sync, Maps attribution, and 390px tab fit', async ({
+  test('supports 4-stage conversational Rewards, multi-category chips, ordered walking-path Static Map requests, manual CTA, opt-in geolocation privacy, and 390px tab fit', async ({
     page,
     context,
   }) => {
     await context.grantPermissions(['geolocation'])
     await context.setGeolocation({ latitude: 53.4824, longitude: -2.2356 })
+
+    const staticUrlRequests: Array<Record<string, unknown>> = []
+    await page.route('**/api/maps/static-url', async (route) => {
+      const reqBody = route.request().postDataJSON() as Record<string, unknown>
+      staticUrlRequests.push(reqBody)
+      await route.continue()
+    })
 
     // Verify zero automatic geolocation call occurs on startup!
     await page.addInitScript(() => {
@@ -333,71 +340,160 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     )
     expect(startupGeoCalls).toBe(0)
 
-    // Manual browsing on Rewards tab before any assistant turn
-    const primaryNav = page.getByRole('navigation', { name: 'Primary banking navigation' })
-    await primaryNav.getByRole('button', { name: 'Rewards' }).click()
-    await expect(page).toHaveTitle('Cloudbank — Local Rewards')
-    await expect(page.getByRole('heading', { name: 'Local Rewards' })).toBeVisible()
-    await expect(page.getByTestId('rewards-svg-fallback-map')).toBeVisible()
-
-    // Opt-in browser geolocation via explicit click -> Clear location revokes cleanly
-    await page.getByTestId('use-my-location-btn').click()
-    await expect(page.getByTestId('clear-location-btn')).toBeVisible()
-    const afterClickGeoCalls = await page.evaluate(
-      () => (window as Window & { __geoCallCount?: number }).__geoCallCount ?? 0,
-    )
-    expect(afterClickGeoCalls).toBe(1)
-
-    // Ask for nearby rewards while browser location is active -> formatted bullets in chat + attribution links on Rewards panel ONLY
+    // 1. Conversational-first 4-stage flow via starter prompt:
+    //    Stage 1 location prompt -> Stage 2 category suggestions -> Stage 3 multi-category UI sync + 12h hours -> Stage 4 full walking itinerary!
     const input = page.getByLabel('Ask your Cloudbank concierge')
-    await input.fill('Where can I get my local rewards discount nearby?')
-    await page.getByRole('button', { name: 'Send message' }).click()
+    await page.getByRole('button', { name: 'What local rewards are available?' }).click()
     await expect(page.getByTestId('active-specialist-pill')).toHaveText('Local Rewards')
+    await expect(page.getByTestId('conversation-stream')).toContainText(
+      'Are you around Northern Quarter, Manchester today',
+    )
+
+    await input.fill('Yes, I am in Manchester.')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await expect(page.getByTestId('conversation-stream')).toContainText(
+      'Which categories are you interested in?',
+    )
+
+    await input.fill('Independent shops and cafes, please.')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await expect(
+      page.getByRole('button', { name: 'Cafes & Bakeries', exact: true }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    await expect(
+      page.getByRole('button', { name: 'Independent Shops', exact: true }),
+    ).toHaveAttribute('aria-pressed', 'true')
     await expect(page.getByTestId('maps-sources-block')).toHaveCount(0)
     await expect(page.getByTestId('rewards-page-maps-sources')).toBeVisible()
-    await expect(page.getByTestId('rewards-page-maps-sources')).toContainText(
-      'Live venue hours, walking routes, and weather may use Google Maps data',
+    await expect(page.getByTestId('conversation-stream')).toContainText(
+      'Would you like more details on any of these offers, or shall I turn them into a walking itinerary?',
     )
-    await expect(page.getByTestId('conversation-stream')).toContainText('your shared location')
+    await expect(page.getByTestId('conversation-stream')).toContainText(
+      /\b\d{1,2}(?::\d{2})?am to \d{1,2}(?::\d{2})?pm\b/i,
+    )
+    await expect(page.getByTestId('conversation-stream')).not.toContainText(/\b\d{2}:\d{2}\b/)
     const visibleOfferNames = await page.getByTestId('rewards-offer-name').allTextContents()
     expect(visibleOfferNames.length).toBeGreaterThan(0)
-    const nearbyFormatted = page.getByTestId('assistant-formatted-content').first()
+    const nearbyFormatted = page.getByTestId('assistant-formatted-content').last()
     await expect(nearbyFormatted.getByRole('listitem')).toHaveCount(visibleOfferNames.length)
     for (const offerName of visibleOfferNames) {
       await expect(nearbyFormatted).toContainText(offerName)
     }
 
-    // Revoke browser location
-    await page.getByTestId('clear-location-btn').click()
-    await expect(page.getByTestId('clear-location-btn')).toHaveCount(0)
-
-    // Ask for weekend itinerary -> live SVG polyline + weather strip + beta walking warning + WCAG AA
-    await input.fill('Help me support local businesses this weekend.')
+    const requestsBeforeItin = staticUrlRequests.length
+    await input.fill('Turn them into a walking itinerary.')
     await page.getByRole('button', { name: 'Send message' }).click()
     await expect(page.getByRole('tab', { name: 'Weekend Itinerary' })).toHaveAttribute(
       'aria-selected',
       'true',
     )
-    await expect(page.getByTestId('rewards-svg-polyline').first()).toBeVisible()
+    await expect(page.getByTestId('rewards-arrival-leg')).toBeVisible()
     await expect(page.getByTestId('rewards-weather-strip')).toBeVisible()
     await expect(page.getByTestId('rewards-walking-beta-notice')).toBeVisible()
-    await expect(page.getByTestId('maps-sources-block')).toHaveCount(0)
-    await expect(page.getByTestId('rewards-page-maps-sources')).toBeVisible()
     const visibleStopNames = await page.getByTestId('rewards-itinerary-stop-name').allTextContents()
-    expect(visibleStopNames.length).toBeGreaterThan(0)
-    const formattedMessages = page.getByTestId('assistant-formatted-content')
-    await expect(formattedMessages).toHaveCount(2)
-    const itineraryFormatted = formattedMessages.nth(1)
-    await expect(itineraryFormatted).toContainText('local high street plan')
-    await expect(itineraryFormatted).toContainText('Stop 1:')
+    expect(visibleStopNames).toHaveLength(3)
+    const itineraryFormatted = page.getByTestId('assistant-formatted-content').last()
     await expect(itineraryFormatted.getByRole('listitem')).toHaveCount(visibleStopNames.length)
     for (const stopName of visibleStopNames) {
       await expect(itineraryFormatted).toContainText(stopName)
     }
+
+    // Verify intercepted POST /api/maps/static-url received 3dp origin, 3 stops, and 3 route polylines
+    // (1 arrival + 2 inter-stop legs), and SVG fallback mirrors ['arrival', 'leg', 'leg'] with chained endpoints!
+    const isMatchedItinReq = (r: Record<string, unknown>) =>
+      r.mode === 'itinerary' &&
+      r.showOriginPin === true &&
+      Array.isArray(r.merchantIds) &&
+      r.merchantIds.length === 3 &&
+      Array.isArray(r.encodedPolylines) &&
+      r.encodedPolylines.length === 3 &&
+      r.encodedPolylines.every((p) => typeof p === 'string' && p.length >= 2)
+    await expect
+      .poll(() => staticUrlRequests.slice(requestsBeforeItin).find(isMatchedItinReq))
+      .toBeTruthy()
+    const matchedItinReq = staticUrlRequests.slice(requestsBeforeItin).find(isMatchedItinReq)!
+    const reqOrigin = matchedItinReq.origin as { lat: number; lng: number }
+    expect(reqOrigin).toBeTruthy()
+    expect(Number(reqOrigin.lat.toFixed(3))).toBe(reqOrigin.lat)
+    expect(Number(reqOrigin.lng.toFixed(3))).toBe(reqOrigin.lng)
+
+    const svgPolys = page.getByTestId('rewards-svg-polyline')
+    await expect(svgPolys).toHaveCount(3)
+    const segmentMetrics = await page.evaluate(() => {
+      const originEl = document.querySelector('[data-testid="rewards-svg-origin-pin"] circle')
+      const origin = originEl
+        ? { x: Number(originEl.getAttribute('cx')), y: Number(originEl.getAttribute('cy')) }
+        : null
+      const pins = Array.from(document.querySelectorAll('[data-pin-merchant-id] circle')).map(
+        (el) => ({ x: Number(el.getAttribute('cx')), y: Number(el.getAttribute('cy')) }),
+      )
+      const polys = Array.from(document.querySelectorAll('[data-testid="rewards-svg-polyline"]')).map(
+        (el) => {
+          const pts = (el.getAttribute('points') ?? '')
+            .trim()
+            .split(/\s+/)
+            .map((pair) => {
+              const [x = Number.NaN, y = Number.NaN] = pair.split(',').map(Number)
+              return { x, y }
+            })
+          return {
+            role: el.getAttribute('data-segment-role'),
+            first: pts[0],
+            last: pts[pts.length - 1],
+            count: pts.length,
+          }
+        },
+      )
+      return { origin, pins, polys }
+    })
+    expect(segmentMetrics.polys.map((p) => p.role)).toEqual(['arrival', 'leg', 'leg'])
+    expect(segmentMetrics.origin).not.toBeNull()
+    expect(segmentMetrics.pins).toHaveLength(3)
+    // Arrival segment connects quantized origin pin to Stop 1; legs chain Stop 1 -> Stop 2 -> Stop 3
+    expect(Math.hypot(segmentMetrics.polys[0]!.first!.x - segmentMetrics.origin!.x, segmentMetrics.polys[0]!.first!.y - segmentMetrics.origin!.y)).toBeLessThanOrEqual(2)
+    expect(Math.hypot(segmentMetrics.polys[0]!.last!.x - segmentMetrics.pins[0]!.x, segmentMetrics.polys[0]!.last!.y - segmentMetrics.pins[0]!.y)).toBeLessThanOrEqual(2)
+    expect(Math.hypot(segmentMetrics.polys[1]!.first!.x - segmentMetrics.pins[0]!.x, segmentMetrics.polys[1]!.first!.y - segmentMetrics.pins[0]!.y)).toBeLessThanOrEqual(2)
+    expect(Math.hypot(segmentMetrics.polys[1]!.last!.x - segmentMetrics.pins[1]!.x, segmentMetrics.polys[1]!.last!.y - segmentMetrics.pins[1]!.y)).toBeLessThanOrEqual(2)
+    expect(Math.hypot(segmentMetrics.polys[2]!.first!.x - segmentMetrics.pins[1]!.x, segmentMetrics.polys[2]!.first!.y - segmentMetrics.pins[1]!.y)).toBeLessThanOrEqual(2)
+    expect(Math.hypot(segmentMetrics.polys[2]!.last!.x - segmentMetrics.pins[2]!.x, segmentMetrics.polys[2]!.last!.y - segmentMetrics.pins[2]!.y)).toBeLessThanOrEqual(2)
+
+    await expectNoDesktopDocumentOverflow(page, 'Split Workbench - Rewards Weekend Itinerary (Live)')
     await expectZeroAxeViolations(page, 'Split Workbench - Rewards Weekend Itinerary (Live)')
 
-    // 390px mobile viewport: all 6 tabs fit cleanly with >= 44px height, zero label clipping,
-    // zero horizontal overflow, and Rewards controls meet the 44px touch target floor.
+    // 2. Manual multi-category toggle + Weekend Itinerary CTA -> triggers live route for selected city & categories
+    await page.getByRole('button', { name: 'Bristol', exact: true }).click()
+    await page.getByRole('tab', { name: 'Nearby Offers' }).click()
+    await page.getByRole('button', { name: 'Cafes & Bakeries', exact: true }).click()
+    await page.getByRole('button', { name: 'Independent Shops', exact: true }).click()
+    await expect(
+      page.getByRole('button', { name: 'Cafes & Bakeries', exact: true }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    await expect(
+      page.getByRole('button', { name: 'Independent Shops', exact: true }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    await page.getByRole('tab', { name: 'Weekend Itinerary' }).click()
+    await expect(page.getByTestId('build-live-itinerary-cta')).toBeVisible()
+    await page.getByTestId('build-live-itinerary-cta').click()
+    await expect(page.getByTestId('conversation-stream')).toContainText(
+      'Build a Saturday walking itinerary for Cafes & Bakeries and Independent Shops in Bristol.',
+    )
+    await expect(page.getByTestId('rewards-svg-polyline').first()).toBeVisible()
+
+    // 3. Opt-in browser geolocation + revocation check (explicit click only)
+    await page.getByRole('button', { name: 'Manchester', exact: true }).click()
+    await page.getByTestId('use-my-location-btn').click()
+    await expect(page.getByTestId('clear-location-btn')).toBeVisible()
+    await expect(page.getByTestId('toggle-origin-pin-btn')).toHaveAttribute('aria-pressed', 'false')
+    const afterClickGeoCalls = await page.evaluate(
+      () => (window as Window & { __geoCallCount?: number }).__geoCallCount ?? 0,
+    )
+    expect(afterClickGeoCalls).toBe(1)
+
+    await page.getByTestId('clear-location-btn').click()
+    await expect(page.getByTestId('clear-location-btn')).toHaveCount(0)
+
+    // 4. 390px mobile viewport: all 6 tabs fit cleanly with >= 44px height, zero label clipping,
+    // zero horizontal overflow, and Rewards controls (incl. multi-category chips) meet 44px touch target floor.
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/?layout=mobile')
     const mobileNav = page.getByRole('navigation', { name: 'Primary banking navigation' })

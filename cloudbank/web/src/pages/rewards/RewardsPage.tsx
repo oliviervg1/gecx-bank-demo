@@ -2,7 +2,7 @@ import { use, useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight, LocateFixed, MapPin, X } from 'lucide-react'
 import { AgentContext } from '../../agent/AgentProvider'
 import { useBankingViewState } from '../../agent/BankingViewStateProvider'
-import type { RewardsViewId } from '../../agent/protocol'
+import type { RewardsCanonicalCategoryId, RewardsViewId } from '../../agent/protocol'
 import { MapsSourcesList } from '../../components/MapsSourcesList'
 import {
   SegmentedTabPanels,
@@ -12,11 +12,15 @@ import {
 import {
   REWARDS_CATALOG,
   buildManualItinerary,
+  findCitySlug,
   formatOfferSummary,
+  getAvailableCategoriesForCity,
   getMerchantById,
   getMerchantsForCity,
+  getRewardsCategoryLabel,
   getRewardsCityList,
   haversineMeters,
+  joinNaturalList,
   resolveCitySlug,
   type RewardsCatalog,
   type RewardsMerchant,
@@ -35,6 +39,31 @@ const REWARDS_TABS: ReadonlyArray<SegmentedTabItem<RewardsViewId>> = [
 const MAX_VISIBLE_REWARDS_MERCHANTS = 6
 const ORIGIN_RELEVANCE_RADIUS_METERS = 25_000
 
+export function buildManualItineraryPrompt(opts: {
+  selectedCategories: readonly RewardsCanonicalCategoryId[]
+  activeCitySlug: string
+  cityDisplayName: string
+  confirmedSpokenArea: string
+  confirmedSpokenCitySlug: string
+  isOriginRelevantToViewedArea: boolean
+}): string {
+  const categoriesClause =
+    opts.selectedCategories.length > 0
+      ? joinNaturalList(opts.selectedCategories.map((c) => getRewardsCategoryLabel(c)))
+      : 'a balanced mix of all categories'
+
+  let locationClause: string
+  if (opts.confirmedSpokenArea && opts.confirmedSpokenCitySlug === opts.activeCitySlug) {
+    locationClause = `near ${opts.confirmedSpokenArea}`
+  } else if (opts.isOriginRelevantToViewedArea) {
+    locationClause = 'near my shared location'
+  } else {
+    locationClause = `in ${opts.cityDisplayName}`
+  }
+
+  return `Build a Saturday walking itinerary for ${categoriesClause} ${locationClause}.`
+}
+
 interface RewardsPageProps {
   catalog?: RewardsCatalog
 }
@@ -44,7 +73,7 @@ export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}
   const agent = use(AgentContext)
   const {
     rewardsView,
-    rewardsCategory,
+    rewardsCategories,
     rewardsCity,
     rewardsAreaLabel,
     rewardsLocationSource,
@@ -54,12 +83,16 @@ export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}
     rewardsMerchantIds,
     rewardsSelectedMerchantId,
     rewardsItems,
+    rewardsArrivalLeg,
+    rewardsOriginCoords,
     rewardsItineraryLegs,
     rewardsWeather,
     rewardsMapsSources,
     rewardsHasLiveAgentData,
+    confirmedSpokenArea,
+    confirmedSpokenCity,
     setRewardsView,
-    setRewardsCategory,
+    toggleRewardsCategory,
     setRewardsCity,
     selectRewardsMerchant,
   } = useBankingViewState()
@@ -75,9 +108,23 @@ export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}
     () => resolveCitySlug(rewardsCity, persona, catalog),
     [rewardsCity, persona, catalog],
   )
+  const confirmedSpokenCitySlug = useMemo(
+    () => (confirmedSpokenCity ? findCitySlug(confirmedSpokenCity, catalog) : ''),
+    [confirmedSpokenCity, catalog],
+  )
   const activeCityMeta = catalog.cities[activeCitySlug]
   const cityDisplayName = activeCityMeta?.display_name ?? rewardsCity ?? 'Local'
-  const activeAreaLabel = rewardsAreaLabel || activeCityMeta?.area_label || cityDisplayName
+  const availableCityCategories = useMemo(
+    () => getAvailableCategoriesForCity(activeCitySlug, catalog),
+    [activeCitySlug, catalog],
+  )
+  const activeAreaLabel =
+    rewardsAreaLabel ||
+    (confirmedSpokenArea && confirmedSpokenCitySlug === activeCitySlug
+      ? confirmedSpokenArea
+      : '') ||
+    activeCityMeta?.area_label ||
+    cityDisplayName
 
   const allDisplayedMerchants = useMemo<RewardsMerchant[]>(() => {
     if (rewardsHasLiveAgentData) {
@@ -89,19 +136,20 @@ export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}
       return resolved
     }
     if (rewardsView === 'itinerary') {
-      return buildManualItinerary(activeCitySlug, catalog)
+      return buildManualItinerary(activeCitySlug, rewardsCategories, catalog)
     }
-    return getMerchantsForCity(activeCitySlug, rewardsCategory, catalog)
+    return getMerchantsForCity(activeCitySlug, rewardsCategories, catalog)
   }, [
     rewardsHasLiveAgentData,
     rewardsMerchantIds,
     rewardsView,
     activeCitySlug,
-    rewardsCategory,
+    rewardsCategories,
     catalog,
   ])
 
-  const listContextKey = `${rewardsHasLiveAgentData ? 'live' : 'manual'}:${rewardsView}:${activeCitySlug}:${rewardsCategory}:${allDisplayedMerchants.map((m) => m.id).join(',')}`
+  const categoriesKey = rewardsCategories.join(',')
+  const listContextKey = `${rewardsHasLiveAgentData ? 'live' : 'manual'}:${rewardsView}:${activeCitySlug}:${categoriesKey}:${allDisplayedMerchants.map((m) => m.id).join(',')}`
   const totalPages = Math.max(
     1,
     Math.ceil(allDisplayedMerchants.length / MAX_VISIBLE_REWARDS_MERCHANTS),
@@ -128,7 +176,7 @@ export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}
       ? locationGrantId
       : null
 
-  // Only offer the optional approximate map pin when browser location applies to the viewed area
+  // Only offer the optional approximate browser pin when browser location applies to the viewed area
   // (requiring 25 km proximity for both live browser-origin views and manual browsing).
   const isWithinViewedArea =
     locationCoords !== null &&
@@ -152,16 +200,70 @@ export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}
     (!rewardsHasLiveAgentData || rewardsLocationSource === 'browser') &&
     isWithinViewedArea
 
-  const showOriginPin =
+  const showBrowserOriginPin =
     isOriginRelevantToViewedArea &&
     activeGrantId !== null &&
     pinOptInGrantId === activeGrantId
 
-  const hasLiveRoutes = Object.keys(rewardsItems).length > 0 || rewardsItineraryLegs.length > 0
+  // Single source- and grant-bound coordinate & arrival geometry policy:
+  // - Browser GPS: withhold BOTH origin pin and rewardsArrivalLeg unless showBrowserOriginPin is explicitly enabled for activeGrantId.
+  // - Confirmed spoken/persona area: render coarse 3dp rewardsOriginCoords and rewardsArrivalLeg automatically on itinerary views.
+  const isConfirmedNonBrowserItinerary =
+    rewardsHasLiveAgentData &&
+    rewardsView === 'itinerary' &&
+    (rewardsLocationSource === 'spoken' || rewardsLocationSource === 'persona')
+
+  const mapOriginCoords = isConfirmedNonBrowserItinerary
+    ? rewardsOriginCoords
+    : showBrowserOriginPin
+      ? locationCoords
+      : null
+
+  const mapShowOriginPin = isConfirmedNonBrowserItinerary
+    ? rewardsOriginCoords !== null
+    : showBrowserOriginPin
+
+  const mapArrivalLeg =
+    rewardsView !== 'itinerary'
+      ? null
+      : isConfirmedNonBrowserItinerary
+        ? rewardsArrivalLeg
+        : rewardsLocationSource === 'browser' && showBrowserOriginPin
+          ? rewardsArrivalLeg
+          : null
+
+  const hasLiveRoutes =
+    rewardsHasLiveAgentData &&
+    (Object.keys(rewardsItems).length > 0 ||
+      rewardsItineraryLegs.length > 0 ||
+      rewardsArrivalLeg !== null)
+
   const isSampleOffers = rewardsHasLiveAgentData
     ? rewardsSampleOffers
     : catalog.catalog_mode === 'sample_demo'
   const offerSummary = formatOfferSummary(catalog, allDisplayedMerchants)
+
+  const handleBuildLiveItinerary =
+    agent && !rewardsHasLiveAgentData
+      ? () => {
+          const prompt = buildManualItineraryPrompt({
+            selectedCategories: rewardsCategories,
+            activeCitySlug,
+            cityDisplayName,
+            confirmedSpokenArea,
+            confirmedSpokenCitySlug,
+            isOriginRelevantToViewedArea,
+          })
+          agent.submitText(prompt)
+        }
+      : undefined
+
+  const handleRetryWalkingRoute =
+    agent && rewardsHasLiveAgentData && rewardsView === 'itinerary'
+      ? () => {
+          agent.submitText('Please try loading the full walking route again.')
+        }
+      : undefined
 
   return (
     <div className="pb-6">
@@ -221,7 +323,7 @@ export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}
                     <button
                       type="button"
                       data-testid="toggle-origin-pin-btn"
-                      aria-pressed={showOriginPin}
+                      aria-pressed={showBrowserOriginPin}
                       onClick={() =>
                         setPinOptInGrantId((prev) =>
                           prev === activeGrantId ? null : activeGrantId,
@@ -229,14 +331,14 @@ export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}
                       }
                       className={
                         'min-h-11 inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-[0.75rem] font-medium transition-colors ' +
-                        (showOriginPin
+                        (showBrowserOriginPin
                           ? 'border-brand-green bg-brand-green text-white'
                           : 'border-brand-border-strong bg-white text-brand-text hover:border-brand-green')
                       }
                     >
                       <MapPin size={13} aria-hidden="true" />
                       <span>
-                        {showOriginPin
+                        {showBrowserOriginPin
                           ? 'Approximate map pin: On (~110 m)'
                           : 'Show approximate pin on map (~110 m)'}
                       </span>
@@ -331,12 +433,14 @@ export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}
         merchants={visibleMerchants}
         mode={rewardsView}
         travelMode={rewardsTravelMode}
+        arrivalLeg={mapArrivalLeg}
         itineraryLegs={rewardsItineraryLegs}
         selectedMerchantId={rewardsSelectedMerchantId}
-        originCoords={locationCoords}
-        showOriginPin={showOriginPin}
+        originCoords={mapOriginCoords}
+        showOriginPin={mapShowOriginPin}
         areaLabel={activeAreaLabel}
         hasLiveRoutes={hasLiveRoutes}
+        onRetryWalkingRoute={handleRetryWalkingRoute}
       />
 
       {/* Active view panel */}
@@ -349,18 +453,23 @@ export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}
             <RewardsItineraryView
               stops={visibleMerchants}
               itemsById={rewardsItems}
+              arrivalLeg={mapArrivalLeg}
+              showArrivalInfo={isConfirmedNonBrowserItinerary || showBrowserOriginPin}
               legs={rewardsItineraryLegs}
               weather={rewardsWeather}
               selectedMerchantId={rewardsSelectedMerchantId}
               onSelectMerchant={selectRewardsMerchant}
+              areaLabel={activeAreaLabel}
               cityDisplayName={cityDisplayName}
+              onBuildLiveItinerary={handleBuildLiveItinerary}
             />
           ) : (
             <RewardsOfferList
               merchants={visibleMerchants}
               itemsById={rewardsItems}
-              activeCategory={rewardsCategory}
-              onSelectCategory={setRewardsCategory}
+              availableCategories={availableCityCategories}
+              selectedCategories={rewardsCategories}
+              onToggleCategory={toggleRewardsCategory}
               selectedMerchantId={rewardsSelectedMerchantId}
               onSelectMerchant={selectRewardsMerchant}
               travelMode={rewardsTravelMode}

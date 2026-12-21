@@ -41,8 +41,10 @@ CLOUDBANK_DIR = Path(__file__).resolve().parent.parent
 SHARED_DIR = CLOUDBANK_DIR / "shared"
 SHARED_CALLBACKS_DIR = CLOUDBANK_DIR / "cxas_shared" / "callbacks"
 CONTROLLER_COMMON_PATH = CLOUDBANK_DIR / "cxas_shared" / "controller_common.py"
+POLYLINE_UTILS_PATH = CLOUDBANK_DIR / "cxas_shared" / "polyline_utils.py"
 OFFICIAL_HELP_HOSTS_PATH = SHARED_DIR / "official_help_hosts.json"
 REWARDS_MERCHANTS_PATH = SHARED_DIR / "rewards_merchants.json"
+MAPS_STATIC_URL_PATH = CLOUDBANK_DIR / "proxy" / "src" / "proxy" / "maps_static_url.py"
 BUNDLE_DIR = CLOUDBANK_DIR / "cxas_app" / "Cloudbank"
 BUNDLE_AGENTS_DIR = BUNDLE_DIR / "agents"
 BUNDLE_TOOLS_DIR = BUNDLE_DIR / "tools"
@@ -83,15 +85,21 @@ CALLBACK_TARGETS = (
 
 COMMON_BEGIN = "# BEGIN SYNCED_CONTROLLER_COMMON"
 COMMON_END = "# END SYNCED_CONTROLLER_COMMON"
+POLYLINE_BEGIN = "# BEGIN SYNCED_POLYLINE_UTILS"
+POLYLINE_END = "# END SYNCED_POLYLINE_UTILS"
 HOSTS_BEGIN = "# BEGIN SYNCED_OFFICIAL_HELP_HOSTS"
 HOSTS_END = "# END SYNCED_OFFICIAL_HELP_HOSTS"
 REWARDS_BEGIN = "# BEGIN SYNCED_REWARDS_MERCHANTS"
 REWARDS_END = "# END SYNCED_REWARDS_MERCHANTS"
 _SYNC_EXAMPLE_CURRENT_DATE = "2026-12-21"
-_REWARDS_EXAMPLE_BLOCK_RE = re.compile(
+_REWARDS_EXAMPLE_SECTION_RE = re.compile(
+    r"(EXAMPLE \d+:[^\n]*\nBegin example\n)(?P<body>.*?)(\nEnd example)",
+    re.DOTALL,
+)
+_REWARDS_EXAMPLE_TURN_RE = re.compile(
     r"(```tool_code\nassist_rewards\((?P<args>[^\n]*)\)\n```\n```tool_outputs\n)"
     r"(?P<outputs>.*?)"
-    r"(\n```\n\[model\]\n)(?P<spoken>.*?)(\nEnd example)",
+    r"(\n```\n\[model\]\n)(?P<spoken>.*?)(?=\n\[user\]|\Z)",
     re.DOTALL,
 )
 
@@ -290,27 +298,83 @@ def _sync_rewards_instruction_examples(
     maps_fake_src: str,
     personas: dict[str, dict[str, Any]],
 ) -> str:
-    """Regenerate tool_outputs and model spoken replies in rewards_agent/instruction.txt."""
+    """Replay every EXAMPLE block statefully with independent structural delimiter validation."""
     chloe_snap = personas["chloe"]
+    examples_start = raw_instruction.find("<examples>")
+    examples_end = raw_instruction.find("</examples>")
+    if examples_start == -1 or examples_end == -1 or examples_end <= examples_start:
+        raise RuntimeError(
+            f"Missing <examples>...</examples> block in {REWARDS_INSTRUCTION_PATH}"
+        )
+    examples_region = raw_instruction[examples_start:examples_end]
+    header_count = len(re.findall(r"(?m)^EXAMPLE \d+:", examples_region))
+    begin_count = len(re.findall(r"(?m)^Begin example\s*$", examples_region))
+    end_count = len(re.findall(r"(?m)^End example\s*$", examples_region))
+    if header_count < 1 or not (header_count == begin_count == end_count):
+        raise RuntimeError(
+            f"Unbalanced EXAMPLE delimiters in {REWARDS_INSTRUCTION_PATH}: "
+            f"headers={header_count}, begins={begin_count}, ends={end_count}"
+        )
 
-    def _replace_match(match: re.Match[str]) -> str:
-        kwargs = _parse_assist_rewards_kwargs(match.group("args"))
+    total_examples = 0
+
+    def _replace_section(sec_match: re.Match[str]) -> str:
+        nonlocal total_examples
+        total_examples += 1
+        body = sec_match.group("body")
+        if (
+            re.search(r"(?m)^EXAMPLE \d+:", body)
+            or re.search(r"(?m)^Begin example\s*$", body)
+            or re.search(r"(?m)^End example\s*$", body)
+        ):
+            raise RuntimeError(
+                f"Crossed or nested EXAMPLE delimiter detected inside example {total_examples} "
+                f"of {REWARDS_INSTRUCTION_PATH}"
+            )
+        user_turns = len(re.findall(r"(?m)^\[user\]\s*$", body))
+        tool_code_blocks = len(re.findall(r"(?m)^```tool_code\s*$", body))
+        tool_output_blocks = len(re.findall(r"(?m)^```tool_outputs\s*$", body))
+        if user_turns < 1 or not (user_turns == tool_code_blocks == tool_output_blocks):
+            raise RuntimeError(
+                f"Turn structure mismatch in example {total_examples} of {REWARDS_INSTRUCTION_PATH}: "
+                f"users={user_turns}, tool_code={tool_code_blocks}, tool_outputs={tool_output_blocks}"
+            )
         runner, _ = _build_in_memory_rewards_runner(
             rewards_ctrl_src, maps_fake_src, chloe_snap
         )
-        out = runner(**kwargs)
-        json_line = json.dumps(out, ensure_ascii=False)
-        spoken_line = f"<warm> {out['agent_action']}"
-        return (
-            f"{match.group(1)}{json_line}{match.group(4)}{spoken_line}{match.group(6)}"
-        )
 
-    updated, count = _REWARDS_EXAMPLE_BLOCK_RE.subn(_replace_match, raw_instruction)
-    if count < 1:
-        raise RuntimeError(
-            f"Expected at least one assist_rewards example block in {REWARDS_INSTRUCTION_PATH}"
+        def _replace_turn(turn_match: re.Match[str]) -> str:
+            kwargs = _parse_assist_rewards_kwargs(turn_match.group("args"))
+            out = runner(**kwargs)
+            json_line = json.dumps(out, ensure_ascii=False)
+            spoken_line = f"<warm> {out['agent_action']}"
+            return (
+                f"{turn_match.group(1)}{json_line}{turn_match.group(4)}{spoken_line}"
+            )
+
+        updated_body, replaced_turns = _REWARDS_EXAMPLE_TURN_RE.subn(
+            _replace_turn, body
         )
-    return updated
+        if replaced_turns != user_turns:
+            raise RuntimeError(
+                f"Turn-count mismatch in example {total_examples} of {REWARDS_INSTRUCTION_PATH}: "
+                f"replaced {replaced_turns}, expected {user_turns}"
+            )
+        return f"{sec_match.group(1)}{updated_body}{sec_match.group(3)}"
+
+    updated_region, section_count = _REWARDS_EXAMPLE_SECTION_RE.subn(
+        _replace_section, examples_region
+    )
+    if section_count != header_count:
+        raise RuntimeError(
+            f"Example section count mismatch in {REWARDS_INSTRUCTION_PATH}: "
+            f"matched {section_count}, expected {header_count}"
+        )
+    return (
+        raw_instruction[:examples_start]
+        + updated_region
+        + raw_instruction[examples_end:]
+    )
 
 
 _DIAG_CONTEXT_RE = re.compile(r"\s*\[Diagnosis context:.*\]\s*$", re.DOTALL)
@@ -702,6 +766,14 @@ def sync_all(write: bool) -> list[str]:
         COMMON_END,
         str(CONTROLLER_COMMON_PATH),
     )
+    if not POLYLINE_UTILS_PATH.is_file():
+        raise FileNotFoundError(f"Missing canonical polyline utils: {POLYLINE_UTILS_PATH}")
+    polyline_block = _extract_marked_block(
+        POLYLINE_UTILS_PATH.read_text(encoding="utf-8"),
+        POLYLINE_BEGIN,
+        POLYLINE_END,
+        str(POLYLINE_UTILS_PATH),
+    )
     hosts_block = _render_official_help_hosts_block()
     rewards_block = _render_rewards_merchants_block()
 
@@ -734,11 +806,33 @@ def sync_all(write: bool) -> list[str]:
                 rewards_block,
                 str(ctrl_path),
             )
+            updated_ctrl = _replace_marked_block(
+                updated_ctrl,
+                POLYLINE_BEGIN,
+                POLYLINE_END,
+                polyline_block,
+                str(ctrl_path),
+            )
             rewards_ctrl_src = updated_ctrl
         if updated_ctrl != original_ctrl:
             drifted.append(str(ctrl_path.relative_to(CLOUDBANK_DIR)))
             if write:
                 ctrl_path.write_text(updated_ctrl, encoding="utf-8")
+
+    if not MAPS_STATIC_URL_PATH.is_file():
+        raise FileNotFoundError(f"Missing Maps Static URL builder: {MAPS_STATIC_URL_PATH}")
+    original_static = MAPS_STATIC_URL_PATH.read_text(encoding="utf-8")
+    updated_static = _replace_marked_block(
+        original_static,
+        POLYLINE_BEGIN,
+        POLYLINE_END,
+        polyline_block,
+        str(MAPS_STATIC_URL_PATH),
+    )
+    if updated_static != original_static:
+        drifted.append(str(MAPS_STATIC_URL_PATH.relative_to(CLOUDBANK_DIR)))
+        if write:
+            MAPS_STATIC_URL_PATH.write_text(updated_static, encoding="utf-8")
 
     if not MAPS_FAKE_CODE_PATH.is_file():
         raise FileNotFoundError(f"Missing Maps fake code: {MAPS_FAKE_CODE_PATH}")

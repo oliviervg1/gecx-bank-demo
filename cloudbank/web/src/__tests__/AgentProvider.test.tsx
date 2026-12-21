@@ -450,6 +450,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
         lat: 53.4824,
         lng: -2.2356,
         resetOverride: true,
+        grantId: 1,
       })
 
       // 3. GoAway verified resume replays location with resetOverride: false before queued text!
@@ -470,6 +471,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
         lat: 53.4824,
         lng: -2.2356,
         resetOverride: false,
+        grantId: 1,
       })
       expect(resumedFrames[2]).toEqual({ type: 'text', text: 'Ping' })
 
@@ -649,6 +651,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
             rewards_view: 'nearby',
             rewards_area_label: 'stale browser area',
             rewards_location_source: 'browser',
+            rewards_location_grant_id: 99,
             rewards_merchant_ids: ['manchester-takks'],
             maps_sources: [
               {
@@ -710,6 +713,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
             rewards_view: 'nearby',
             rewards_area_label: 'your shared location',
             rewards_location_source: 'browser',
+            rewards_location_grant_id: Number(screen.getByTestId('loc-grant-id').textContent),
             rewards_merchant_ids: ['manchester-takks'],
           },
         })
@@ -735,6 +739,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
             rewards_view: 'nearby',
             rewards_area_label: 'delayed pre-clear location',
             rewards_location_source: 'browser',
+            rewards_location_grant_id: 3,
             rewards_merchant_ids: ['manchester-takks'],
             maps_sources: [
               {
@@ -852,6 +857,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
             rewards_view: 'nearby',
             rewards_area_label: 'your shared location',
             rewards_location_source: 'browser',
+            rewards_location_grant_id: Number(screen.getByTestId('loc-grant-id').textContent),
             rewards_merchant_ids: ['manchester-takks'],
           },
         })
@@ -975,6 +981,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
         lat: 53.4824,
         lng: -2.2356,
         resetOverride: true,
+        grantId: 1,
       })
       expect(r1Frames[2]).toEqual({ type: 'text', text: 'Ping' })
 
@@ -1023,6 +1030,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
             rewards_view: 'nearby',
             rewards_area_label: 'your shared location',
             rewards_location_source: 'browser',
+            rewards_location_grant_id: Number(screen.getByTestId('loc-grant-id').textContent),
             rewards_merchant_ids: ['manchester-takks'],
           },
         })

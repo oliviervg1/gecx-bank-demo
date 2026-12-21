@@ -7,7 +7,12 @@ import {
   isValidIsoCalendarDate,
   resolveTimeOfDay,
 } from '../util/demoClock'
-import type { ClientStartMsg, PersonaId, TimeOfDay } from './protocol'
+import {
+  CLIENT_PROTOCOL_VERSION,
+  type ClientStartMsg,
+  type PersonaId,
+  type TimeOfDay,
+} from './protocol'
 
 export interface BuildClientStartOptions {
   demoDate?: string
@@ -32,6 +37,7 @@ export function buildClientStart(
     persona,
     timeOfDay,
     demoDate,
+    clientVersion: CLIENT_PROTOCOL_VERSION,
   }
 
   if (typeof opts.sessionId === 'string' && opts.sessionId.length > 0) {

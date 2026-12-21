@@ -50,6 +50,11 @@
         "lastUiSeq": {
           "type": ["integer", "null"],
           "minimum": 0
+        },
+        "clientVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
         }
       }
     },
@@ -116,19 +121,26 @@
         },
         "resetOverride": {
           "type": "boolean"
+        },
+        "grantId": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 1000000
         }
       },
       "oneOf": [
         {
           "properties": {
             "lat": { "type": "number", "minimum": -90, "maximum": 90 },
-            "lng": { "type": "number", "minimum": -180, "maximum": 180 }
+            "lng": { "type": "number", "minimum": -180, "maximum": 180 },
+            "grantId": { "type": "integer", "minimum": 1, "maximum": 1000000 }
           }
         },
         {
           "properties": {
             "lat": { "type": "null" },
-            "lng": { "type": "null" }
+            "lng": { "type": "null" },
+            "grantId": { "type": "null" }
           }
         }
       ]

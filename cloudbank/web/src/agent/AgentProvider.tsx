@@ -613,6 +613,7 @@ function createSessionRuntime(
               ...(effect.resetOverride !== undefined
                 ? { resetOverride: effect.resetOverride }
                 : {}),
+              ...(effect.grantId !== undefined ? { grantId: effect.grantId } : {}),
             }),
           )
         } catch {

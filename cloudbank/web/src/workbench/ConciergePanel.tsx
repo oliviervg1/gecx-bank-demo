@@ -27,8 +27,8 @@ export function buildStarterPrompts(fixture: CustomerSnapshot): string[] {
       'Give me a quick look at my spending this month.',
       'How much could I borrow for my first home?',
       `When will I reach my ${savings.goal_name} target?`,
-      'Where can I get my local rewards discount nearby?',
-      'Help me support local businesses this weekend.',
+      'What local rewards are available?',
+      'Help me plan a local high street walking itinerary.',
     ]
   }
 
@@ -51,8 +51,8 @@ export function buildStarterPrompts(fixture: CustomerSnapshot): string[] {
     'Give me a quick look at my spending this month.',
     `Show me what putting £${extraWholePounds} a month extra into savings does.`,
     mortgageOverpayPrompt,
-    'Where can I get my local rewards discount nearby?',
-    'Help me support local businesses this weekend.',
+    'What local rewards are available?',
+    'Help me plan a local high street walking itinerary.',
   ]
 }
 

@@ -131,18 +131,105 @@ def _load_rewards_catalog() -> dict[str, Any]:
 _REWARDS_CATALOG = _load_rewards_catalog()
 
 
-def _pick_city_and_merchants(limit: int = 3) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def _quantize_3dp(coord: float) -> float:
+    """Round a coordinate half-up to 3dp without -0.0."""
+    from decimal import ROUND_HALF_UP, Decimal
+
+    val = float(Decimal(str(float(coord))).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP))
+    return 0.0 if val == 0.0 else val
+
+
+def _format_offer_phrase(merchant: dict[str, Any]) -> str:
+    """Format all 5 reward variants cleanly for E2E assistant prose."""
+    rtype = str(merchant.get("reward_type") or "percentage_off")
+    title = str(merchant["offer_title"])
+    if rtype == "percentage_off":
+        return f"{int(merchant['discount_pct'])}% off {title}"
+    if rtype == "cashback":
+        return f"{int(merchant['discount_pct'])}% cashback on {title}"
+    if rtype == "fixed_off":
+        disc_p = int(merchant["discount_pence"])
+        disc = f"£{disc_p // 100}" if disc_p % 100 == 0 else _format_gbp_exact_2dp(disc_p)
+        min_p = int(merchant.get("min_spend_pence") or 0)
+        if min_p > 0:
+            min_s = f"£{min_p // 100}" if min_p % 100 == 0 else _format_gbp_exact_2dp(min_p)
+            return f"{disc} off {title} when you spend {min_s} or more"
+        return f"{disc} off {title}"
+    if rtype == "free_perk":
+        badge = str(merchant["reward_badge"])
+        if title.lower().startswith(("with ", "on ", "for ", "when ")):
+            return f"{badge} {title}"
+        return f"{badge} on {title}"
+    if rtype == "two_for_one":
+        return f"2-for-1 on {title}"
+    return title
+
+
+def _format_12h_hours(raw_hours: str) -> str:
+    """Convert 24h HH:MM-HH:MM into natural 12-hour British English for E2E replies."""
+    def _clock(tok: str) -> str:
+        hh_s, mm_s = tok.strip().split(":")
+        hh, mm = int(hh_s), int(mm_s)
+        if hh == 0 and mm == 0:
+            return "midnight"
+        suffix = "am" if hh < 12 else "pm"
+        h12 = 12 if hh % 12 == 0 else hh % 12
+        return f"{h12}{suffix}" if mm == 0 else f"{h12}:{mm:02d}{suffix}"
+
+    if raw_hours.strip().lower() == "closed":
+        return "closed"
+    parts = [p.strip() for p in raw_hours.split(",") if "-" in p]
+    if not parts:
+        return raw_hours
+    formatted = []
+    for seg in parts:
+        a, b = seg.split("-", 1)
+        formatted.append(f"{_clock(a)} to {_clock(b)}")
+    return " and ".join(formatted)
+
+
+def _extract_prompt_categories(lower: str) -> list[str]:
+    """Detect canonical reward category mentions from a test prompt."""
+    found: list[str] = []
+    checks = (
+        ("coffee_and_bakery", ("cafe", "coffee", "bakery", "bakeries")),
+        ("dining", ("dining", "restaurant", "pub")),
+        ("food_markets", ("deli", "grocer", "market")),
+        ("shops", ("shop", "book", "vinyl")),
+        ("florists", ("florist", "flower", "plant")),
+        ("wellness", ("wellness", "fitness", "pilates", "yoga")),
+        ("activities", ("activit", "arts", "cinema", "gallery")),
+    )
+    for slug, keywords in checks:
+        if any(kw in lower for kw in keywords):
+            found.append(slug)
+    return found
+
+
+def _pick_city_and_merchants(
+    limit: int = 4,
+    city_slug: str | None = None,
+    categories: list[str] | None = None,
+) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
     cities = _REWARDS_CATALOG.get("cities") or {}
     merchants = _REWARDS_CATALOG.get("merchants") or []
-    for slug, meta in cities.items():
-        city_merchants = [m for m in merchants if m.get("city") == slug]
+    cat_set = set(categories or [])
+    candidate_slugs = [city_slug] if city_slug and city_slug in cities else list(cities.keys())
+    for slug in candidate_slugs:
+        meta = cities[slug]
+        city_merchants = [
+            m
+            for m in merchants
+            if m.get("city") == slug and (not cat_set or m.get("category") in cat_set)
+        ]
         if city_merchants:
-            return meta, city_merchants[:limit]
-    first_meta = next(
-        iter(cities.values()),
-        {"display_name": "Local", "area_label": "Local area"},
+            return slug, meta, city_merchants[:limit]
+    first_slug = next(iter(cities.keys()), "manchester")
+    first_meta = cities.get(
+        first_slug,
+        {"display_name": "Local", "area_label": "Local area", "center_lat": 53.482, "center_lng": -2.236},
     )
-    return first_meta, []
+    return first_slug, first_meta, []
 
 
 def _encode_polyline(points: list[tuple[float, float]]) -> str:
@@ -187,6 +274,7 @@ class FakeBidiUpstream:
         self._session_turns: dict[str, int] = {}
         self._seeded_sessions: set[str] = set()
         self._session_locations: dict[str, dict[str, Any]] = {}
+        self._session_rewards: dict[str, dict[str, Any]] = {}
 
     def _next_seq(self, session_id: str) -> int:
         nxt = self._session_seq.get(session_id, 0) + 1
@@ -401,10 +489,175 @@ class FakeBidiUpstream:
             )
             return False
 
+        rew_state = self._session_rewards.setdefault(
+            session_id, {"stage": "", "categories": [], "city_slug": "manchester"}
+        )
+        loc = self._session_locations.get(session_id) or {}
+        raw_grant_id = loc.get("grant_id")
+        browser_grant_id = (
+            int(raw_grant_id)
+            if isinstance(raw_grant_id, int)
+            and not isinstance(raw_grant_id, bool)
+            and 1 <= raw_grant_id <= 1_000_000
+            else None
+        )
+        has_browser_loc = (
+            isinstance(loc.get("lat"), (int, float))
+            and isinstance(loc.get("lng"), (int, float))
+            and browser_grant_id is not None
+        )
+
+        # Stage 1 conversational entry: open rewards question without browser grant confirms location first.
+        if (
+            "what local rewards are available" in lower
+            and not has_browser_loc
+            and not _extract_prompt_categories(lower)
+        ):
+            seq = self._next_seq(session_id)
+            slug, city_meta, preview = _pick_city_and_merchants(6, "manchester")
+            rew_state["stage"] = "awaiting_location"
+            rew_state["city_slug"] = slug
+            rew_state["categories"] = []
+            ui_payload = {
+                "seq": seq,
+                "page": "rewards",
+                "rewards_view": "nearby",
+                "rewards_categories": [],
+                "rewards_city": str(city_meta["display_name"]),
+                "rewards_area_label": str(city_meta["area_label"]),
+                "rewards_location_source": "persona",
+                "rewards_origin_coords": {
+                    "lat": _quantize_3dp(float(city_meta["center_lat"])),
+                    "lng": _quantize_3dp(float(city_meta["center_lng"])),
+                },
+                "rewards_travel_mode": "WALK",
+                "rewards_sample_offers": _REWARDS_CATALOG["catalog_mode"] == "sample_demo",
+                "rewards_merchant_ids": [str(m["id"]) for m in preview],
+            }
+            await conn.send(
+                json.dumps(
+                    {
+                        "sessionOutput": {
+                            "turnIndex": turn_idx,
+                            "turnCompleted": False,
+                            "payload": ui_payload,
+                        }
+                    }
+                )
+            )
+            await conn.send(
+                json.dumps(
+                    {
+                        "sessionOutput": {
+                            "turnIndex": turn_idx,
+                            "turnCompleted": True,
+                            "text": (
+                                f"I can check your Cloudbank local rewards. Are you around "
+                                f"{city_meta['area_label']} today, or somewhere else in the UK? "
+                                "You can also tap Use my location on the left if you prefer."
+                            ),
+                            "diagnosticInfo": {
+                                "messages": [
+                                    {
+                                        "chunks": [
+                                            {
+                                                "agentTransfer": {
+                                                    "targetAgent": "rewards_agent",
+                                                    "displayName": "rewards_agent",
+                                                }
+                                            }
+                                        ]
+                                    }
+                                ]
+                            },
+                        }
+                    }
+                )
+            )
+            return False
+
+        # Stage 2 conversational confirmation: confirming location prompts for categories.
+        if rew_state.get("stage") == "awaiting_location" and (
+            lower.startswith("yes") or "manchester" in lower
+        ):
+            seq = self._next_seq(session_id)
+            slug, city_meta, preview = _pick_city_and_merchants(6, str(rew_state["city_slug"]))
+            rew_state["stage"] = "awaiting_categories"
+            ui_payload = {
+                "seq": seq,
+                "page": "rewards",
+                "rewards_view": "nearby",
+                "rewards_categories": [],
+                "rewards_city": str(city_meta["display_name"]),
+                "rewards_area_label": str(city_meta["area_label"]),
+                "rewards_location_source": "persona",
+                "rewards_origin_coords": {
+                    "lat": _quantize_3dp(float(city_meta["center_lat"])),
+                    "lng": _quantize_3dp(float(city_meta["center_lng"])),
+                },
+                "rewards_travel_mode": "WALK",
+                "rewards_sample_offers": _REWARDS_CATALOG["catalog_mode"] == "sample_demo",
+                "rewards_merchant_ids": [str(m["id"]) for m in preview],
+            }
+            await conn.send(
+                json.dumps(
+                    {
+                        "sessionOutput": {
+                            "turnIndex": turn_idx,
+                            "turnCompleted": False,
+                            "payload": ui_payload,
+                        }
+                    }
+                )
+            )
+            await conn.send(
+                json.dumps(
+                    {
+                        "sessionOutput": {
+                            "turnIndex": turn_idx,
+                            "turnCompleted": True,
+                            "text": (
+                                f"Great, I have set your area to {city_meta['area_label']}. "
+                                "Which categories are you interested in? Locally we have "
+                                "Cafes & Bakeries, Restaurants & Pubs, Delis & Grocers, "
+                                "Independent Shops, Florists & Plants, Wellness & Fitness, "
+                                "and Arts & Activities. You can pick one, combine a few, or say all."
+                            ),
+                        }
+                    }
+                )
+            )
+            return False
+
         if "weekend" in lower or "local businesses" in lower or "itinerary" in lower:
             seq = self._next_seq(session_id)
-            city_meta, stops = _pick_city_and_merchants(3)
+            prompt_cats = _extract_prompt_categories(lower)
+            selected_cats = (
+                []
+                if "balanced mix" in lower or "all categories" in lower
+                else (prompt_cats if prompt_cats else list(rew_state.get("categories") or []))
+            )
+            target_city: str | None = None
+            for city_key in ("bristol", "leeds", "london", "manchester"):
+                if city_key in lower:
+                    target_city = city_key
+                    break
+            use_browser_origin = has_browser_loc and (
+                "my shared location" in lower or target_city is None
+            )
+            slug, city_meta, stops = _pick_city_and_merchants(
+                3, target_city or str(rew_state.get("city_slug") or "manchester"), selected_cats
+            )
+            rew_state["stage"] = "itinerary_shown"
+            rew_state["city_slug"] = slug
+            rew_state["categories"] = selected_cats
             stop_ids = [str(m["id"]) for m in stops]
+            origin_lat3 = _quantize_3dp(
+                float(loc["lat"]) if use_browser_origin else float(city_meta["center_lat"])
+            )
+            origin_lng3 = _quantize_3dp(
+                float(loc["lng"]) if use_browser_origin else float(city_meta["center_lng"])
+            )
             items: dict[str, Any] = {}
             sources: list[dict[str, str]] = []
             for idx, m in enumerate(stops):
@@ -424,6 +677,24 @@ class FakeBidiUpstream:
                         "kind": "place",
                     }
                 )
+            arrival_leg: dict[str, Any] | None = None
+            if stops:
+                first_s = stops[0]
+                arr_mid_lat = (origin_lat3 + float(first_s["lat"])) / 2.0 + 0.0003
+                arr_mid_lng = (origin_lng3 + float(first_s["lng"])) / 2.0 - 0.0002
+                arrival_leg = {
+                    "to_id": str(first_s["id"]),
+                    "distance_meters": 210,
+                    "duration_minutes": 3,
+                    "distance_status": "live",
+                    "encoded_polyline": _encode_polyline(
+                        [
+                            (origin_lat3, origin_lng3),
+                            (arr_mid_lat, arr_mid_lng),
+                            (float(first_s["lat"]), float(first_s["lng"])),
+                        ]
+                    ),
+                }
             legs: list[dict[str, Any]] = []
             for i in range(len(stops) - 1):
                 a, b = stops[i], stops[i + 1]
@@ -459,18 +730,34 @@ class FakeBidiUpstream:
                     "kind": "weather",
                 }
             )
+            loc_source = (
+                "browser"
+                if use_browser_origin
+                else ("spoken" if target_city is not None else "persona")
+            )
+            area_label = (
+                f"your shared location in {city_meta['display_name']}"
+                if use_browser_origin
+                else str(city_meta["area_label"])
+            )
             ui_payload = {
                 "seq": seq,
                 "page": "rewards",
                 "rewards_view": "itinerary",
-                "rewards_category": "all",
+                "rewards_categories": selected_cats,
                 "rewards_city": str(city_meta["display_name"]),
-                "rewards_area_label": str(city_meta["area_label"]),
-                "rewards_location_source": "persona",
+                "rewards_area_label": area_label,
+                "rewards_location_source": loc_source,
+                **(
+                    {"rewards_location_grant_id": browser_grant_id}
+                    if use_browser_origin and browser_grant_id is not None
+                    else {"rewards_origin_coords": {"lat": origin_lat3, "lng": origin_lng3}}
+                ),
                 "rewards_travel_mode": "WALK",
                 "rewards_sample_offers": _REWARDS_CATALOG["catalog_mode"] == "sample_demo",
                 "rewards_merchant_ids": stop_ids,
                 "rewards_items": items,
+                **({"rewards_arrival_leg": arrival_leg} if arrival_leg is not None else {}),
                 "rewards_itinerary_legs": legs,
                 "rewards_weather": {
                     "summary": "Light showers",
@@ -499,10 +786,11 @@ class FakeBidiUpstream:
                 leg_clause = (
                     f", a {legs[idx - 1]['duration_minutes']}-minute walk from {stops[idx - 1]['name']}"
                     if idx > 0 and idx - 1 < len(legs)
-                    else ""
+                    else f", a 3-minute walk from {area_label}"
                 )
+                spoken_hrs = _format_12h_hours(str(m["fallback_hours_by_day"]["saturday"]))
                 itinerary_lines.append(
-                    f"- Stop {idx + 1}: {m['name']} ({m['discount_pct']}% off {m['offer_title']}{leg_clause})."
+                    f"- Stop {idx + 1}: {m['name']} ({_format_offer_phrase(m)}, open {spoken_hrs}{leg_clause})."
                 )
             itinerary_body = "\n".join(itinerary_lines)
             await conn.send(
@@ -512,7 +800,7 @@ class FakeBidiUpstream:
                             "turnIndex": turn_idx,
                             "turnCompleted": True,
                             "text": (
-                                f"Here is your local high street plan for Saturday in {city_meta['display_name']}:\n"
+                                f"Here is your local high street walking plan for Saturday in {city_meta['display_name']}:\n"
                                 f"{itinerary_body}\n\n"
                                 "This uses Google Maps data; source links are in the Rewards panel."
                             ),
@@ -536,13 +824,21 @@ class FakeBidiUpstream:
             )
             return False
 
-        if "rewards" in lower or "discount" in lower or "nearby" in lower:
+        prompt_cats_for_offers = _extract_prompt_categories(lower)
+        if (
+            "rewards" in lower
+            or "discount" in lower
+            or "nearby" in lower
+            or (rew_state.get("stage") == "awaiting_categories" and (prompt_cats_for_offers or "all" in lower))
+        ):
             seq = self._next_seq(session_id)
-            loc = self._session_locations.get(session_id) or {}
-            has_browser_loc = isinstance(loc.get("lat"), (int, float)) and isinstance(
-                loc.get("lng"), (int, float)
+            selected_cats = [] if "all" in lower and not prompt_cats_for_offers else prompt_cats_for_offers
+            slug, city_meta, nearby = _pick_city_and_merchants(
+                4, str(rew_state.get("city_slug") or "manchester"), selected_cats
             )
-            city_meta, nearby = _pick_city_and_merchants(3)
+            rew_state["stage"] = "offers_shown"
+            rew_state["city_slug"] = slug
+            rew_state["categories"] = selected_cats
             items = {}
             sources = []
             for idx, m in enumerate(nearby):
@@ -570,8 +866,9 @@ class FakeBidiUpstream:
             nearby_lines = [
                 (
                     f"- {m['name']} ({m['neighbourhood']}): "
-                    f"{m['discount_pct']}% off {m['offer_title']}, "
-                    f"{items[str(m['id'])]['duration_minutes']}-minute walk."
+                    f"{_format_offer_phrase(m)}, "
+                    f"a {items[str(m['id'])]['duration_minutes']}-minute walk, "
+                    f"open {_format_12h_hours(str(m['fallback_hours_by_day']['weekday']))}."
                 )
                 for m in nearby
             ]
@@ -579,10 +876,20 @@ class FakeBidiUpstream:
                 "seq": seq,
                 "page": "rewards",
                 "rewards_view": "nearby",
-                "rewards_category": "all",
+                "rewards_categories": selected_cats,
                 "rewards_city": str(city_meta["display_name"]),
                 "rewards_area_label": area_label,
                 "rewards_location_source": "browser" if has_browser_loc else "persona",
+                **(
+                    {"rewards_location_grant_id": browser_grant_id}
+                    if has_browser_loc and browser_grant_id is not None
+                    else {
+                        "rewards_origin_coords": {
+                            "lat": _quantize_3dp(float(city_meta["center_lat"])),
+                            "lng": _quantize_3dp(float(city_meta["center_lng"])),
+                        }
+                    }
+                ),
                 "rewards_travel_mode": "WALK",
                 "rewards_sample_offers": _REWARDS_CATALOG["catalog_mode"] == "sample_demo",
                 "rewards_merchant_ids": [str(m["id"]) for m in nearby],
@@ -642,7 +949,10 @@ class FakeBidiUpstream:
                         "sessionOutput": {
                             "turnIndex": turn_idx,
                             "turnCompleted": True,
-                            "text": "This uses Google Maps data; source links are in the Rewards panel.",
+                            "text": (
+                                "This uses Google Maps data; source links are in the Rewards panel. "
+                                "Would you like more details on any of these offers, or shall I turn them into a walking itinerary?"
+                            ),
                             "diagnosticInfo": {
                                 "messages": [
                                     {

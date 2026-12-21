@@ -259,7 +259,8 @@ export function HomePage() {
               </span>
             </div>
             <div className="mt-2 text-[0.8125rem] text-brand-muted">
-              Local discounts at independent shops, cafes, florists, and weekend high street spots.
+              Local offers at independent cafes, dining, shops, florists, wellness studios, and
+              weekend spots.
             </div>
           </button>
         </li>

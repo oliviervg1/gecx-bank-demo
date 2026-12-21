@@ -48,7 +48,7 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
       { type: 'audio', data: 'AAAA' },
       { type: 'text', text: 'Show my savings pot' },
       { type: 'location', lat: 53.4824, lng: -2.2356 },
-      { type: 'location', lat: 53.4824, lng: -2.2356, resetOverride: true },
+      { type: 'location', lat: 53.4824, lng: -2.2356, resetOverride: true, grantId: 3 },
       { type: 'location', lat: null, lng: null },
       { type: 'stop' },
     ]
@@ -214,6 +214,7 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
       persona: 'chloe',
       timeOfDay: 'morning',
       demoDate: '2026-11-24',
+      clientVersion: 2,
     })
     expect(fresh).not.toHaveProperty('variables')
     expect(fresh).not.toHaveProperty('sessionId')
@@ -231,6 +232,7 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
     )
     expect(resumed.sessionId).toBe('sess-goaway')
     expect(resumed.lastUiSeq).toBe(5)
+    expect(resumed.clientVersion).toBe(2)
   })
 
   it('parses full rewards ui_view_state payloads, validates Maps URL allowlists, and rejects malformed ClientLocation frames', () => {
@@ -242,6 +244,7 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
       rewards_city: 'Manchester',
       rewards_area_label: 'Northern Quarter, Manchester',
       rewards_location_source: 'browser',
+      rewards_location_grant_id: 2,
       rewards_travel_mode: 'WALK',
       rewards_sample_offers: true,
       rewards_merchant_ids: ['manchester-chapter-one-books', 'manchester-frog-flowers'],
@@ -255,6 +258,13 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
           hours_status: 'verified',
           maps_uri: 'https://maps.google.com/?cid=1234567890',
         },
+      },
+      rewards_arrival_leg: {
+        to_id: 'manchester-chapter-one-books',
+        distance_meters: 190,
+        duration_minutes: 3,
+        distance_status: 'live',
+        encoded_polyline: '_p~iF~ps|U_ulLnnqC',
       },
       rewards_itinerary_legs: [
         {
@@ -366,5 +376,66 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
     expect(() => serializeClientMsg({ type: 'location', lat: 95, lng: 0 })).toThrow(
       /location frame/,
     )
+    expect(() =>
+      serializeClientMsg({ type: 'location', lat: null, lng: null, grantId: 2 }),
+    ).toThrow(/grantId/)
+    expect(() =>
+      serializeClientMsg({ type: 'location', lat: 53.48, lng: -2.23, grantId: 0 }),
+    ).toThrow(/grantId/)
+
+    // Legacy food_and_drink adapts to canonical rewards_categories; privacy cross-field rules reject invalid combinations
+    const adaptedFood = parseUiViewStatePayload({
+      seq: 8,
+      page: 'rewards',
+      rewards_category: 'food_and_drink',
+      rewards_location_source: 'spoken',
+      rewards_origin_coords: { lat: 53.482, lng: -2.236 },
+    })
+    expect(adaptedFood.rewards_categories).toEqual(['coffee_and_bakery', 'dining'])
+    expect(adaptedFood.rewards_origin_coords).toEqual({ lat: 53.482, lng: -2.236 })
+
+    expect(() =>
+      parseUiViewStatePayload({
+        seq: 9,
+        page: 'rewards',
+        rewards_location_source: 'browser',
+      }),
+    ).toThrow(/rewards_location_grant_id/)
+    expect(() =>
+      parseUiViewStatePayload({
+        seq: 9,
+        page: 'rewards',
+        rewards_location_source: 'browser',
+        rewards_location_grant_id: 2,
+        rewards_origin_coords: { lat: 53.482, lng: -2.236 },
+      }),
+    ).toThrow(/rewards_origin_coords/)
+    expect(() =>
+      parseUiViewStatePayload({
+        seq: 9,
+        page: 'rewards',
+        rewards_location_source: 'spoken',
+        rewards_location_grant_id: 2,
+      }),
+    ).toThrow(/rewards_location_grant_id/)
+    expect(() =>
+      parseUiViewStatePayload({
+        seq: 9,
+        page: 'rewards',
+        rewards_origin_coords: { lat: 53.482, lng: -2.236 },
+      }),
+    ).toThrow(/rewards_location_source/)
+    expect(() =>
+      parseUiViewStatePayload({
+        seq: 9,
+        page: 'rewards',
+        rewards_arrival_leg: {
+          to_id: 'manchester-unitom',
+          distance_meters: 120,
+          duration_minutes: 2,
+          distance_status: 'live',
+        },
+      }),
+    ).toThrow(/rewards_location_source/)
   })
 })

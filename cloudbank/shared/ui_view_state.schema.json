@@ -73,6 +73,44 @@
       "not": {
         "pattern": "(?:\\.\\.|%2[eE]|\\\\|[<>\\s\\u0000-\\u001f\\u007f])"
       }
+    },
+    "rewardsCategorySlug": {
+      "type": "string",
+      "enum": [
+        "coffee_and_bakery",
+        "dining",
+        "food_markets",
+        "shops",
+        "florists",
+        "wellness",
+        "activities"
+      ]
+    },
+    "encodedPolyline": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 1800,
+      "pattern": "^[?-~]+$",
+      "not": {
+        "pattern": "[\\u0000-\\u001f\\u007f]"
+      }
+    },
+    "coarseCoordPair": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lat", "lng"],
+      "properties": {
+        "lat": {
+          "type": "number",
+          "minimum": -90,
+          "maximum": 90
+        },
+        "lng": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180
+        }
+      }
     }
   },
   "properties": {
@@ -170,7 +208,25 @@
     },
     "rewards_category": {
       "type": "string",
-      "enum": ["all", "food_and_drink", "florists", "shops", "activities"]
+      "enum": [
+        "all",
+        "food_and_drink",
+        "coffee_and_bakery",
+        "dining",
+        "food_markets",
+        "shops",
+        "florists",
+        "wellness",
+        "activities"
+      ]
+    },
+    "rewards_categories": {
+      "type": "array",
+      "maxItems": 7,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/definitions/rewardsCategorySlug"
+      }
     },
     "rewards_city": {
       "$ref": "#/definitions/safeString60"
@@ -181,6 +237,14 @@
     "rewards_location_source": {
       "type": "string",
       "enum": ["spoken", "browser", "persona"]
+    },
+    "rewards_location_grant_id": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000000
+    },
+    "rewards_origin_coords": {
+      "$ref": "#/definitions/coarseCoordPair"
     },
     "rewards_travel_mode": {
       "type": "string",
@@ -281,14 +345,35 @@
             "enum": ["live", "approximate"]
           },
           "encoded_polyline": {
-            "type": "string",
-            "minLength": 2,
-            "maxLength": 1800,
-            "pattern": "^[?-~]+$",
-            "not": {
-              "pattern": "[\\u0000-\\u001f\\u007f]"
-            }
+            "$ref": "#/definitions/encodedPolyline"
           }
+        }
+      }
+    },
+    "rewards_arrival_leg": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["to_id", "distance_meters", "duration_minutes", "distance_status"],
+      "properties": {
+        "to_id": {
+          "$ref": "#/definitions/safeMerchantId"
+        },
+        "distance_meters": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 500000
+        },
+        "duration_minutes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1440
+        },
+        "distance_status": {
+          "type": "string",
+          "enum": ["live", "approximate"]
+        },
+        "encoded_polyline": {
+          "$ref": "#/definitions/encodedPolyline"
         }
       }
     },
@@ -346,5 +431,51 @@
         }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["rewards_location_source"],
+        "properties": {
+          "rewards_location_source": { "const": "browser" }
+        }
+      },
+      "then": {
+        "required": ["rewards_location_grant_id"],
+        "not": {
+          "required": ["rewards_origin_coords"]
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["rewards_location_grant_id"]
+      },
+      "then": {
+        "required": ["rewards_location_source"],
+        "properties": {
+          "rewards_location_source": { "const": "browser" }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["rewards_origin_coords"]
+      },
+      "then": {
+        "required": ["rewards_location_source"],
+        "properties": {
+          "rewards_location_source": { "enum": ["spoken", "persona"] }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["rewards_arrival_leg"]
+      },
+      "then": {
+        "required": ["rewards_location_source"]
+      }
+    }
+  ]
 }

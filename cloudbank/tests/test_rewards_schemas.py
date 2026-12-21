@@ -37,20 +37,89 @@ def validate_rewards_catalog(catalog: dict[str, Any], schema: dict[str, Any]) ->
         assert merchant["city"] in cities, (
             f"Merchant {merchant['id']} references unknown city {merchant['city']!r}"
         )
-        assert "%" not in merchant["offer_title"], (
+        assert "%" not in merchant["offer_title"] and "£" not in merchant["offer_title"], (
             f"Merchant {merchant['id']} offer_title must stay rate-neutral: {merchant['offer_title']!r}"
         )
+        rtype = str(merchant.get("reward_type") or "percentage_off")
+        typical_spend = int(merchant["typical_spend_pence"])
+        if rtype == "fixed_off":
+            assert int(merchant["discount_pence"]) <= typical_spend, (
+                f"Merchant {merchant['id']} discount_pence exceeds typical_spend_pence"
+            )
+            if "min_spend_pence" in merchant:
+                assert int(merchant["min_spend_pence"]) <= typical_spend, (
+                    f"Merchant {merchant['id']} min_spend_pence exceeds typical_spend_pence"
+                )
+        elif rtype in ("free_perk", "two_for_one"):
+            assert int(merchant["estimated_saving_pence"]) <= typical_spend, (
+                f"Merchant {merchant['id']} estimated_saving_pence exceeds typical_spend_pence"
+            )
         by_city[merchant["city"]].append(merchant)
 
-    # Full 4-category / 4-slot coverage is a seed-catalogue invariant only; partner_pilot
-    # deployments may legitimately cover a subset of cities or categories.
+    # Full 7-category / 5-reward / 4-slot coverage is a seed-catalogue invariant only; partner_pilot
+    # deployments may legitimately cover a subset of cities, categories, or reward types.
     if catalog["catalog_mode"] == "sample_demo":
-        expected_categories = {"food_and_drink", "florists", "shops", "activities"}
+        expected_categories = {
+            "coffee_and_bakery",
+            "dining",
+            "food_markets",
+            "shops",
+            "florists",
+            "wellness",
+            "activities",
+        }
+        expected_reward_types = {
+            "percentage_off",
+            "cashback",
+            "fixed_off",
+            "free_perk",
+            "two_for_one",
+        }
         expected_slots = {"morning", "late_morning", "lunch", "afternoon"}
+        original_20_ids = {
+            "manchester-siop-shop",
+            "manchester-frog-flowers",
+            "manchester-unitom",
+            "manchester-evelyns-cafe-bar",
+            "manchester-home",
+            "leeds-laynes-espresso",
+            "leeds-the-plant-point",
+            "leeds-friends-of-ham",
+            "leeds-village-books",
+            "leeds-corn-exchange-makers",
+            "bristol-primrose-cafe",
+            "bristol-floral-design",
+            "bristol-heron-books",
+            "bristol-no1-harbourside",
+            "bristol-watershed",
+            "london-algerian-coffee-stores",
+            "london-goode-flowers",
+            "london-koya-soho",
+            "london-the-common-press",
+            "london-prince-charles-cinema",
+        }
+        assert original_20_ids.issubset(set(ids)), (
+            f"Original 20 merchant IDs must be preserved; missing {original_20_ids - set(ids)}"
+        )
+        assert len(merchants) >= 64, "Seed catalogue should contain at least 64 UK venues"
+        # ONSPD provenance consistency: identical postcodes in sample_demo must share identical centroid coords.
+        coords_by_postcode: dict[str, tuple[float, float]] = {}
+        for m in merchants:
+            norm_pc = " ".join(str(m["postcode"]).strip().upper().split())
+            coord_pair = (float(m["lat"]), float(m["lng"]))
+            if norm_pc in coords_by_postcode:
+                assert coords_by_postcode[norm_pc] == coord_pair, (
+                    f"Same-postcode coordinate mismatch for {norm_pc!r} ({m['id']})"
+                )
+            else:
+                coords_by_postcode[norm_pc] = coord_pair
         for city_slug, items in by_city.items():
-            assert len(items) >= 4, f"Seed city {city_slug} should have at least 4 venues"
+            assert len(items) >= 16, f"Seed city {city_slug} should have at least 16 venues"
             assert {m["category"] for m in items} == expected_categories, (
                 f"Seed city {city_slug} missing categories"
+            )
+            assert {str(m.get("reward_type") or "percentage_off") for m in items} == expected_reward_types, (
+                f"Seed city {city_slug} missing reward variants"
             )
             assert {m["itinerary_slot"] for m in items} == expected_slots, (
                 f"Seed city {city_slug} missing itinerary slots"
@@ -122,11 +191,64 @@ def test_sparse_partner_pilot_catalog_passes_push_validator() -> None:
         ("city", "edinburgh\n"),
         ("postcode", "EH1 2HG\n"),
         ("name", "Pilot Blooms\n"),
+        ("category", "food_and_drink"),
     ):
         mutated = copy.deepcopy(sparse_pilot)
         mutated["merchants"][0][field_name] = bad_val
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.Draft7Validator(schema).validate(mutated)
+
+    # Disjoint oneOf reward variant conflicts must be rejected by JSON Schema
+    base_merchant = {
+        "id": "edinburgh-variant-test",
+        "name": "Variant Test",
+        "city": "edinburgh",
+        "neighbourhood": "Old Town",
+        "address": "10 Victoria Street, Edinburgh",
+        "postcode": "EH1 2HG",
+        "lat": 55.9486,
+        "lng": -3.1932,
+        "category": "coffee_and_bakery",
+        "offer_title": "coffee and pastries",
+        "typical_spend_pence": 2000,
+        "fallback_hours_by_day": {
+            "weekday": "09:00-17:30",
+            "saturday": "09:30-17:00",
+            "sunday": "closed",
+        },
+        "indoor": True,
+        "short_blurb": "Independent test venue.",
+        "itinerary_slot": "morning",
+    }
+    invalid_reward_variants = (
+        {"reward_type": "percentage_off", "discount_pct": 10, "discount_pence": 500},
+        {"reward_type": "percentage_off", "discount_pct": 10, "reward_badge": "10% off"},
+        {"reward_type": "cashback", "discount_pct": 10, "estimated_saving_pence": 200},
+        {"reward_type": "cashback", "discount_pence": 500},
+        {"reward_type": "fixed_off", "discount_pence": 500, "discount_pct": 10},
+        {"reward_type": "fixed_off", "discount_pence": 500, "reward_badge": "£5 off"},
+        {"reward_type": "free_perk", "reward_badge": "Free pastry"},
+        {"reward_type": "free_perk", "reward_badge": "Free pastry", "estimated_saving_pence": 400, "min_spend_pence": 1000},
+        {"reward_type": "two_for_one", "estimated_saving_pence": 800, "reward_badge": "2-for-1"},
+        {"reward_type": "two_for_one", "discount_pct": 50},
+    )
+    for bad_fields in invalid_reward_variants:
+        bad_cat = copy.deepcopy(sparse_pilot)
+        bad_cat["merchants"] = [{**base_merchant, **bad_fields}]
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.Draft7Validator(schema).validate(bad_cat)
+
+    # Cross-field bounds (min_spend / discount / estimated_saving > typical_spend) fail validator
+    for bad_cross in (
+        {"reward_type": "fixed_off", "discount_pence": 500, "min_spend_pence": 2500},
+        {"reward_type": "fixed_off", "discount_pence": 2500},
+        {"reward_type": "free_perk", "reward_badge": "Free cake", "estimated_saving_pence": 2500},
+        {"reward_type": "two_for_one", "estimated_saving_pence": 2500},
+    ):
+        bad_cat = copy.deepcopy(sparse_pilot)
+        bad_cat["merchants"] = [{**base_merchant, **bad_cross}]
+        with pytest.raises(AssertionError):
+            validate_rewards_catalog(bad_cat, schema)
 
 
 def test_ui_view_state_schema_validates_rewards_payload_and_attribution_bounds(
@@ -140,9 +262,11 @@ def test_ui_view_state_schema_validates_rewards_payload_and_attribution_bounds(
         "page": "rewards",
         "rewards_view": "itinerary",
         "rewards_category": "all",
+        "rewards_categories": ["coffee_and_bakery", "shops"],
         "rewards_city": "Manchester",
         "rewards_area_label": "Northern Quarter, Manchester",
         "rewards_location_source": "persona",
+        "rewards_origin_coords": {"lat": 53.482, "lng": -2.236},
         "rewards_travel_mode": "WALK",
         "rewards_sample_offers": True,
         "rewards_merchant_ids": [
@@ -159,6 +283,13 @@ def test_ui_view_state_schema_validates_rewards_payload_and_attribution_bounds(
                 "hours_status": "verified",
                 "maps_uri": "https://www.google.com/maps/place/?q=place_id:ChIJTest",
             }
+        },
+        "rewards_arrival_leg": {
+            "to_id": "manchester-chapter-one-books",
+            "distance_meters": 180,
+            "duration_minutes": 2,
+            "distance_status": "live",
+            "encoded_polyline": "_p~iF~ps|U_ulLnnqC",
         },
         "rewards_itinerary_legs": [
             {
@@ -233,17 +364,66 @@ def test_ui_view_state_schema_validates_rewards_payload_and_attribution_bounds(
         ),
         lambda p: p["rewards_weather"].__setitem__("precip_type", "tornado"),
         lambda p: p["rewards_weather"].__setitem__("is_daily_high", "yes"),
+        lambda p: p.__setitem__("rewards_categories", ["shops", "shops"]),
+        lambda p: p.__setitem__("rewards_categories", ["food_and_drink"]),
+        lambda p: p.__setitem__("rewards_location_grant_id", 2),
+        lambda p: p.__setitem__("rewards_location_source", "browser"),
     ):
         bad_payload = copy.deepcopy(valid_payload)
         mutate_fn(bad_payload)
         with pytest.raises(jsonschema.ValidationError):
             validator.validate(bad_payload)
 
+    # Browser source requires rewards_location_grant_id and strictly forbids rewards_origin_coords
+    browser_valid = {
+        "seq": 5,
+        "page": "rewards",
+        "rewards_location_source": "browser",
+        "rewards_location_grant_id": 7,
+        "rewards_arrival_leg": {
+            "to_id": "manchester-unitom",
+            "distance_meters": 120,
+            "duration_minutes": 2,
+            "distance_status": "live",
+            "encoded_polyline": "_p~iF~ps|U_ulLnnqC",
+        },
+    }
+    validator.validate(browser_valid)
+
+    for bad_privacy_payload in (
+        {"seq": 6, "page": "rewards", "rewards_location_source": "browser"},
+        {
+            "seq": 6,
+            "page": "rewards",
+            "rewards_location_source": "browser",
+            "rewards_location_grant_id": 7,
+            "rewards_origin_coords": {"lat": 53.482, "lng": -2.236},
+        },
+        {"seq": 6, "page": "rewards", "rewards_location_grant_id": 7},
+        {
+            "seq": 6,
+            "page": "rewards",
+            "rewards_origin_coords": {"lat": 53.482, "lng": -2.236},
+        },
+        {
+            "seq": 6,
+            "page": "rewards",
+            "rewards_arrival_leg": {
+                "to_id": "manchester-unitom",
+                "distance_meters": 120,
+                "duration_minutes": 2,
+                "distance_status": "live",
+            },
+        },
+    ):
+        with pytest.raises(jsonschema.ValidationError):
+            validator.validate(bad_privacy_payload)
+
 
 def test_ws_protocol_schema_validates_client_location_and_revocation(
     ui_view_state_schema: dict[str, Any],
 ) -> None:
-    """Verify ClientLocation accepts paired coords or paired nulls and rejects half-nulls."""
+    """Verify ClientStart.clientVersion and ClientLocation.grantId pairing rules."""
     ws_schema = json.loads(
         (SHARED_DIR / "ws_protocol.schema.json").read_text(encoding="utf-8")
     )
@@ -253,14 +433,28 @@ def test_ws_protocol_schema_validates_client_location_and_revocation(
     ] @ Registry()
     validator = jsonschema.Draft7Validator(ws_schema, registry=registry)
 
+    validator.validate({"type": "start", "persona": "chloe", "clientVersion": 2})
     validator.validate(
-        {"type": "location", "lat": 53.4824, "lng": -2.2356, "resetOverride": True}
+        {
+            "type": "location",
+            "lat": 53.4824,
+            "lng": -2.2356,
+            "resetOverride": True,
+            "grantId": 3,
+        }
     )
     validator.validate({"type": "location", "lat": None, "lng": None})
+    validator.validate({"type": "location", "lat": None, "lng": None, "grantId": None})
 
     for invalid in (
+        {"type": "start", "persona": "chloe", "clientVersion": 0},
+        {"type": "start", "persona": "chloe", "clientVersion": 101},
+        {"type": "start", "persona": "chloe", "clientVersion": "2"},
         {"type": "location", "lat": 53.4824, "lng": None},
         {"type": "location", "lat": None, "lng": -2.2356},
+        {"type": "location", "lat": 53.4824, "lng": -2.2356, "grantId": None},
+        {"type": "location", "lat": 53.4824, "lng": -2.2356, "grantId": 0},
+        {"type": "location", "lat": None, "lng": None, "grantId": 3},
         {"type": "location", "lat": 91.0, "lng": 0.0},
         {"type": "location", "lat": 0.0, "lng": -181.0},
         {"type": "location", "lat": 53.48, "lng": -2.23, "extra": 1},

@@ -107,6 +107,7 @@ export type SessionEffect =
       lat: number | null
       lng: number | null
       resetOverride?: boolean
+      grantId?: number
     }
   | { type: 'APPLY_UI_STATE'; state: UiViewStatePayload; tier: 1 | 2 | 3 }
   | { type: 'RESET_UI_FOR_PERSONA'; persona: PersonaId }
@@ -476,6 +477,19 @@ function clearLocationConsentFields() {
   }
 }
 
+function clearBrowserDerivedUiState(state: SessionMachineState): {
+  latestUiState: UiViewStatePayload | null
+  latestUiTier: 1 | 2 | 3 | null
+} {
+  if (state.latestUiState?.rewards_location_source === 'browser') {
+    return { latestUiState: null, latestUiTier: null }
+  }
+  return {
+    latestUiState: state.latestUiState,
+    latestUiTier: state.latestUiTier,
+  }
+}
+
 function hasLiveSessionConnection(state: SessionMachineState): boolean {
   return (
     state.phase === 'ready' ||
@@ -506,6 +520,7 @@ function buildPendingLocationSyncEffect(state: SessionMachineState): {
           lat: state.locationCoords.lat,
           lng: state.locationCoords.lng,
           resetOverride: state.pendingLocationResetOverride,
+          ...(state.locationGrantId !== null ? { grantId: state.locationGrantId } : {}),
         },
       ],
       nextPendingSync: false,
@@ -530,6 +545,7 @@ function fatalLocationSyncTransition(state: SessionMachineState): TransitionResu
       micActive: false,
       hasCapturedAudioInTurn: false,
       ...clearLocationConsentFields(),
+      ...clearBrowserDerivedUiState(state),
       sessionId: null,
       resumeSessionId: null,
       resumeAttempts: 0,
@@ -609,6 +625,7 @@ export function reduceSessionMachine(
           hasCapturedAudioInTurn: false,
           currentTurnHadAudio: false,
           ...clearLocationConsentFields(),
+          ...clearBrowserDerivedUiState(state),
           connectionEpoch: nextEpoch,
           playbackEpoch: state.playbackEpoch + 1,
           sessionId: null,
@@ -1116,6 +1133,7 @@ export function reduceSessionMachine(
       return {
         state: {
           ...state,
+          ...clearBrowserDerivedUiState(state),
           locationStatus: 'set',
           locationCoords: coords,
           locationSessionId: activeSid,
@@ -1134,6 +1152,7 @@ export function reduceSessionMachine(
                 lat: coords.lat,
                 lng: coords.lng,
                 resetOverride: event.resetOverride,
+                grantId: nextGrantSeq,
               },
             ]
           : [],
@@ -1148,6 +1167,7 @@ export function reduceSessionMachine(
           state: {
             ...state,
             ...clearLocationConsentFields(),
+            ...clearBrowserDerivedUiState(state),
           },
           effects: [],
         }
@@ -1155,6 +1175,7 @@ export function reduceSessionMachine(
       return {
         state: {
           ...state,
+          ...clearBrowserDerivedUiState(state),
           locationStatus: 'revoked',
           locationCoords: null,
           locationSessionId: activeSid,
@@ -1267,6 +1288,7 @@ export function reduceSessionMachine(
             state: {
               ...state,
               ...clearLocationConsentFields(),
+              ...clearBrowserDerivedUiState(state),
               locationError: event.message,
             },
             effects: [],
@@ -1275,6 +1297,7 @@ export function reduceSessionMachine(
         return {
           state: {
             ...state,
+            ...clearBrowserDerivedUiState(state),
             locationStatus: 'revoked',
             locationCoords: null,
             locationSessionId: activeSid,
@@ -1324,6 +1347,7 @@ export function reduceSessionMachine(
             resumeSessionId: null,
             resumeAttempts: 0,
             ...clearLocationConsentFields(),
+            ...clearBrowserDerivedUiState(state),
           },
           effects: [{ type: 'CLOSE_WS' }],
         }
@@ -1478,6 +1502,7 @@ export function reduceSessionMachine(
           micActive: false,
           hasCapturedAudioInTurn: false,
           ...clearLocationConsentFields(),
+          ...clearBrowserDerivedUiState(state),
           sessionId: null,
           resumeSessionId: null,
           resumeAttempts: 0,
@@ -1514,6 +1539,7 @@ export function reduceSessionMachine(
           hasCapturedAudioInTurn: false,
           currentTurnHadAudio: false,
           ...clearLocationConsentFields(),
+          ...clearBrowserDerivedUiState(state),
           connectionEpoch: nextEpoch,
           sessionId: null,
           resumeSessionId: null,
@@ -1580,6 +1606,7 @@ function reduceServerMessage(
           lat: state.locationCoords.lat,
           lng: state.locationCoords.lng,
           resetOverride: state.pendingLocationResetOverride,
+          ...(state.locationGrantId !== null ? { grantId: state.locationGrantId } : {}),
         })
         locationPatch = {
           locationStatus: 'set',
@@ -1598,6 +1625,7 @@ function reduceServerMessage(
             lat: state.locationCoords.lat,
             lng: state.locationCoords.lng,
             resetOverride: state.pendingLocationResetOverride,
+            ...(state.locationGrantId !== null ? { grantId: state.locationGrantId } : {}),
           })
           locationPatch = {
             locationStatus: 'set',
@@ -1636,6 +1664,10 @@ function reduceServerMessage(
           locationError: state.locationError,
         }
       }
+      const uiStatePatch =
+        locationPatch.locationStatus === 'set'
+          ? { latestUiState: state.latestUiState, latestUiTier: state.latestUiTier }
+          : clearBrowserDerivedUiState(state)
 
       const pending = state.pendingPostConnect
       // Explicit queued text always takes precedence over implicit continuous-mode rearm.
@@ -1647,6 +1679,7 @@ function reduceServerMessage(
             hasCapturedAudioInTurn: false,
             currentTurnHadAudio: false,
             ...locationPatch,
+            ...uiStatePatch,
             sessionId: msg.sessionId,
             resumeSessionId: null,
             resumeAttempts: 0,
@@ -1675,6 +1708,7 @@ function reduceServerMessage(
             hasCapturedAudioInTurn: false,
             currentTurnHadAudio: false,
             ...locationPatch,
+            ...uiStatePatch,
             sessionId: msg.sessionId,
             resumeSessionId: null,
             resumeAttempts: 0,
@@ -1696,6 +1730,7 @@ function reduceServerMessage(
             hasCapturedAudioInTurn: false,
             currentTurnHadAudio: false,
             ...locationPatch,
+            ...uiStatePatch,
             sessionId: msg.sessionId,
             resumeSessionId: null,
             resumeAttempts: 0,
@@ -1714,6 +1749,7 @@ function reduceServerMessage(
           hasCapturedAudioInTurn: false,
           currentTurnHadAudio: false,
           ...locationPatch,
+          ...uiStatePatch,
           sessionId: msg.sessionId,
           resumeSessionId: null,
           resumeAttempts: 0,
@@ -1801,15 +1837,22 @@ function reduceServerMessage(
         state.locationStatus === 'set' &&
         state.locationGrantId !== null &&
         state.sessionId !== null &&
-        state.locationSessionId === state.sessionId
-      const ignoreBrowserDerivedLivePanel =
-        msg.state.page === 'rewards' &&
-        msg.state.rewards_location_source === 'browser' &&
-        !hasMatchingActiveLocationGrant
+        state.locationSessionId === state.sessionId &&
+        msg.state.rewards_location_grant_id === state.locationGrantId
 
-      if (!ignoreBrowserDerivedLivePanel) {
-        effects.push({ type: 'APPLY_UI_STATE', state: { ...msg.state, seq }, tier: msg.tier })
+      // Gate any browser-sourced ui_state (regardless of page) strictly on an active matching grant,
+      // consuming seq without applying UI state or mutating activeAgentName.
+      if (msg.state.rewards_location_source === 'browser' && !hasMatchingActiveLocationGrant) {
+        return {
+          state: {
+            ...state,
+            seenUiSeqKey: { sessionId: currentSession, maxSeq: seq },
+          },
+          effects,
+        }
       }
+
+      effects.push({ type: 'APPLY_UI_STATE', state: { ...msg.state, seq }, tier: msg.tier })
       const inferredAgent =
         msg.state.page === 'spending'
           ? 'everyday_banking_agent'
@@ -1825,8 +1868,8 @@ function reduceServerMessage(
         state: {
           ...state,
           seenUiSeqKey: { sessionId: currentSession, maxSeq: seq },
-          latestUiState: ignoreBrowserDerivedLivePanel ? state.latestUiState : { ...msg.state, seq },
-          latestUiTier: ignoreBrowserDerivedLivePanel ? state.latestUiTier : msg.tier,
+          latestUiState: { ...msg.state, seq },
+          latestUiTier: msg.tier,
           activeAgentName: inferredAgent,
         },
         effects,
@@ -1955,6 +1998,7 @@ function reduceServerMessage(
           hasCapturedAudioInTurn: false,
           currentTurnHadAudio: false,
           ...clearLocationConsentFields(),
+          ...clearBrowserDerivedUiState(state),
           sessionId: null,
           resumeSessionId: null,
           resumeAttempts: 0,
@@ -2013,6 +2057,7 @@ function reduceServerMessage(
             micActive: false,
             hasCapturedAudioInTurn: false,
             ...clearLocationConsentFields(),
+            ...clearBrowserDerivedUiState(state),
             resumeSessionId: null,
             resumeAttempts: 0,
           },
@@ -2028,6 +2073,7 @@ function reduceServerMessage(
           hasCapturedAudioInTurn: false,
           currentTurnHadAudio: false,
           ...clearLocationConsentFields(),
+          ...clearBrowserDerivedUiState(state),
           sessionId: null,
           resumeSessionId: null,
           resumeAttempts: 0,
@@ -2065,6 +2111,7 @@ function reduceServerMessage(
           hasCapturedAudioInTurn: false,
           currentTurnHadAudio: false,
           ...clearLocationConsentFields(),
+          ...clearBrowserDerivedUiState(state),
           sessionId: null,
           resumeSessionId: null,
           resumeAttempts: 0,

@@ -60,7 +60,7 @@ SYNTHETIC_SEED_CATALOG: dict[str, Any] = {
             "postcode": "M1 1BY",
             "lat": 53.4816,
             "lng": -2.2341,
-            "category": "food_and_drink",
+            "category": "coffee_and_bakery",
             "offer_title": "coffee, bakes, and books",
             "discount_pct": 10,
             "typical_spend_pence": 1200,
@@ -126,7 +126,7 @@ SYNTHETIC_SEED_CATALOG: dict[str, Any] = {
             "postcode": "M4 1NB",
             "lat": 53.4831,
             "lng": -2.2356,
-            "category": "food_and_drink",
+            "category": "dining",
             "offer_title": "brunch and lunch dishes",
             "discount_pct": 10,
             "typical_spend_pence": 2600,
@@ -170,7 +170,7 @@ SYNTHETIC_SEED_CATALOG: dict[str, Any] = {
             "postcode": "LS1 5DL",
             "lat": 53.7959,
             "lng": -1.5468,
-            "category": "food_and_drink",
+            "category": "coffee_and_bakery",
             "offer_title": "speciality coffee and pastries",
             "discount_pct": 10,
             "typical_spend_pence": 1100,
@@ -192,7 +192,7 @@ SYNTHETIC_SEED_CATALOG: dict[str, Any] = {
             "postcode": "BS8 4AA",
             "lat": 51.4557,
             "lng": -2.6164,
-            "category": "food_and_drink",
+            "category": "coffee_and_bakery",
             "offer_title": "morning coffee and bakes",
             "discount_pct": 10,
             "typical_spend_pence": 1300,
@@ -215,7 +215,7 @@ SYNTHETIC_SEED_CATALOG: dict[str, Any] = {
             "lat": 51.5136,
             "lng": -0.1318,
             "place_id": "ChIJPinnedKoyaSoho",
-            "category": "food_and_drink",
+            "category": "dining",
             "offer_title": "handmade udon and small plates",
             "discount_pct": 10,
             "typical_spend_pence": 2400,
@@ -358,7 +358,8 @@ def test_active_bundle_rewards_contracts_are_catalogue_independent(
 
         nearby = ns["assist_rewards"](
             query_type="nearby_offers",
-            location_override=override,
+            categories="all",
+            location_override=override or meta["display_name"],
             day_preference="saturday",
         )
         nearby_txt = _assert_rewards_envelope(nearby, state, ui_view_state_schema)
@@ -376,7 +377,8 @@ def test_active_bundle_rewards_contracts_are_catalogue_independent(
 
         itin = ns["assist_rewards"](
             query_type="weekend_itinerary",
-            location_override=override,
+            categories="all",
+            location_override=override or meta["display_name"],
             day_preference="saturday",
         )
         itin_txt = _assert_rewards_envelope(itin, state, ui_view_state_schema)
@@ -425,7 +427,12 @@ def test_active_bundle_rewards_contracts_are_catalogue_independent(
     # Also validate geocode request shape outside try/except!
     geo_state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
     geo_ns = load_controller_namespace("assist_rewards", geo_state, maps_handler=_recording_maps)
-    geo_ns["assist_rewards"](query_type="nearby_offers", location_override="M3 3JE", day_preference="saturday")
+    geo_ns["assist_rewards"](
+        query_type="nearby_offers",
+        categories="all",
+        location_override="M3 3JE",
+        day_preference="saturday",
+    )
 
     assert recorded_ops
     for op, inp in recorded_ops:
@@ -544,6 +551,7 @@ def test_independent_published_maps_mcp_fixture_concurrency_and_ten_sources(
     ns = _load_synthetic_rewards_ns(state, maps_handler=_published_shape_async)
     res = ns["assist_rewards"](
         query_type="weekend_itinerary",
+        categories="all",
         location_override="M3 3JE",
         day_preference="saturday",
     )
@@ -567,7 +575,7 @@ def test_independent_published_maps_mcp_fixture_concurrency_and_ten_sources(
     route_sources = [s for s in ui["maps_sources"] if s["kind"] == "route"]
     assert len(route_sources) == 4
     assert all(not s["title"].startswith("(") for s in route_sources)
-    assert any(s["title"].startswith("Directions to ") and s["title"].endswith(" - Google Maps") for s in route_sources)
+    assert any(s["title"].startswith("Walk to ") and s["title"].endswith(" - Google Maps") for s in route_sources)
     walk_titles = [s["title"] for s in route_sources if s["title"].startswith("Walk: ")]
     assert len(walk_titles) == 3
     assert all(" to " in t and t.endswith(" - Google Maps") for t in walk_titles)
@@ -581,7 +589,7 @@ def test_independent_published_maps_mcp_fixture_concurrency_and_ten_sources(
         state, maps_handler=lambda _op, _inp: {"status": "error"}
     )
     res_reuse = ns_fail["assist_rewards"](
-        query_type="nearby_offers", day_preference="saturday"
+        query_type="nearby_offers", categories="all", day_preference="saturday"
     )
     reuse_txt = _assert_rewards_envelope(res_reuse, state, ui_view_state_schema)
     assert any(
@@ -724,13 +732,19 @@ def test_hours_parser_rejects_mixed_citations_wrong_weekday_invalid_clocks_and_p
         "09:00-19:00",
     ) == ("Closed", "closed")
 
-    # 7. F2: Matched-but-uncertain or conflicting [Exception]s MUST NOT fall through to regular hours; / [Exception] preserved.
+    # 7. F2: Matched-but-uncertain or conflicting [Exception]s MUST NOT fall through to regular hours; split shifts parse cleanly.
     assert extract(
-        "**Bramble Printworks** [0] (5 Mill Yard, Testbury TB1 3CD · Sat: 9AM-6PM [Exception] 2026-12-26: 11AM-1PM, 3PM-5PM) is a shop.",
+        "**Bramble Printworks** [0] (5 Mill Yard, Testbury TB1 3CD · Sat: 9AM-6PM [Exception] 2026-12-26: Hours might differ) is a shop.",
         0,
         saturday,
         "10:00-18:00",
     ) == ("10:00-18:00", "unverified")
+    assert extract(
+        "**Bramble Printworks** [0] (5 Mill Yard, Testbury TB1 3CD · Sat: 12PM-3PM, 5PM-10:30PM) is a restaurant.",
+        0,
+        saturday,
+        "12:00-22:30",
+    ) == ("12:00-15:00, 17:00-22:30", "verified")
     assert extract(
         "**Bramble Printworks** [0] (5 Mill Yard, Testbury TB1 3CD · Sat: 9AM-6PM [Exception] 2026-12-26: Closed; 2026-12-26: 10AM-2PM) is a shop.",
         0,
@@ -869,7 +883,10 @@ def test_weather_parser_daily_high_and_live_precip_enum_types(
 
     snow_ns = _load_synthetic_rewards_ns(snow_state, maps_handler=_snow_handler)
     snow_res = snow_ns["assist_rewards"](
-        query_type="weekend_itinerary", day_preference="saturday"
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="Manchester",
+        day_preference="saturday",
     )
     snow_txt = _assert_rewards_envelope(snow_res, snow_state, ui_view_state_schema)
     assert "with a high around 1 degree Celsius (80% snow chance)" in snow_txt
@@ -1135,7 +1152,12 @@ def test_url_parser_safety_and_schema_parity_survives_malformed_links(
         return res
 
     ns2 = _load_synthetic_rewards_ns(state, maps_handler=_one_bad_url)
-    out = ns2["assist_rewards"](query_type="nearby_offers", day_preference="saturday")
+    out = ns2["assist_rewards"](
+        query_type="nearby_offers",
+        categories="all",
+        location_override="Manchester",
+        day_preference="saturday",
+    )
     _assert_rewards_envelope(out, state, ui_view_state_schema)
     assert len(state["ui_view_state"]["rewards_merchant_ids"]) >= 3
 
@@ -1144,7 +1166,7 @@ def test_exceptional_live_sunday_opening_closure_attribution_and_removed_first_s
     struct_fixtures: dict[str, dict[str, Any]],
     ui_view_state_schema: dict[str, Any],
 ) -> None:
-    """Verify F5 & F7: fallback-closed Sunday florist checked live; closure keeps source; removed stop 1 drops arrival route."""
+    """Verify F5 & F7: fallback-closed Sunday florist checked live; closure keeps source; removed stop 1 bridges via Hop 2b."""
     base_fake = _load_fake_maps_with_catalog(SYNTHETIC_SEED_CATALOG)
 
     # 1. Exceptional Sunday opening for Frog Flowers (catalogue says closed, live Maps says open!)
@@ -1160,17 +1182,23 @@ def test_exceptional_live_sunday_opening_closure_attribution_and_removed_first_s
     st_sun = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
     ns_sun = _load_synthetic_rewards_ns(st_sun, maps_handler=_sunday_open_florist)
     fl_open = ns_sun["assist_rewards"](
-        query_type="nearby_offers", category="florists", day_preference="sunday"
+        query_type="nearby_offers",
+        categories="florists",
+        location_override="Manchester",
+        day_preference="sunday",
     )
     fl_txt = _assert_rewards_envelope(fl_open, st_sun, ui_view_state_schema)
-    assert "Frog Flowers" in fl_txt and "10:00-15:00" in fl_txt
+    assert "Frog Flowers" in fl_txt and "10am to 3pm" in fl_txt
     assert "manchester-frog-flowers" in st_sun["ui_view_state"]["rewards_merchant_ids"]
 
     # 2. Live-confirmed Sunday closure on florist keeps place attribution & disclosure on empty result!
     st_closed = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
     ns_closed = _load_synthetic_rewards_ns(st_closed)
     fl_closed = ns_closed["assist_rewards"](
-        query_type="nearby_offers", category="florists", day_preference="sunday"
+        query_type="nearby_offers",
+        categories="florists",
+        location_override="Manchester",
+        day_preference="sunday",
     )
     closed_txt = _assert_rewards_envelope(fl_closed, st_closed, ui_view_state_schema)
     assert "closed on Sunday" in closed_txt
@@ -1178,7 +1206,7 @@ def test_exceptional_live_sunday_opening_closure_attribution_and_removed_first_s
     assert st_closed["ui_view_state"]["maps_sources"]
 
     # 3. Itinerary where Stop 1 (Chapter One Books) is live-closed skips it, keeps its place source,
-    #    and does NOT attach the arrival route pointing at removed Stop 1!
+    #    drops removed Stop 1's arrival route (cid=999001), and bridges via Hop 2b to the new Stop 1!
     def _stop1_closed(op: str, inp: dict[str, Any]) -> Any:
         res = base_fake(op, inp)
         assert res is not None
@@ -1197,13 +1225,19 @@ def test_exceptional_live_sunday_opening_closure_attribution_and_removed_first_s
     st_skip = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
     ns_skip = _load_synthetic_rewards_ns(st_skip, maps_handler=_stop1_closed)
     itin = ns_skip["assist_rewards"](
-        query_type="weekend_itinerary", day_preference="saturday"
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="Manchester",
+        day_preference="saturday",
     )
     itin_txt = _assert_rewards_envelope(itin, st_skip, ui_view_state_schema)
     assert "skipped Chapter One Books" in itin_txt
     assert "manchester-chapter-one-books" not in st_skip["ui_view_state"]["rewards_merchant_ids"]
     source_uris = {s["uri"] for s in st_skip["ui_view_state"]["maps_sources"]}
     assert "https://maps.google.com/?cid=999001" not in source_uris
+    assert st_skip["ui_view_state"]["rewards_arrival_leg"]["to_id"] == "manchester-frog-flowers"
+    assert st_skip["ui_view_state"]["rewards_arrival_leg"]["distance_status"] == "live"
+    assert st_skip["ui_view_state"]["rewards_arrival_leg"].get("encoded_polyline")
 
 
 def test_distant_merchant_details_never_exceeds_schema_route_bounds(
@@ -1264,28 +1298,36 @@ def test_distinct_same_city_postcodes_browser_revocation_and_non_uk_rejection(
     ns = _load_synthetic_rewards_ns(state)
 
     ns["assist_rewards"](
-        query_type="nearby_offers", location_override="M3 3JE", day_preference="saturday"
+        query_type="nearby_offers",
+        categories="all",
+        location_override="M3 3JE",
+        day_preference="saturday",
     )
     m3_ids = list(state["ui_view_state"]["rewards_merchant_ids"])
     m3_dist = state["ui_view_state"]["rewards_items"]["manchester-evelyns-cafe-bar"]["distance_meters"]
 
     ns["assist_rewards"](
-        query_type="nearby_offers", location_override="M1 1AE", day_preference="saturday"
+        query_type="nearby_offers",
+        categories="all",
+        location_override="M1 1AE",
+        day_preference="saturday",
     )
     m1_ids = list(state["ui_view_state"]["rewards_merchant_ids"])
     m1_dist = state["ui_view_state"]["rewards_items"]["manchester-evelyns-cafe-bar"]["distance_meters"]
     assert m3_dist > m1_dist
     assert m3_ids != m1_ids
 
-    # Reset override via browser GPS, then simultaneous reset + spoken override ("Leeds") + replay same token!
+    # Reset override via browser GPS (integral Struct float grant_id=1.0), then simultaneous reset + spoken override ("Leeds") + replay same token!
     state["customer_location"] = {
         "lat": 51.5128,
         "lng": -0.1322,
         "source": "browser",
         "clear_override_id": "reset-rev-1",
+        "grant_id": 1.0,
     }
-    ns["assist_rewards"](query_type="nearby_offers", day_preference="saturday")
+    ns["assist_rewards"](query_type="nearby_offers", categories="all", day_preference="saturday")
     assert state["ui_view_state"]["rewards_location_source"] == "browser"
+    assert state["ui_view_state"]["rewards_location_grant_id"] == 1
     assert state["ui_view_state"]["rewards_city"] == "London"
 
     # New reset token arrives WITH simultaneous spoken "Leeds": reset-rev-2 consumed FIRST, so Leeds wins & persists!
@@ -1294,33 +1336,53 @@ def test_distinct_same_city_postcodes_browser_revocation_and_non_uk_rejection(
         "lng": -0.1322,
         "source": "browser",
         "clear_override_id": "reset-rev-2",
+        "grant_id": 2,
     }
     ns["assist_rewards"](
-        query_type="nearby_offers", location_override="Leeds", day_preference="saturday"
+        query_type="nearby_offers",
+        categories="all",
+        location_override="Leeds",
+        day_preference="saturday",
     )
     assert state["ui_view_state"]["rewards_city"] == "Leeds"
     assert state["ui_view_state"]["rewards_location_source"] == "spoken"
+    assert "rewards_location_grant_id" not in state["ui_view_state"]
     assert state["rewards_state"]["last_cleared_override_id"] == "reset-rev-2"
 
     # Replaying the same clear_override_id across reconnect/resume does NOT wipe Leeds!
-    ns["assist_rewards"](query_type="weekend_itinerary", day_preference="saturday")
+    ns["assist_rewards"](query_type="weekend_itinerary", categories="all", day_preference="saturday")
     assert state["ui_view_state"]["rewards_city"] == "Leeds"
     assert state["ui_view_state"]["rewards_location_source"] == "spoken"
 
-    # Clear override via fresh reset-rev-3, then revoke browser GPS -> falls back to persona Manchester!
+    # Clear override via fresh reset-rev-3, then revoke browser GPS -> falls back to persona Manchester and asks Stage 1!
     state["customer_location"] = {
         "lat": 51.5128,
         "lng": -0.1322,
         "source": "browser",
         "clear_override_id": "reset-rev-3",
+        "grant_id": 3,
     }
-    ns["assist_rewards"](query_type="nearby_offers", day_preference="saturday")
+    ns["assist_rewards"](query_type="nearby_offers", categories="all", day_preference="saturday")
     assert state["ui_view_state"]["rewards_city"] == "London"
+    assert state["ui_view_state"]["rewards_location_grant_id"] == 3
+
+    # Non-integral or boolean grant_id fails closed to persona instead of emitting schema-invalid browser ui_state
+    for bad_grant_id in (True, 2.5, 0):
+        state["customer_location"] = {
+            "lat": 51.5128,
+            "lng": -0.1322,
+            "source": "browser",
+            "grant_id": bad_grant_id,
+        }
+        ns["assist_rewards"](query_type="nearby_offers", categories="all", day_preference="saturday")
+        assert state["ui_view_state"]["rewards_location_source"] == "persona"
+        assert "rewards_location_grant_id" not in state["ui_view_state"]
 
     state["customer_location"] = {}
-    ns["assist_rewards"](query_type="nearby_offers", day_preference="saturday")
+    revoked_out = ns["assist_rewards"](query_type="nearby_offers", day_preference="saturday")
     assert state["ui_view_state"]["rewards_location_source"] == "persona"
     assert state["ui_view_state"]["rewards_city"] == "Manchester"
+    assert "Are you around Northern Quarter, Manchester today" in revoked_out["agent_action"]
 
     # Ambiguous UK place ("Newtown") asks clarifying question; out-of-area UK ("Edinburgh" & "Belfast, Northern Ireland")
     # reports honestly without rejecting Northern Ireland as non-UK!
@@ -1448,13 +1510,19 @@ def test_mixed_failures_timeout_privacy_safe_logs_and_explicit_today_itinerary(
     ns = _load_synthetic_rewards_ns(state, maps_handler=_mixed_handler)
     with caplog.at_level("WARNING"):
         res = ns["assist_rewards"](
-            query_type="weekend_itinerary", day_preference="today"
+            query_type="weekend_itinerary",
+            categories="all",
+            location_override="Manchester",
+            day_preference="today",
         )
     txt = _assert_rewards_envelope(res, state, ui_view_state_schema)
     assert weather_dates == [{"year": 2026, "month": 12, "day": 21}]
-    assert "local high street plan for today in " in txt
+    assert "local high street walking plan for today in " in txt
     assert "your today" not in txt.lower()
-    assert "Some live Google Maps details could not be loaded" in txt
+    assert (
+        "Some live Google Maps details could not be loaded" in txt
+        or "Part of the street walking path could not be loaded" in txt
+    )
     assert "typical hours" in txt
     assert "53.4801" not in caplog.text
     assert "19 Lever Street" not in caplog.text
@@ -1490,7 +1558,12 @@ def test_external_response_wrapper_full_outage_and_itinerary_slot_sorting(
                 base_fake(op, inp) or {}, as_json_str=s
             ),
         )
-        out = ns_ext["assist_rewards"](query_type="nearby_offers", day_preference="saturday")
+        out = ns_ext["assist_rewards"](
+            query_type="nearby_offers",
+            categories="all",
+            location_override="Manchester",
+            day_preference="saturday",
+        )
         _assert_rewards_envelope(out, st_ext, ui_view_state_schema)
         assert any(
             item["distance_status"] == "live"
@@ -1504,7 +1577,10 @@ def test_external_response_wrapper_full_outage_and_itinerary_slot_sorting(
     )
     with caplog.at_level("ERROR"):
         down_res = ns_down["assist_rewards"](
-            query_type="nearby_offers", day_preference="saturday"
+            query_type="nearby_offers",
+            categories="all",
+            location_override="Manchester",
+            day_preference="saturday",
         )
     down_txt = _assert_rewards_envelope(down_res, st_down, ui_view_state_schema)
     assert "unavailable right now" in down_txt
@@ -1549,7 +1625,7 @@ def test_external_response_wrapper_full_outage_and_itinerary_slot_sorting(
                 "postcode": "YO1 7LZ",
                 "lat": 53.9593,
                 "lng": -1.0802,
-                "category": "food_and_drink",
+                "category": "coffee_and_bakery",
                 "offer_title": "coffee",
                 "discount_pct": 10,
                 "typical_spend_pence": 1000,
@@ -1567,7 +1643,7 @@ def test_external_response_wrapper_full_outage_and_itinerary_slot_sorting(
                 "postcode": "YO1 7LZ",
                 "lat": 53.9595,
                 "lng": -1.0805,
-                "category": "food_and_drink",
+                "category": "coffee_and_bakery",
                 "offer_title": "pastries",
                 "discount_pct": 10,
                 "typical_spend_pence": 1000,
@@ -1585,7 +1661,7 @@ def test_external_response_wrapper_full_outage_and_itinerary_slot_sorting(
                 "postcode": "YO1 9NA",
                 "lat": 53.9585,
                 "lng": -1.0835,
-                "category": "food_and_drink",
+                "category": "dining",
                 "offer_title": "lunch",
                 "discount_pct": 10,
                 "typical_spend_pence": 2000,
@@ -1616,7 +1692,12 @@ def test_external_response_wrapper_full_outage_and_itinerary_slot_sorting(
     }
     st_york = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
     ns_york = _load_synthetic_rewards_ns(st_york, catalog=two_morning_catalog)
-    ns_york["assist_rewards"](query_type="weekend_itinerary", day_preference="saturday")
+    ns_york["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="York",
+        day_preference="saturday",
+    )
     assert st_york["ui_view_state"]["rewards_merchant_ids"] == [
         "york-cafe-one",
         "york-bakery-two",
@@ -1647,7 +1728,12 @@ def test_bidirectional_spoke_pivots_and_wall_clock_weekend_weather(
     m_ns = load_controller_namespace("assist_mortgages", state)
     rew_ns = _load_synthetic_rewards_ns(state, maps_handler=_cap_weather)
 
-    rew_ns["assist_rewards"](query_type="weekend_itinerary", day_preference="weekend")
+    rew_ns["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="Manchester",
+        day_preference="weekend",
+    )
     assert weather_dates == [{"year": 2026, "month": 12, "day": 26}]
 
     r_ns["route_banking_intent"](intent="REWARDS", topic_hint="nearby offers")
@@ -1682,9 +1768,13 @@ def test_bidirectional_spoke_pivots_and_wall_clock_weekend_weather(
         ("SAVINGS", "savings_agent"),
         ("MORTGAGES", "mortgage_agent"),
     ):
+        state["rewards_state"]["stage"] = "awaiting_categories"
+        state["rewards_state"]["pending_intent"] = "nearby_offers"
         state["pass_count"] = "2"
         rew_ns["assist_rewards"](switch_intent=sw)
         assert state["target_agent"] == expected_agent
+        assert state["rewards_state"]["stage"] == ""
+        assert state["rewards_state"]["pending_intent"] == ""
         state["target_agent"] = ""
 
     state["pass_count"] = "5"
@@ -1696,3 +1786,704 @@ def test_bidirectional_spoke_pivots_and_wall_clock_weekend_weather(
     _assert_rewards_envelope(fw, state, ui_view_state_schema)
     assert state["call_complete"] == "true"
     assert state["rewards_state"] == {}
+
+
+# ---------------------------------------------------------------------------
+# 7. Conversational-first v2: 4-stage journey, 3dp privacy, Hop 2b bridging,
+#    natural 12-hour spoken hours, and separated cashback/discount summaries
+# ---------------------------------------------------------------------------
+
+
+def test_conversational_four_stage_journey_state_carryover_and_day_inheritance(
+    struct_fixtures: dict[str, dict[str, Any]],
+    ui_view_state_schema: dict[str, Any],
+) -> None:
+    """Verify full 4-turn no-browser journey: location -> categories -> overview -> walking itinerary."""
+    state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")  # Monday
+    ns = _load_synthetic_rewards_ns(state)
+
+    # Turn 1: open rewards discovery triggers Stage 1 location confirmation (no browser grant)
+    t1 = ns["assist_rewards"](query_type="nearby_offers")
+    t1_txt = _assert_rewards_envelope(t1, state, ui_view_state_schema)
+    assert "Are you around Northern Quarter, Manchester today" in t1_txt
+    assert state["rewards_state"]["stage"] == "awaiting_location"
+    assert state["rewards_state"].get("confirmed_origin_key", "") == ""
+    assert state["ui_view_state"]["rewards_origin_coords"] == {"lat": 53.482, "lng": -2.236}
+
+    # Turn 2: bare 'yes' confirms Stage 1, persists confirmed_origin_key IMMEDIATELY, prompts Stage 2 categories
+    t2 = ns["assist_rewards"](location_confirmed="yes")
+    t2_txt = _assert_rewards_envelope(t2, state, ui_view_state_schema)
+    assert "Great, I have set your area to Northern Quarter, Manchester." in t2_txt
+    assert "Cafes & Bakeries" in t2_txt and "Independent Shops" in t2_txt
+    assert state["rewards_state"]["stage"] == "awaiting_categories"
+    assert state["rewards_state"]["confirmed_origin_key"].startswith("persona|Northern Quarter, Manchester|")
+
+    # Turn 3: category selection does NOT loop back to Stage 1; updates UI & gives dual Stage 4 offer
+    t3 = ns["assist_rewards"](categories="shops,coffee_and_bakery")
+    t3_txt = _assert_rewards_envelope(t3, state, ui_view_state_schema)
+    assert state["rewards_state"]["stage"] == "offers_shown"
+    assert state["ui_view_state"]["rewards_categories"] == ["coffee_and_bakery", "shops"]
+    assert "Would you like more details on any of these offers, or shall I turn them into a walking itinerary?" in t3_txt
+    assert "10am to 6pm" in t3_txt and "10:00" not in t3_txt
+    overview_ids = list(state["rewards_state"]["last_overview_ids"])
+    assert set(overview_ids) == {"manchester-chapter-one-books", "manchester-unitom"}
+
+    # Turn 4: converting overview to walking itinerary inherits shown IDs AND weekday 'today' (never flips to Saturday)
+    t4 = ns["assist_rewards"](query_type="weekend_itinerary")
+    t4_txt = _assert_rewards_envelope(t4, state, ui_view_state_schema)
+    assert state["rewards_state"]["stage"] == "itinerary_shown"
+    assert "walking plan for today in Manchester:" in t4_txt
+    assert "Today's weather is forecast as" in t4_txt
+    assert "separate from getting to Stop 1." in t4_txt
+    itin_ids = state["ui_view_state"]["rewards_merchant_ids"]
+    assert itin_ids == ["manchester-chapter-one-books", "manchester-unitom"]
+    assert state["ui_view_state"]["rewards_arrival_leg"]["to_id"] == itin_ids[0]
+    assert state["ui_view_state"]["rewards_arrival_leg"].get("encoded_polyline")
+    assert len(state["ui_view_state"]["rewards_itinerary_legs"]) == 1
+    assert all(leg.get("encoded_polyline") for leg in state["ui_view_state"]["rewards_itinerary_legs"])
+
+    # Also verify full 4-stop carryover across 'all' categories (1 arrival + 3 inter-stop walking polylines)
+    st4 = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns4 = _load_synthetic_rewards_ns(st4)
+    ns4["assist_rewards"](query_type="nearby_offers")
+    ns4["assist_rewards"](location_confirmed="yes")
+    ns4["assist_rewards"](categories="all")
+    ov4 = list(st4["rewards_state"]["last_overview_ids"])
+    assert len(ov4) == 5
+    ns4["assist_rewards"](query_type="weekend_itinerary")
+    it4_ids = st4["ui_view_state"]["rewards_merchant_ids"]
+    assert len(it4_ids) == 4 and set(it4_ids).issubset(set(ov4))
+    assert st4["ui_view_state"]["rewards_arrival_leg"]["to_id"] == it4_ids[0]
+    assert st4["ui_view_state"]["rewards_arrival_leg"].get("encoded_polyline")
+    assert len(st4["ui_view_state"]["rewards_itinerary_legs"]) == 3
+    assert all(leg.get("encoded_polyline") for leg in st4["ui_view_state"]["rewards_itinerary_legs"])
+
+    # Stage 1 'no' asks for a UK area, while stray yes/no outside awaiting_location hits unclear ladder
+    st_no = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns_no = _load_synthetic_rewards_ns(st_no)
+    ns_no["assist_rewards"](query_type="nearby_offers")
+    declined = ns_no["assist_rewards"](location_confirmed="no")
+    assert "Which UK city, neighbourhood, or postcode are you near?" in declined["agent_action"]
+    assert st_no["rewards_state"]["stage"] == "awaiting_location"
+
+    st_stray = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns_stray = _load_synthetic_rewards_ns(st_stray)
+    s1 = ns_stray["assist_rewards"](location_confirmed="yes")
+    assert st_stray["unclear_count"] == "1"
+    assert "did not quite catch that" in s1["agent_action"]
+    s2 = ns_stray["assist_rewards"](location_confirmed="no")
+    assert st_stray["unclear_count"] == "0"
+    assert st_stray["ui_view_state"]["page"] == "home"
+    assert "home" in s2["agent_action"].lower()
+
+
+def test_browser_location_stage2_gate_3dp_quantization_and_revocation_reset(
+    struct_fixtures: dict[str, dict[str, Any]],
+    ui_view_state_schema: dict[str, Any],
+) -> None:
+    """Verify browser GPS answers location only (never categories), quantizes to 3dp before routing, and resets cleanly on revoke."""
+    state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    state["customer_location"] = {
+        "lat": 53.482491,
+        "lng": -2.235678,
+        "source": "browser",
+        "grant_id": 4,
+    }
+    base_fake = _load_fake_maps_with_catalog(SYNTHETIC_SEED_CATALOG)
+    recorded_routes: list[dict[str, Any]] = []
+
+    def _recording_maps(op: str, inp: dict[str, Any]) -> Any:
+        if op == "compute_routes":
+            recorded_routes.append(inp)
+        return base_fake(op, inp)
+
+    ns = _load_synthetic_rewards_ns(state, maps_handler=_recording_maps)
+
+    # Turn 1 with browser grant passes Stage 1 ONLY -> prompts Stage 2 categories, never emits rewards_origin_coords
+    t1 = ns["assist_rewards"](query_type="nearby_offers")
+    t1_txt = _assert_rewards_envelope(t1, state, ui_view_state_schema)
+    assert "Which categories are you interested in?" in t1_txt
+    assert state["rewards_state"]["stage"] == "awaiting_categories"
+    assert state["ui_view_state"]["rewards_location_source"] == "browser"
+    assert state["ui_view_state"]["rewards_location_grant_id"] == 4
+    assert "rewards_origin_coords" not in state["ui_view_state"]
+
+    # Turn 2 selects categories -> routes and verbatim Google Maps URLs contain ONLY 3dp (53.482, -2.236), NEVER raw 6dp!
+    t2 = ns["assist_rewards"](categories="all")
+    _assert_rewards_envelope(t2, state, ui_view_state_schema)
+    assert recorded_routes
+    for req in recorded_routes:
+        orig_ll = req["origin"]["latLng"]
+        assert orig_ll["latitude"] == 53.482
+        assert orig_ll["longitude"] == -2.236
+    for src in state["ui_view_state"]["maps_sources"]:
+        assert "53.482491" not in src["uri"]
+        assert "-2.235678" not in src["uri"]
+    assert "rewards_origin_coords" not in state["ui_view_state"]
+
+    # Revoking browser GPS clears confirmed_origin_key, selected_categories, and last_overview_ids!
+    state["customer_location"] = {}
+    t3 = ns["assist_rewards"](query_type="nearby_offers")
+    t3_txt = _assert_rewards_envelope(t3, state, ui_view_state_schema)
+    assert "Are you around Northern Quarter, Manchester today" in t3_txt
+    assert state["rewards_state"]["stage"] == "awaiting_location"
+    assert state["rewards_state"]["selected_categories"] == []
+    assert state["rewards_state"]["last_overview_ids"] == []
+
+
+def test_itinerary_hop2b_middle_stop_bridging_drive_mode_and_incomplete_route_notice(
+    struct_fixtures: dict[str, dict[str, Any]],
+    ui_view_state_schema: dict[str, Any],
+) -> None:
+    """Verify middle-stop Hop 2b bridging, DRIVE arrival + WALK-only polylines, long-polyline RDP, incomplete notice, and 1-stop plan."""
+    base_fake = _load_fake_maps_with_catalog(SYNTHETIC_SEED_CATALOG)
+    route_reqs: list[dict[str, Any]] = []
+
+    def _middle_closed_handler(op: str, inp: dict[str, Any]) -> Any:
+        if op == "compute_routes":
+            route_reqs.append(inp)
+        res = base_fake(op, inp)
+        assert res is not None
+        if op == "search_places" and "Frog Flowers" in str(inp.get("textQuery") or ""):
+            res["text_output"][0]["summary"] = (
+                "Frog Flowers (51 Turner Street, M4 1DN) [0]. Saturday: Closed [0]."
+            )
+        return res
+
+    st = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns = _load_synthetic_rewards_ns(st, maps_handler=_middle_closed_handler)
+    res = ns["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="Manchester",
+        travel_mode="driving",
+        day_preference="saturday",
+    )
+    txt = _assert_rewards_envelope(res, st, ui_view_state_schema)
+    ui = st["ui_view_state"]
+    assert "skipped Frog Flowers" in txt
+    assert ui["rewards_merchant_ids"] == [
+        "manchester-chapter-one-books",
+        "manchester-evelyns-cafe-bar",
+        "manchester-home",
+    ]
+    # Hop 2b bridged Chapter One Books -> Evelyn's Cafe Bar with a live WALK polyline
+    legs = ui["rewards_itinerary_legs"]
+    assert len(legs) == 2
+    assert legs[0]["from_id"] == "manchester-chapter-one-books"
+    assert legs[0]["to_id"] == "manchester-evelyns-cafe-bar"
+    assert legs[0]["distance_status"] == "live"
+    assert legs[0].get("encoded_polyline")
+    assert ui["rewards_arrival_leg"].get("encoded_polyline")
+    # Driving mode computes DRIVE duration with includePolyline=False while ALL polylines stay WALK!
+    drive_reqs = [r for r in route_reqs if r["travelMode"] == "DRIVE"]
+    assert len(drive_reqs) == 1 and drive_reqs[0]["includePolyline"] is False
+    assert all(r["travelMode"] == "WALK" for r in route_reqs if r["includePolyline"])
+    assert "drive from Northern Quarter, Manchester" in txt and "on foot" in txt
+
+    # Valid raw polyline > 1800 chars (<= 20,000 chars) simplifies via RDP down to <= 500 chars BEFORE schema check
+    dense_pts = [
+        (53.4816 + (53.4831 - 53.4816) * (i / 1100.0), -2.2341 + (-2.2356 + 2.2341) * (i / 1100.0))
+        for i in range(1101)
+    ]
+    long_poly = ns["_encode_polyline"](dense_pts)
+    assert 1800 < len(long_poly) <= 20000
+    parsed_long = ns["_parse_route_result"](
+        {
+            "routes": [
+                {
+                    "distanceMeters": 300,
+                    "duration": "240s",
+                    "encodedPolyline": long_poly,
+                    "attribution": {
+                        "title": "Google Maps Directions",
+                        "url": "https://www.google.com/maps/dir/?api=1&origin=53.482,-2.234&destination=53.483,-2.236",
+                    },
+                }
+            ]
+        },
+        300,
+        "WALK",
+        True,
+    )
+    assert parsed_long["distance_status"] == "live"
+    assert 2 <= len(parsed_long["encoded_polyline"]) <= 500
+
+    # Partial polyline outage and irreducible >500-char zigzag both trigger honest incomplete-route notice
+    # while preserving live route metrics and Google Maps attribution (strict <= 500-char wire budget).
+    zigzag_pts = [
+        (
+            round(53.4800 + step * 0.00045, 5),
+            round(-2.2350 + (0.0012 if step % 2 == 1 else 0.0), 5),
+        )
+        for step in range(210)
+    ]
+    zigzag_enc = ns["_encode_polyline"](zigzag_pts)
+    assert 700 < len(zigzag_enc) <= 1800
+    assert ns["_simplify_encoded_polyline"](zigzag_enc, max_chars=500) == ""
+
+    def _irreducible_zigzag_leg(op: str, inp: dict[str, Any]) -> Any:
+        res = base_fake(op, inp)
+        assert res is not None
+        if op == "compute_routes" and inp.get("includePolyline"):
+            if abs(inp["destination"]["latLng"]["latitude"] - 53.4737) < 0.001:
+                res["text_output"][0]["routes"][0]["encodedPolyline"] = zigzag_enc
+        return res
+
+    st_inc = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns_inc = _load_synthetic_rewards_ns(st_inc, maps_handler=_irreducible_zigzag_leg)
+    inc_res = ns_inc["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="Manchester",
+        day_preference="saturday",
+    )
+    inc_txt = _assert_rewards_envelope(inc_res, st_inc, ui_view_state_schema)
+    assert "Part of the street walking path could not be loaded" in inc_txt
+    last_leg = st_inc["ui_view_state"]["rewards_itinerary_legs"][-1]
+    assert last_leg["distance_status"] == "live"
+    assert "encoded_polyline" not in last_leg
+    assert any(s["kind"] == "route" for s in st_inc["ui_view_state"]["maps_sources"])
+
+    # Single-stop category itinerary computes walking arrival polyline and offers to add another category
+    st_one = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns_one = _load_synthetic_rewards_ns(st_one)
+    one_res = ns_one["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="florists",
+        location_override="Manchester",
+        day_preference="saturday",
+    )
+    one_txt = _assert_rewards_envelope(one_res, st_one, ui_view_state_schema)
+    assert "Only 1 matching stop is open in Manchester" in one_txt
+    assert "add another category" in one_txt
+    assert st_one["ui_view_state"]["rewards_arrival_leg"].get("encoded_polyline")
+    assert st_one["ui_view_state"]["rewards_itinerary_legs"] == []
+
+
+def test_spoken_12h_hours_formatting_and_separated_cashback_vs_discount_summaries(
+    struct_fixtures: dict[str, dict[str, Any]],
+    ui_view_state_schema: dict[str, Any],
+) -> None:
+    """Verify natural British 12-hour spoken hours and separated cashback vs discount source summaries."""
+    state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns = _load_synthetic_rewards_ns(state)
+    fmt = ns["_format_spoken_hours"]
+
+    assert fmt("07:00-16:00") == "7am to 4pm"
+    assert fmt("10:00-17:30") == "10am to 5:30pm"
+    assert fmt("10:00-22:00") == "10am to 10pm"
+    assert fmt("12:00-23:00") == "12pm to 11pm"
+    assert fmt("00:00-24:00") == "midnight to midnight"
+    assert fmt("00:30-12:00") == "12:30am to 12pm"
+    assert fmt("12:00-15:00, 17:00-22:30") == "12pm to 3pm and 5pm to 10:30pm"
+    assert fmt("Closed") == "closed"
+
+    base_city = {
+        "edinburgh": {
+            "display_name": "Edinburgh",
+            "area_label": "Old Town, Edinburgh",
+            "center_lat": 55.9502,
+            "center_lng": -3.1883,
+            "default_for_personas": ["chloe", "david", "tom", "sarah"],
+        }
+    }
+    base_m = {
+        "id": "ed-venue",
+        "name": "Old Town Roasters",
+        "city": "edinburgh",
+        "neighbourhood": "Old Town",
+        "address": "10 Victoria Street, Edinburgh",
+        "postcode": "EH1 2HG",
+        "lat": 55.9486,
+        "lng": -3.1932,
+        "category": "coffee_and_bakery",
+        "offer_title": "coffee and bakes",
+        "typical_spend_pence": 2000,
+        "fallback_hours_by_day": {"weekday": "08:00-17:00", "saturday": "09:00-17:00", "sunday": "10:00-16:00"},
+        "indoor": True,
+        "short_blurb": "Test venue.",
+        "itinerary_slot": "morning",
+    }
+
+    # Cashback-only pilot never claims '% off'
+    cb_cat = {
+        "catalog_mode": "partner_pilot",
+        "cities": base_city,
+        "merchants": [{**base_m, "reward_type": "cashback", "discount_pct": 15}],
+    }
+    st_cb = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns_cb = _load_synthetic_rewards_ns(st_cb, catalog=cb_cat)
+    cb_src = _assert_rewards_envelope(ns_cb["assist_rewards"](query_type="source_info"), st_cb, ui_view_state_schema)
+    assert "15% cashback offers" in cb_src and "% off" not in cb_src
+
+    # Mixed pilot with 15% discount and 25% cashback must NOT claim 'Up to 25% off'!
+    mixed_cat = {
+        "catalog_mode": "partner_pilot",
+        "cities": base_city,
+        "merchants": [
+            {**base_m, "id": "ed-v1", "reward_type": "percentage_off", "discount_pct": 15},
+            {**base_m, "id": "ed-v2", "reward_type": "cashback", "discount_pct": 25},
+        ],
+    }
+    st_mix = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns_mix = _load_synthetic_rewards_ns(st_mix, catalog=mixed_cat)
+    mix_src = _assert_rewards_envelope(ns_mix["assist_rewards"](query_type="source_info"), st_mix, ui_view_state_schema)
+    assert "up to 15% off, cashback, and local perks" in mix_src
+    assert "25% off" not in mix_src
+
+    # Non-percentage-only pilot uses clean perks summary
+    perk_cat = {
+        "catalog_mode": "partner_pilot",
+        "cities": base_city,
+        "merchants": [
+            {**base_m, "id": "ed-v3", "reward_type": "free_perk", "reward_badge": "Free pastry", "estimated_saving_pence": 400},
+        ],
+    }
+    st_perk = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns_perk = _load_synthetic_rewards_ns(st_perk, catalog=perk_cat)
+    perk_src = _assert_rewards_envelope(ns_perk["assist_rewards"](query_type="source_info"), st_perk, ui_view_state_schema)
+    assert "local partner perks and savings" in perk_src
+
+
+def test_zero_merchant_default_city_reports_immediately_without_empty_category_prompt(
+    struct_fixtures: dict[str, dict[str, Any]],
+    ui_view_state_schema: dict[str, Any],
+) -> None:
+    """Verify valid zero-merchant default city immediately names nearest participating city instead of empty categories."""
+    zero_city_catalog = {
+        "catalog_mode": "partner_pilot",
+        "cities": {
+            "cardiff": {
+                "display_name": "Cardiff",
+                "area_label": "City Centre, Cardiff",
+                "center_lat": 51.4816,
+                "center_lng": -3.1791,
+                "default_for_personas": ["chloe", "david", "tom", "sarah"],
+            },
+            "bristol": {
+                "display_name": "Bristol",
+                "area_label": "Clifton Village, Bristol",
+                "center_lat": 51.4557,
+                "center_lng": -2.6164,
+                "default_for_personas": [],
+            },
+        },
+        "merchants": [
+            {
+                "id": "bristol-pilot-roasters",
+                "name": "Avon Roasters",
+                "city": "bristol",
+                "neighbourhood": "Clifton Village",
+                "address": "12 Regent Street, Clifton, Bristol",
+                "postcode": "BS8 4HG",
+                "lat": 51.4561,
+                "lng": -2.6170,
+                "category": "coffee_and_bakery",
+                "offer_title": "single-origin coffee and bakes",
+                "discount_pct": 12,
+                "typical_spend_pence": 1500,
+                "fallback_hours_by_day": {"weekday": "08:00-17:00", "saturday": "09:00-17:00", "sunday": "10:00-16:00"},
+                "indoor": True,
+                "short_blurb": "Independent Bristol roastery.",
+                "itinerary_slot": "morning",
+            }
+        ],
+    }
+    st = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns = _load_synthetic_rewards_ns(st, catalog=zero_city_catalog)
+    out = ns["assist_rewards"](query_type="nearby_offers")
+    txt = _assert_rewards_envelope(out, st, ui_view_state_schema)
+    assert "no participating Cloudbank local offers listed in Cardiff" in txt
+    assert "Bristol" in txt
+    assert "Which categories" not in txt
+    assert st["rewards_state"]["stage"] == "awaiting_proposed_city"
+    assert st["rewards_state"]["pending_proposed_city"] == "bristol"
+
+    # F2 Flow A: replying 'yes' to zero-merchant Cardiff's Bristol suggestion confirms Bristol (never unclear!)
+    accepted = ns["assist_rewards"](location_confirmed="yes")
+    acc_txt = _assert_rewards_envelope(accepted, st, ui_view_state_schema)
+    assert "Clifton Village, Bristol" in acc_txt
+    assert "Which categories" in acc_txt
+    assert st["rewards_state"]["stage"] == "awaiting_categories"
+    assert "Bristol" in st["rewards_state"]["confirmed_origin_key"]
+
+
+def test_proposed_city_out_of_area_recoverable_slots_and_persisted_invalidation(
+    struct_fixtures: dict[str, dict[str, Any]],
+    ui_view_state_schema: dict[str, Any],
+) -> None:
+    """Verify F2 proposed-city yes/no, F3 failed-geocode & all-closed recovery, and F4 persisted invalidation."""
+    # F2 Flow B: Manchester Stage-1 prompt -> out-of-area Cardiff -> Bristol suggested -> 'yes' confirms BRISTOL (never Manchester!)
+    st_f2 = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns_f2 = _load_synthetic_rewards_ns(st_f2)
+    ns_f2["assist_rewards"](query_type="nearby_offers")
+    assert st_f2["rewards_state"]["stage"] == "awaiting_location"
+    out_cardiff = ns_f2["assist_rewards"](location_override="Cardiff")
+    assert "Bristol" in _assert_rewards_envelope(out_cardiff, st_f2, ui_view_state_schema)
+    assert st_f2["rewards_state"]["stage"] == "awaiting_proposed_city"
+    assert st_f2["rewards_state"]["pending_proposed_city"] == "bristol"
+    yes_bristol = ns_f2["assist_rewards"](location_confirmed="yes")
+    yes_txt = _assert_rewards_envelope(yes_bristol, st_f2, ui_view_state_schema)
+    assert "Clifton & Harbourside, Bristol" in yes_txt
+    assert "Manchester" not in yes_txt
+    assert st_f2["ui_view_state"]["rewards_city"] == "Bristol"
+
+    # F2 Flow C: already-confirmed Bristol -> out-of-area Edinburgh -> 'no' preserves Bristol confirmation cleanly
+    prev_confirmed_key = st_f2["rewards_state"]["confirmed_origin_key"]
+    ns_f2["assist_rewards"](location_override="Edinburgh")
+    assert st_f2["rewards_state"]["stage"] == "awaiting_proposed_city"
+    declined_ed = ns_f2["assist_rewards"](location_confirmed="no")
+    assert "Which UK city, neighbourhood, or postcode" in declined_ed["agent_action"]
+    assert st_f2["rewards_state"]["confirmed_origin_key"] == prev_confirmed_key
+    assert st_f2["rewards_state"]["pending_proposed_city"] == ""
+
+    # F3 Flow A: fully specified Saturday cafes itinerary + failed geocode -> corrected postcode ONLY executes Saturday cafes itinerary!
+    st_f3a = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns_f3a = _load_synthetic_rewards_ns(st_f3a)
+    fail_geo = ns_f3a["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="coffee_and_bakery",
+        location_override="Newtown",
+        day_preference="saturday",
+    )
+    assert "more than one place" in fail_geo["agent_action"]
+    assert st_f3a["rewards_state"]["pending_intent"] == "weekend_itinerary"
+    assert st_f3a["rewards_state"]["pending_day"] == "saturday"
+    assert st_f3a["rewards_state"]["pending_categories"] == ["coffee_and_bakery"]
+
+    fixed_geo = ns_f3a["assist_rewards"](location_override="BS8 4AA")
+    fixed_txt = _assert_rewards_envelope(fixed_geo, st_f3a, ui_view_state_schema)
+    assert "local high street walking plan for Saturday in Bristol:" in fixed_txt
+    assert "Primrose Cafe" in fixed_txt
+    assert st_f3a["ui_view_state"]["rewards_view"] == "itinerary"
+    assert st_f3a["ui_view_state"]["rewards_categories"] == ["coffee_and_bakery"]
+
+    # F3 Flow B & C: all-closed Sunday itinerary suggests Saturday -> replying day_preference="saturday" ONLY runs ITINERARY (not nearby);
+    # and all-closed Saturday itinerary suggests Sunday/weekday (never Saturday again!)
+    st_f3b = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns_f3b = _load_synthetic_rewards_ns(st_f3b)
+    sun_closed = ns_f3b["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="florists",
+        location_override="Manchester",
+        day_preference="sunday",
+    )
+    sun_txt = _assert_rewards_envelope(sun_closed, st_f3b, ui_view_state_schema)
+    assert "closed on Sunday" in sun_txt and "check Saturday instead" in sun_txt
+    assert st_f3b["rewards_state"]["pending_intent"] == "weekend_itinerary"
+
+    sat_followup = ns_f3b["assist_rewards"](day_preference="saturday")
+    sat_txt = _assert_rewards_envelope(sat_followup, st_f3b, ui_view_state_schema)
+    assert "local high street walking plan for Saturday in Manchester:" in sat_txt
+    assert st_f3b["ui_view_state"]["rewards_view"] == "itinerary"
+
+    base_fake = _load_fake_maps_with_catalog(SYNTHETIC_SEED_CATALOG)
+
+    def _sat_florist_closed(op: str, inp: dict[str, Any]) -> Any:
+        res = base_fake(op, inp)
+        assert res is not None
+        if op == "search_places" and "Frog Flowers" in str(inp.get("textQuery") or ""):
+            res["text_output"][0]["summary"] = (
+                "Frog Flowers (51 Turner Street, M4 1DN) [0]. Saturday: Closed [0]."
+            )
+        return res
+
+    st_f3c = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns_f3c = _load_synthetic_rewards_ns(st_f3c, maps_handler=_sat_florist_closed)
+    sat_closed = ns_f3c["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="florists",
+        location_override="Manchester",
+        day_preference="saturday",
+    )
+    sat_closed_txt = _assert_rewards_envelope(sat_closed, st_f3c, ui_view_state_schema)
+    assert "closed on Saturday" in sat_closed_txt
+    assert "today or Sunday instead" in sat_closed_txt
+    assert "weekday" not in sat_closed_txt.lower()
+    assert "check Saturday instead" not in sat_closed_txt
+
+    # F12 weekend check: on Saturday 2026-12-26 itself, suggest Sunday (not today or weekday)
+    st_f12_wknd = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-26")
+    ns_f12_wknd = _load_synthetic_rewards_ns(st_f12_wknd, maps_handler=_sat_florist_closed)
+    wknd_closed = ns_f12_wknd["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="florists",
+        location_override="Manchester",
+        day_preference="saturday",
+    )
+    wknd_txt = _assert_rewards_envelope(wknd_closed, st_f12_wknd, ui_view_state_schema)
+    assert "check Sunday instead" in wknd_txt
+    assert "weekday" not in wknd_txt.lower()
+
+    # F4 Flow A: weekday overview -> explicit Saturday itinerary persists last_overview_ids=[] so repeat Saturday never reuses stale weekday IDs
+    st_f4a = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")  # Monday
+    ns_f4a = _load_synthetic_rewards_ns(st_f4a)
+    ns_f4a["assist_rewards"](
+        query_type="nearby_offers",
+        categories="all",
+        location_override="Manchester",
+    )
+    assert st_f4a["rewards_state"]["last_overview_ids"]
+    ns_f4a["assist_rewards"](
+        query_type="weekend_itinerary",
+        day_preference="saturday",
+    )
+    assert st_f4a["rewards_state"]["last_overview_ids"] == []
+    assert st_f4a["rewards_state"]["confirmed_day_key"] == "saturday"
+    ns_f4a["assist_rewards"](
+        query_type="weekend_itinerary",
+        day_preference="saturday",
+    )
+    assert st_f4a["rewards_state"]["last_overview_ids"] == []
+
+    # F4 Flow B: same-city origin change via merchant_details invalidates persisted last_overview_ids!
+    st_f4b = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns_f4b = _load_synthetic_rewards_ns(st_f4b)
+    ns_f4b["assist_rewards"](
+        query_type="nearby_offers",
+        categories="all",
+        location_override="Manchester",
+    )
+    assert st_f4b["rewards_state"]["last_overview_ids"]
+    ns_f4b["assist_rewards"](
+        query_type="merchant_details",
+        merchant_name="UNITOM",
+        location_override="M3 3JE",
+    )
+    assert st_f4b["rewards_state"]["last_overview_ids"] == []
+
+
+def test_itinerary_followup_extend_retry_and_mixed_location_decline(
+    struct_fixtures: dict[str, dict[str, Any]],
+    ui_view_state_schema: dict[str, Any],
+) -> None:
+    """Verify F10 single-stop extend + incomplete retry context binding, explicit replacement, and F11 mixed 'no, just shops' declines."""
+    # F10 Flow A: 1-stop Sunday driving florists itinerary -> next turn categories='shops' ONLY extends to shops+florists, keeps Sunday + driving + itinerary!
+    st_ext = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")  # Monday
+    base_fake = _load_fake_maps_with_catalog(SYNTHETIC_SEED_CATALOG)
+    ext_catalog = json.loads(json.dumps(SYNTHETIC_SEED_CATALOG))
+    for m in ext_catalog["merchants"]:
+        if m["id"] == "manchester-frog-flowers":
+            m["fallback_hours_by_day"]["sunday"] = "10:00-16:00"
+    ns_ext = _load_synthetic_rewards_ns(st_ext, catalog=ext_catalog)
+    one_res = ns_ext["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="florists",
+        location_override="Manchester",
+        travel_mode="driving",
+        day_preference="sunday",
+    )
+    one_txt = _assert_rewards_envelope(one_res, st_ext, ui_view_state_schema)
+    assert "Only 1 matching stop is open in Manchester for Sunday" in one_txt
+    assert st_ext["rewards_state"]["pending_itinerary_extend"] is True
+
+    # Next turn passes ONLY spoken slot categories='shops' -> extends itinerary with BOTH florists AND shops on Sunday in driving arrival mode!
+    ext_res = ns_ext["assist_rewards"](categories="shops")
+    ext_txt = _assert_rewards_envelope(ext_res, st_ext, ui_view_state_schema)
+    assert "local high street walking plan for Sunday in Manchester:" in ext_txt
+    assert "drive from Northern Quarter, Manchester" in ext_txt
+    assert st_ext["ui_view_state"]["rewards_view"] == "itinerary"
+    assert set(st_ext["ui_view_state"]["rewards_categories"]) == {"shops", "florists"}
+    assert "manchester-frog-flowers" in st_ext["ui_view_state"]["rewards_merchant_ids"]
+    assert "manchester-unitom" in st_ext["ui_view_state"]["rewards_merchant_ids"]
+    assert st_ext["rewards_state"]["pending_itinerary_extend"] is False
+
+    # F10 Flow B: Explicit new request after 1-stop ('nearby_offers' OR explicit replacement itinerary) does NOT merge old category!
+    st_rep = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns_rep = _load_synthetic_rewards_ns(st_rep, catalog=ext_catalog)
+    ns_rep["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="florists",
+        location_override="Manchester",
+        day_preference="sunday",
+    )
+    assert st_rep["rewards_state"]["pending_itinerary_extend"] is True
+    rep_nearby = ns_rep["assist_rewards"](query_type="nearby_offers", categories="shops")
+    _assert_rewards_envelope(rep_nearby, st_rep, ui_view_state_schema)
+    assert st_rep["ui_view_state"]["rewards_view"] == "nearby"
+    assert st_rep["ui_view_state"]["rewards_categories"] == ["shops"]
+
+    # Explicit replacement weekend_itinerary with categories='activities' replaces florists cleanly
+    ns_rep["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="florists",
+        location_override="Manchester",
+        day_preference="sunday",
+    )
+    assert st_rep["rewards_state"]["pending_itinerary_extend"] is True
+    rep_itin = ns_rep["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="activities",
+        day_preference="saturday",
+    )
+    rep_itin_txt = _assert_rewards_envelope(rep_itin, st_rep, ui_view_state_schema)
+    assert "for Saturday in Manchester:" in rep_itin_txt
+    assert st_rep["ui_view_state"]["rewards_categories"] == ["activities"]
+
+    # F10 Flow C: Incomplete weekday driving itinerary -> next turn query_type='weekend_itinerary' ONLY retries TODAY + DRIVING (not Saturday/walking)!
+    fail_once = {"drop": True}
+
+    def _drop_first_time(op: str, inp: dict[str, Any]) -> Any:
+        res = base_fake(op, inp)
+        assert res is not None
+        if fail_once["drop"] and op == "compute_routes" and inp.get("includePolyline"):
+            res["text_output"][0]["routes"][0]["encodedPolyline"] = ""
+        return res
+
+    st_retry = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")  # Monday
+    ns_retry = _load_synthetic_rewards_ns(st_retry, maps_handler=_drop_first_time)
+    first_try = ns_retry["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="shops,coffee_and_bakery",
+        location_override="Manchester",
+        travel_mode="driving",
+        day_preference="today",
+    )
+    first_txt = _assert_rewards_envelope(first_try, st_retry, ui_view_state_schema)
+    assert "Part of the street walking path could not be loaded" in first_txt
+    assert "for today in Manchester:" in first_txt
+    assert st_retry["rewards_state"]["pending_itinerary_retry"] is True
+
+    fail_once["drop"] = False
+    second_try = ns_retry["assist_rewards"](query_type="weekend_itinerary")
+    second_txt = _assert_rewards_envelope(second_try, st_retry, ui_view_state_schema)
+    assert "for today in Manchester:" in second_txt
+    assert "drive from Northern Quarter, Manchester" in second_txt
+    assert "Part of the street walking path could not be loaded" not in second_txt
+    assert st_retry["ui_view_state"]["rewards_arrival_leg"].get("encoded_polyline")
+    assert st_retry["rewards_state"]["pending_itinerary_retry"] is False
+
+    # F11 Flow A: Stage-1 decline with non-location slot ('no, just shops') asks for UK area while retaining pending_categories=['shops']!
+    st_m1 = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns_m1 = _load_synthetic_rewards_ns(st_m1)
+    ns_m1["assist_rewards"](query_type="nearby_offers")
+    dec1 = ns_m1["assist_rewards"](location_confirmed="no", categories="shops")
+    assert "Which UK city, neighbourhood, or postcode are you near?" in dec1["agent_action"]
+    assert st_m1["rewards_state"]["stage"] == "awaiting_location"
+    assert st_m1["rewards_state"]["pending_categories"] == ["shops"]
+    # Supplying Bristol next immediately runs shops in Bristol without losing categories
+    res_bristol = ns_m1["assist_rewards"](location_override="Bristol")
+    bristol_txt = _assert_rewards_envelope(res_bristol, st_m1, ui_view_state_schema)
+    assert "Bristol" in bristol_txt
+    assert st_m1["ui_view_state"]["rewards_city"] == "Bristol"
+    assert st_m1["ui_view_state"]["rewards_categories"] == ["shops"]
+
+    # F11 Flow B: Proposed-city decline with non-location slot ('no, just shops') never runs in previously confirmed city or proposed city!
+    st_m2 = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns_m2 = _load_synthetic_rewards_ns(st_m2)
+    ns_m2["assist_rewards"](query_type="nearby_offers", categories="all", location_override="Bristol")
+    prev_key = st_m2["rewards_state"]["confirmed_origin_key"]
+    ns_m2["assist_rewards"](location_override="Edinburgh")
+    assert st_m2["rewards_state"]["stage"] == "awaiting_proposed_city"
+    dec2 = ns_m2["assist_rewards"](location_confirmed="no", categories="shops")
+    assert "Which UK city, neighbourhood, or postcode would you like to explore instead?" in dec2["agent_action"]
+    assert st_m2["rewards_state"]["stage"] == "awaiting_location"
+    assert st_m2["rewards_state"]["pending_categories"] == ["shops"]
+    assert st_m2["rewards_state"]["pending_proposed_city"] == ""
+    assert st_m2["rewards_state"]["confirmed_origin_key"] == prev_key
+    # Next turn supplying Leeds executes shops in Leeds immediately
+    res_leeds = ns_m2["assist_rewards"](location_override="Leeds")
+    _assert_rewards_envelope(res_leeds, st_m2, ui_view_state_schema)
+    assert st_m2["ui_view_state"]["rewards_city"] == "Leeds"
+    assert st_m2["ui_view_state"]["rewards_categories"] == ["shops"]

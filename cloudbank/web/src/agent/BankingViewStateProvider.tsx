@@ -9,17 +9,19 @@ import {
 } from 'react'
 import type {
   MapsSourceItem,
-  RewardsCategoryId,
+  RewardsArrivalLegState,
+  RewardsCanonicalCategoryId,
   RewardsItemState,
   RewardsItineraryLegState,
   RewardsLocationSource,
+  RewardsOriginCoords,
   RewardsTravelMode,
   RewardsViewId,
   RewardsWeatherState,
   UiViewStatePayload,
   WireAnomalyStatus,
 } from './protocol'
-import { REWARDS_CATALOG } from '../data/rewardsCatalog'
+import { REWARDS_CANONICAL_CATEGORIES, REWARDS_CATALOG } from '../data/rewardsCatalog'
 import type { SpendingPeriod } from '../util/demoClock'
 import { formatCategoryLabel, vendorsEqual } from '../util/spendingViews'
 import { usePageOptional, ALL_PAGES, type PageId } from '../pages/PageProvider'
@@ -59,7 +61,7 @@ interface BankingViewReducerState {
   monthlyOverpaymentPence: number
   lumpSumOverpaymentPence: number
   rewardsView: RewardsViewId
-  rewardsCategory: RewardsCategoryId
+  rewardsCategories: RewardsCanonicalCategoryId[]
   rewardsCity: string
   rewardsAreaLabel: string
   rewardsLocationSource: RewardsLocationSource
@@ -69,10 +71,14 @@ interface BankingViewReducerState {
   rewardsMerchantIds: string[]
   rewardsSelectedMerchantId: string
   rewardsItems: Record<string, RewardsItemState>
+  rewardsArrivalLeg: RewardsArrivalLegState | null
+  rewardsOriginCoords: RewardsOriginCoords | null
   rewardsItineraryLegs: RewardsItineraryLegState[]
   rewardsWeather: RewardsWeatherState | null
   rewardsMapsSources: MapsSourceItem[]
   rewardsHasLiveAgentData: boolean
+  confirmedSpokenArea: string
+  confirmedSpokenCity: string
   navigationAnnouncement: string
 }
 
@@ -91,7 +97,7 @@ const INITIAL_BANKING_VIEW_STATE: BankingViewReducerState = {
   monthlyOverpaymentPence: 0,
   lumpSumOverpaymentPence: 0,
   rewardsView: 'nearby',
-  rewardsCategory: 'all',
+  rewardsCategories: [],
   rewardsCity: '',
   rewardsAreaLabel: '',
   rewardsLocationSource: 'persona',
@@ -101,10 +107,14 @@ const INITIAL_BANKING_VIEW_STATE: BankingViewReducerState = {
   rewardsMerchantIds: [],
   rewardsSelectedMerchantId: '',
   rewardsItems: {},
+  rewardsArrivalLeg: null,
+  rewardsOriginCoords: null,
   rewardsItineraryLegs: [],
   rewardsWeather: null,
   rewardsMapsSources: [],
   rewardsHasLiveAgentData: false,
+  confirmedSpokenArea: '',
+  confirmedSpokenCity: '',
   navigationAnnouncement: '',
 }
 
@@ -119,12 +129,19 @@ type BankingViewAction =
   | { type: 'SET_MONTHLY_OVERPAYMENT_PENCE'; pence: number }
   | { type: 'SET_LUMP_SUM_OVERPAYMENT_PENCE'; pence: number }
   | { type: 'SET_REWARDS_VIEW'; view: RewardsViewId }
-  | { type: 'SET_REWARDS_CATEGORY'; category: RewardsCategoryId }
+  | { type: 'TOGGLE_REWARDS_CATEGORY'; category: RewardsCanonicalCategoryId | 'all' }
   | { type: 'SET_REWARDS_CITY'; city: string }
   | { type: 'SELECT_REWARDS_MERCHANT'; merchantId: string }
   | { type: 'INVALIDATE_LIVE_REWARDS_FOR_LOCATION_CHANGE' }
   | { type: 'APPLY_SERVER_UI_STATE'; payload: UiViewStatePayload }
   | { type: 'RESET_UI_STATE' }
+
+function normalizeCanonicalCategories(
+  categories: readonly RewardsCanonicalCategoryId[],
+): RewardsCanonicalCategoryId[] {
+  const present = new Set(categories)
+  return REWARDS_CANONICAL_CATEGORIES.filter((c) => present.has(c))
+}
 
 function resetDependentLiveRewardsFields(): Pick<
   BankingViewReducerState,
@@ -135,6 +152,8 @@ function resetDependentLiveRewardsFields(): Pick<
   | 'rewardsMerchantIds'
   | 'rewardsSelectedMerchantId'
   | 'rewardsItems'
+  | 'rewardsArrivalLeg'
+  | 'rewardsOriginCoords'
   | 'rewardsItineraryLegs'
   | 'rewardsWeather'
   | 'rewardsMapsSources'
@@ -148,6 +167,8 @@ function resetDependentLiveRewardsFields(): Pick<
     rewardsMerchantIds: [],
     rewardsSelectedMerchantId: '',
     rewardsItems: {},
+    rewardsArrivalLeg: null,
+    rewardsOriginCoords: null,
     rewardsItineraryLegs: [],
     rewardsWeather: null,
     rewardsMapsSources: [],
@@ -297,6 +318,7 @@ function bankingViewReducer(
     case 'SET_LUMP_SUM_OVERPAYMENT_PENCE':
       return { ...state, lumpSumOverpaymentPence: Math.max(0, Math.trunc(action.pence)) }
     case 'SET_REWARDS_VIEW':
+      // Preserve confirmedSpokenArea & confirmedSpokenCity across manual tab switches.
       return {
         ...state,
         rewardsView: action.view,
@@ -304,17 +326,27 @@ function bankingViewReducer(
           ? resetDependentLiveRewardsFields()
           : {}),
       }
-    case 'SET_REWARDS_CATEGORY':
+    case 'TOGGLE_REWARDS_CATEGORY': {
+      // Preserve confirmedSpokenArea & confirmedSpokenCity across manual category toggles.
+      const nextCategories =
+        action.category === 'all'
+          ? []
+          : state.rewardsCategories.includes(action.category)
+            ? state.rewardsCategories.filter((c) => c !== action.category)
+            : normalizeCanonicalCategories([...state.rewardsCategories, action.category])
       return {
         ...state,
-        rewardsCategory: action.category,
+        rewardsCategories: nextCategories,
         ...resetDependentLiveRewardsFields(),
       }
+    }
     case 'SET_REWARDS_CITY':
       return {
         ...state,
         rewardsCity: action.city,
-        rewardsCategory: 'all',
+        rewardsCategories: [],
+        confirmedSpokenArea: '',
+        confirmedSpokenCity: '',
         ...resetDependentLiveRewardsFields(),
       }
     case 'SELECT_REWARDS_MERCHANT':
@@ -323,9 +355,19 @@ function bankingViewReducer(
         rewardsSelectedMerchantId: action.merchantId,
       }
     case 'INVALIDATE_LIVE_REWARDS_FOR_LOCATION_CHANGE':
-      if (!state.rewardsHasLiveAgentData) return state
+      // Always clear confirmed spoken context on fresh browser grant or revocation,
+      // even if live data was already cleared by a manual tab/category switch.
+      if (
+        !state.rewardsHasLiveAgentData &&
+        !state.confirmedSpokenArea &&
+        !state.confirmedSpokenCity
+      ) {
+        return state
+      }
       return {
         ...state,
+        confirmedSpokenArea: '',
+        confirmedSpokenCity: '',
         ...resetDependentLiveRewardsFields(),
       }
     case 'APPLY_SERVER_UI_STATE': {
@@ -397,24 +439,55 @@ function bankingViewReducer(
       }
 
       if (payload.page === 'rewards') {
+        const nextCity = payload.rewards_city ?? state.rewardsCity
+        const nextSource = payload.rewards_location_source ?? state.rewardsLocationSource
+        const nextArea = payload.rewards_area_label ?? ''
+        const nextOutNote = payload.rewards_out_of_area_note ?? ''
+
+        let nextConfirmedArea = state.confirmedSpokenArea
+        let nextConfirmedCity = state.confirmedSpokenCity
+        if (payload.rewards_location_source === 'spoken' && nextArea && !nextOutNote) {
+          nextConfirmedArea = nextArea
+          nextConfirmedCity = nextCity
+        } else if (
+          payload.rewards_location_source === 'browser' ||
+          payload.rewards_location_source === 'persona'
+        ) {
+          nextConfirmedArea = ''
+          nextConfirmedCity = ''
+        }
+
+        const resolvedCategories: RewardsCanonicalCategoryId[] =
+          payload.rewards_categories !== undefined
+            ? normalizeCanonicalCategories(payload.rewards_categories)
+            : payload.rewards_category === 'all' || payload.rewards_category === undefined
+              ? []
+              : payload.rewards_category === 'food_and_drink'
+                ? ['coffee_and_bakery', 'dining']
+                : [payload.rewards_category]
+
         next = {
           ...next,
           rewardsView: payload.rewards_view ?? state.rewardsView,
-          rewardsCategory: payload.rewards_category ?? 'all',
-          rewardsCity: payload.rewards_city ?? state.rewardsCity,
-          rewardsAreaLabel: payload.rewards_area_label ?? '',
-          rewardsLocationSource: payload.rewards_location_source ?? state.rewardsLocationSource,
+          rewardsCategories: resolvedCategories,
+          rewardsCity: nextCity,
+          rewardsAreaLabel: nextArea,
+          rewardsLocationSource: nextSource,
           rewardsTravelMode: payload.rewards_travel_mode ?? 'WALK',
           rewardsSampleOffers:
             payload.rewards_sample_offers ?? REWARDS_CATALOG.catalog_mode === 'sample_demo',
-          rewardsOutOfAreaNote: payload.rewards_out_of_area_note ?? '',
+          rewardsOutOfAreaNote: nextOutNote,
           rewardsMerchantIds: payload.rewards_merchant_ids ?? [],
           rewardsSelectedMerchantId: payload.rewards_selected_merchant_id ?? '',
           rewardsItems: payload.rewards_items ?? {},
+          rewardsArrivalLeg: payload.rewards_arrival_leg ?? null,
+          rewardsOriginCoords: payload.rewards_origin_coords ?? null,
           rewardsItineraryLegs: payload.rewards_itinerary_legs ?? [],
           rewardsWeather: payload.rewards_weather ?? null,
           rewardsMapsSources: payload.maps_sources ?? [],
           rewardsHasLiveAgentData: true,
+          confirmedSpokenArea: nextConfirmedArea,
+          confirmedSpokenCity: nextConfirmedCity,
         }
       }
 
@@ -444,7 +517,7 @@ export interface BankingViewStateContextValue {
   monthlyOverpaymentPence: number
   lumpSumOverpaymentPence: number
   rewardsView: RewardsViewId
-  rewardsCategory: RewardsCategoryId
+  rewardsCategories: RewardsCanonicalCategoryId[]
   rewardsCity: string
   rewardsAreaLabel: string
   rewardsLocationSource: RewardsLocationSource
@@ -454,10 +527,14 @@ export interface BankingViewStateContextValue {
   rewardsMerchantIds: string[]
   rewardsSelectedMerchantId: string
   rewardsItems: Record<string, RewardsItemState>
+  rewardsArrivalLeg: RewardsArrivalLegState | null
+  rewardsOriginCoords: RewardsOriginCoords | null
   rewardsItineraryLegs: RewardsItineraryLegState[]
   rewardsWeather: RewardsWeatherState | null
   rewardsMapsSources: MapsSourceItem[]
   rewardsHasLiveAgentData: boolean
+  confirmedSpokenArea: string
+  confirmedSpokenCity: string
   navigationAnnouncement: string
   setView: (next: SpendingViewState) => void
   setPeriod: (period: SpendingPeriod) => void
@@ -469,7 +546,7 @@ export interface BankingViewStateContextValue {
   setMonthlyOverpaymentPence: (pence: number) => void
   setLumpSumOverpaymentPence: (pence: number) => void
   setRewardsView: (view: RewardsViewId) => void
-  setRewardsCategory: (category: RewardsCategoryId) => void
+  toggleRewardsCategory: (category: RewardsCanonicalCategoryId | 'all') => void
   setRewardsCity: (city: string) => void
   selectRewardsMerchant: (merchantId: string) => void
   invalidateLiveRewardsForLocationChange: () => void
@@ -524,8 +601,8 @@ export function BankingViewStateProvider({ children }: { children: ReactNode }) 
     dispatch({ type: 'SET_REWARDS_VIEW', view })
   }, [])
 
-  const setRewardsCategory = useCallback((category: RewardsCategoryId) => {
-    dispatch({ type: 'SET_REWARDS_CATEGORY', category })
+  const toggleRewardsCategory = useCallback((category: RewardsCanonicalCategoryId | 'all') => {
+    dispatch({ type: 'TOGGLE_REWARDS_CATEGORY', category })
   }, [])
 
   const setRewardsCity = useCallback((city: string) => {
@@ -587,7 +664,7 @@ export function BankingViewStateProvider({ children }: { children: ReactNode }) 
       monthlyOverpaymentPence: state.monthlyOverpaymentPence,
       lumpSumOverpaymentPence: state.lumpSumOverpaymentPence,
       rewardsView: state.rewardsView,
-      rewardsCategory: state.rewardsCategory,
+      rewardsCategories: state.rewardsCategories,
       rewardsCity: state.rewardsCity,
       rewardsAreaLabel: state.rewardsAreaLabel,
       rewardsLocationSource: state.rewardsLocationSource,
@@ -597,10 +674,14 @@ export function BankingViewStateProvider({ children }: { children: ReactNode }) 
       rewardsMerchantIds: state.rewardsMerchantIds,
       rewardsSelectedMerchantId: state.rewardsSelectedMerchantId,
       rewardsItems: state.rewardsItems,
+      rewardsArrivalLeg: state.rewardsArrivalLeg,
+      rewardsOriginCoords: state.rewardsOriginCoords,
       rewardsItineraryLegs: state.rewardsItineraryLegs,
       rewardsWeather: state.rewardsWeather,
       rewardsMapsSources: state.rewardsMapsSources,
       rewardsHasLiveAgentData: state.rewardsHasLiveAgentData,
+      confirmedSpokenArea: state.confirmedSpokenArea,
+      confirmedSpokenCity: state.confirmedSpokenCity,
       navigationAnnouncement: state.navigationAnnouncement,
       setView,
       setPeriod,
@@ -612,7 +693,7 @@ export function BankingViewStateProvider({ children }: { children: ReactNode }) 
       setMonthlyOverpaymentPence,
       setLumpSumOverpaymentPence,
       setRewardsView,
-      setRewardsCategory,
+      toggleRewardsCategory,
       setRewardsCity,
       selectRewardsMerchant,
       invalidateLiveRewardsForLocationChange,
@@ -632,7 +713,7 @@ export function BankingViewStateProvider({ children }: { children: ReactNode }) 
       setMonthlyOverpaymentPence,
       setLumpSumOverpaymentPence,
       setRewardsView,
-      setRewardsCategory,
+      toggleRewardsCategory,
       setRewardsCity,
       selectRewardsMerchant,
       invalidateLiveRewardsForLocationChange,

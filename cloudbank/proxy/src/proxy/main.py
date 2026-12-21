@@ -92,11 +92,12 @@ from .protocol import (
     ClientStart,
     Persona,
     ServerError,
+    ServerSessionExpired,
     TimeOfDay,
     parse_client_msg,
     serialize_server_msg,
 )
-from .relay import Relay
+from .relay import MIN_CLIENT_VERSION, OUTDATED_CLIENT_MESSAGE, Relay
 
 log = logging.getLogger("proxy")
 
@@ -1382,6 +1383,18 @@ async def _run_session(ws: WebSocket, *, iap_sub: str | None = None) -> None:
 
     if not isinstance(start, ClientStart):
         await _fail(ws, "expected start frame first")
+        return
+
+    if start.clientVersion is None or start.clientVersion < MIN_CLIENT_VERSION:
+        log.warning("rejecting outdated clientVersion=%r", start.clientVersion)
+        with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+            await ws.send_text(
+                serialize_server_msg(
+                    ServerSessionExpired(message=OUTDATED_CLIENT_MESSAGE)
+                )
+            )
+        with contextlib.suppress(RuntimeError):
+            await ws.close(code=1008)
         return
 
     try:

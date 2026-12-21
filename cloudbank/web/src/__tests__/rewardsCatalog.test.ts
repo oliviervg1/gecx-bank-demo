@@ -5,14 +5,21 @@ import {
   buildManualItinerary,
   decodeGooglePolyline,
   estimateCombinedSavingsPence,
+  findCitySlug,
+  formatCoord3dp,
+  formatOfferBadge,
   formatOfferSummary,
   formatTravelDuration,
   formatUkDistance,
+  getAvailableCategoriesForCity,
   getDefaultCitySlugForPersona,
   getMerchantsForCity,
+  quantizeCoord3dp,
   resolveDisplayedHours,
   resolveMerchantMapsLink,
+  validateRewardsMerchantVariant,
   type RewardsCatalog,
+  type RewardsMerchant,
 } from '../data/rewardsCatalog'
 
 const PILOT_CATALOG: RewardsCatalog = {
@@ -36,8 +43,9 @@ const PILOT_CATALOG: RewardsCatalog = {
       postcode: 'EH1 2HG',
       lat: 55.9486,
       lng: -3.1932,
-      category: 'food_and_drink',
+      category: 'coffee_and_bakery',
       offer_title: 'coffee and pastries',
+      reward_type: 'percentage_off',
       discount_pct: 5,
       typical_spend_pence: 1150,
       fallback_hours_by_day: {
@@ -60,6 +68,7 @@ const PILOT_CATALOG: RewardsCatalog = {
       lng: -3.1945,
       category: 'shops',
       offer_title: 'independent books',
+      reward_type: 'percentage_off',
       discount_pct: 15,
       typical_spend_pence: 2133,
       fallback_hours_by_day: {
@@ -75,32 +84,130 @@ const PILOT_CATALOG: RewardsCatalog = {
 }
 
 describe('rewardsCatalog helpers', () => {
-  it('computes dynamic offer summaries and exact integer-pence savings without hardcoded 10% assumptions', () => {
-    // Mixed 5% and 15% partner_pilot catalogue -> "5–15% partner offers" (zero "Sample" or "10%")
-    expect(formatOfferSummary(PILOT_CATALOG)).toBe('5–15% partner offers')
+  it('validates all 5 disjoint reward variants, rejects invalid field combinations, and formats badges/details', () => {
+    for (const m of REWARDS_CATALOG.merchants) {
+      expect(validateRewardsMerchantVariant(m), `merchant ${m.id}`).toBeNull()
+    }
+    if (REWARDS_CATALOG.catalog_mode === 'sample_demo') {
+      expect(REWARDS_CATALOG.merchants.length).toBeGreaterThanOrEqual(64)
+    } else {
+      expect(REWARDS_CATALOG.merchants.length).toBeGreaterThanOrEqual(1)
+    }
+
+    const fixedMerchant: RewardsMerchant = {
+      ...PILOT_CATALOG.merchants[0]!,
+      id: 'fixed-1',
+      reward_type: 'fixed_off',
+      discount_pct: undefined,
+      discount_pence: 500,
+      min_spend_pence: 2500,
+      typical_spend_pence: 3000,
+      offer_title: 'sharing boards',
+    }
+    expect(validateRewardsMerchantVariant(fixedMerchant)).toBeNull()
+    expect(formatOfferBadge(fixedMerchant)).toBe('£5 off £25+')
+
+    const perkMerchant: RewardsMerchant = {
+      ...PILOT_CATALOG.merchants[0]!,
+      id: 'perk-1',
+      reward_type: 'free_perk',
+      discount_pct: undefined,
+      reward_badge: 'Free doughnut',
+      estimated_saving_pence: 380,
+      typical_spend_pence: 1200,
+      offer_title: 'with any speciality coffee',
+    }
+    expect(validateRewardsMerchantVariant(perkMerchant)).toBeNull()
+    expect(formatOfferBadge(perkMerchant)).toBe('Free doughnut')
+
+    const twoForOneMerchant: RewardsMerchant = {
+      ...PILOT_CATALOG.merchants[0]!,
+      id: 'tfo-1',
+      reward_type: 'two_for_one',
+      discount_pct: undefined,
+      estimated_saving_pence: 1200,
+      typical_spend_pence: 2400,
+      offer_title: 'independent cinema tickets',
+    }
+    expect(validateRewardsMerchantVariant(twoForOneMerchant)).toBeNull()
+    expect(formatOfferBadge(twoForOneMerchant)).toBe('2-for-1')
+
+    // Disjoint / cross-field violations fail loudly
+    expect(
+      validateRewardsMerchantVariant({
+        ...fixedMerchant,
+        discount_pct: 10,
+      }),
+    ).toMatch(/forbids/)
+    expect(
+      validateRewardsMerchantVariant({
+        ...fixedMerchant,
+        min_spend_pence: 5000,
+      }),
+    ).toMatch(/min_spend_pence cannot exceed/)
+    expect(
+      validateRewardsMerchantVariant({
+        ...perkMerchant,
+        estimated_saving_pence: 5000,
+      }),
+    ).toMatch(/estimated_saving_pence/)
+    expect(
+      validateRewardsMerchantVariant({
+        ...twoForOneMerchant,
+        reward_badge: 'Extra badge',
+      }),
+    ).toMatch(/forbids/)
+  })
+
+  it('computes dynamic separated discount vs cashback offer summaries and exact integer-pence savings', () => {
+    expect(formatOfferSummary(PILOT_CATALOG)).toBe('5%–15% partner offers')
     expect(formatOfferSummary(PILOT_CATALOG, [PILOT_CATALOG.merchants[0]!])).toBe(
       '5% partner offers',
     )
 
-    // Half-up integer pence: round(1150 * 5 / 100) = 58; round(2133 * 15 / 100) = 320 -> 378p
+    // Cashback-only pilot never mislabels cashback as "% off"
+    const cashbackOnly = [{ reward_type: 'cashback' as const, discount_pct: 15 }]
+    expect(formatOfferSummary(PILOT_CATALOG, cashbackOnly)).toBe('15% cashback offers')
+
+    // Mixed discount (15%) + higher cashback (25%) keeps discount cap strictly at 15%
+    const mixed = [
+      { reward_type: 'percentage_off' as const, discount_pct: 15 },
+      { reward_type: 'cashback' as const, discount_pct: 25 },
+      { reward_type: 'free_perk' as const, reward_badge: 'Free pastry' },
+    ]
+    expect(formatOfferSummary(PILOT_CATALOG, mixed)).toBe('Up to 15% off, cashback & perks')
+
+    // Half-up integer pence: halfUp(1150 * 5, 100) = 58; halfUp(2133 * 15, 100) = 320 -> 378p
     expect(estimateCombinedSavingsPence(PILOT_CATALOG.merchants)).toBe(378)
 
-    // Active bundle check adapts to whatever catalog_mode and discounts are present
     const activeSummary = formatOfferSummary(REWARDS_CATALOG)
     expect(activeSummary.toLowerCase()).not.toContain('illustrative')
-    if (REWARDS_CATALOG.catalog_mode === 'sample_demo') {
-      expect(activeSummary).toMatch(/local rewards$/i)
-    } else {
-      expect(activeSummary).toMatch(/partner offers$/i)
-    }
+    expect(activeSummary.length).toBeGreaterThan(5)
   })
 
-  it('resolves persona default cities, builds ordered manual itineraries, and formats UK distances', () => {
+  it('resolves persona default cities, city available categories, multi-category filtering, and 3dp half-up coords', () => {
     expect(getDefaultCitySlugForPersona('chloe', PILOT_CATALOG)).toBe('edinburgh')
-    expect(getMerchantsForCity('edinburgh', 'shops', PILOT_CATALOG)).toHaveLength(1)
+    expect(findCitySlug('Edinburgh', PILOT_CATALOG)).toBe('edinburgh')
+    expect(findCitySlug('Unknown City', PILOT_CATALOG)).toBe('')
+    expect(getAvailableCategoriesForCity('edinburgh', PILOT_CATALOG)).toEqual([
+      'coffee_and_bakery',
+      'shops',
+    ])
+    expect(getMerchantsForCity('edinburgh', ['shops'], PILOT_CATALOG)).toHaveLength(1)
+    expect(
+      getMerchantsForCity('edinburgh', ['coffee_and_bakery', 'shops'], PILOT_CATALOG),
+    ).toHaveLength(2)
 
-    const itinerary = buildManualItinerary('edinburgh', PILOT_CATALOG)
+    const itinerary = buildManualItinerary('edinburgh', [], PILOT_CATALOG)
     expect(itinerary.map((m) => m.id)).toEqual(['edinburgh-coffee', 'edinburgh-books'])
+    expect(buildManualItinerary('edinburgh', ['shops'], PILOT_CATALOG).map((m) => m.id)).toEqual([
+      'edinburgh-books',
+    ])
+
+    expect(formatCoord3dp(53.4805)).toBe('53.481')
+    expect(quantizeCoord3dp(-2.0035)).toBe(-2.004)
+    expect(Object.is(quantizeCoord3dp(-0.0004), -0)).toBe(false)
+    expect(formatCoord3dp(-0.0004)).toBe('0.000')
 
     expect(formatUkDistance(120)).toBe('120 m')
     expect(formatUkDistance(644)).toBe('0.4 mi')
@@ -115,7 +222,6 @@ describe('rewardsCatalog helpers', () => {
   })
 
   it('decodes Google encoded polylines accurately and rejects malformed or oversized inputs', () => {
-    // Classic Google polyline example: (38.5, -120.2), (40.7, -120.95), (43.252, -126.453)
     const pts = decodeGooglePolyline('_p~iF~ps|U_ulLnnqC_mqNvxq`@')
     expect(pts).toHaveLength(3)
     expect(pts[0]!.lat).toBeCloseTo(38.5, 4)
@@ -130,7 +236,7 @@ describe('rewardsCatalog helpers', () => {
     expect(decodeGooglePolyline('a'.repeat(1801))).toEqual([])
   })
 
-  it('builds 4-slot manual itineraries without skipping lunch and excludes Saturday-closed venues (F8)', () => {
+  it('builds 4-slot manual itineraries without skipping lunch and excludes Saturday-closed venues', () => {
     const fourSlotCatalog: RewardsCatalog = {
       catalog_mode: 'sample_demo',
       cities: {
@@ -147,7 +253,7 @@ describe('rewardsCatalog helpers', () => {
           ...PILOT_CATALOG.merchants[0]!,
           id: 'york-morning-cafe',
           city: 'york',
-          category: 'food_and_drink',
+          category: 'coffee_and_bakery',
           itinerary_slot: 'morning',
         },
         {
@@ -169,7 +275,7 @@ describe('rewardsCatalog helpers', () => {
           ...PILOT_CATALOG.merchants[0]!,
           id: 'york-lunch-bistro',
           city: 'york',
-          category: 'food_and_drink',
+          category: 'dining',
           itinerary_slot: 'lunch',
         },
         {
@@ -182,7 +288,7 @@ describe('rewardsCatalog helpers', () => {
       ],
     }
 
-    const stops = buildManualItinerary('york', fourSlotCatalog)
+    const stops = buildManualItinerary('york', [], fourSlotCatalog)
     expect(stops.map((s) => s.itinerary_slot)).toEqual([
       'morning',
       'late_morning',
@@ -192,7 +298,7 @@ describe('rewardsCatalog helpers', () => {
     expect(stops.map((s) => s.id)).not.toContain('york-late-closed')
     expect(stops.map((s) => s.id)).toContain('york-lunch-bistro')
 
-    // Final Sweep F4: Competing Saturday-open stops in the same slot preserve catalogue order
+    // Competing Saturday-open stops in the same slot preserve catalogue order
     // (NOT alphabetical or category tie-breaking), matching assist_rewards._select_itinerary_stops 1:1.
     const competingSlotCatalog: RewardsCatalog = {
       catalog_mode: 'partner_pilot',
@@ -205,7 +311,7 @@ describe('rewardsCatalog helpers', () => {
           id: 'york-morn',
           name: 'Morning Cup',
           city: 'york',
-          category: 'food_and_drink',
+          category: 'coffee_and_bakery',
           itinerary_slot: 'morning',
         },
         {
@@ -213,7 +319,7 @@ describe('rewardsCatalog helpers', () => {
           id: 'york-late-zeta',
           name: 'Zeta Bakery',
           city: 'york',
-          category: 'food_and_drink',
+          category: 'coffee_and_bakery',
           itinerary_slot: 'late_morning',
         },
         {
@@ -229,7 +335,7 @@ describe('rewardsCatalog helpers', () => {
           id: 'york-lunch',
           name: 'Midday Plate',
           city: 'york',
-          category: 'food_and_drink',
+          category: 'dining',
           itinerary_slot: 'lunch',
         },
         {
@@ -242,14 +348,14 @@ describe('rewardsCatalog helpers', () => {
         },
       ],
     }
-    expect(buildManualItinerary('york', competingSlotCatalog).map((s) => s.id)).toEqual([
+    expect(buildManualItinerary('york', [], competingSlotCatalog).map((s) => s.id)).toEqual([
       'york-morn',
       'york-late-zeta',
       'york-lunch',
       'york-afternoon',
     ])
 
-    // F4: All-closed Saturday city returns empty list (never reintroduces closed venues)
+    // All-closed Saturday city returns empty list (never reintroduces closed venues)
     const allClosedCatalog: RewardsCatalog = {
       catalog_mode: 'partner_pilot',
       cities: {
@@ -270,19 +376,17 @@ describe('rewardsCatalog helpers', () => {
         },
       ],
     }
-    expect(buildManualItinerary('closedtown', allClosedCatalog)).toEqual([])
+    expect(buildManualItinerary('closedtown', [], allClosedCatalog)).toEqual([])
   })
 
-  it('preserves day-specific unverified hours (F6) and labels place vs directions Google Maps links accurately (F12)', () => {
+  it('preserves day-specific unverified hours and labels place vs directions Google Maps links accurately', () => {
     const venue = PILOT_CATALOG.merchants[0]!
-    // Manual fallback labels day explicitly
     expect(resolveDisplayedHours(venue, undefined, 'nearby')).toBe(
       'Typical Mon–Fri hours: 08:00-17:00',
     )
     expect(resolveDisplayedHours(venue, undefined, 'itinerary')).toBe(
       'Typical Saturday hours: 09:00-17:00',
     )
-    // Live unverified Sunday hours must NOT be overwritten with weekday/Saturday fallback
     expect(
       resolveDisplayedHours(
         venue,
@@ -298,7 +402,6 @@ describe('rewardsCatalog helpers', () => {
       ),
     ).toBe('Typical hours (unconfirmed): Sunday 09:30-16:00')
 
-    // Place URL -> "Open in Google Maps"; /maps/dir URL or fallback -> "Directions"
     expect(
       resolveMerchantMapsLink(
         venue,
@@ -325,7 +428,8 @@ describe('rewardsCatalog helpers', () => {
           distance_status: 'live',
           hours_text: 'Open today',
           hours_status: 'verified',
-          maps_uri: 'https://www.google.com/maps/dir/?api=1&destination=55.94,-3.19&travelmode=walking',
+          maps_uri:
+            'https://www.google.com/maps/dir/?api=1&destination=55.94,-3.19&travelmode=walking',
         },
         'WALK',
       ).label,

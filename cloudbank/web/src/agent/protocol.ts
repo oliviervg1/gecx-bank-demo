@@ -6,6 +6,7 @@ import type { SpendingPeriod } from '../util/demoClock'
 
 export const MAX_AUDIO_B64_LEN = 87_384
 export const MAX_CLIENT_TEXT_CHARS = 8_192
+export const CLIENT_PROTOCOL_VERSION = 2
 
 export type PersonaId = 'chloe' | 'david' | 'tom' | 'sarah'
 export type TimeOfDay = 'morning' | 'afternoon' | 'evening'
@@ -16,7 +17,15 @@ export type UiMortgageSubviewId = 'overview' | 'overpay' | 'rates'
 export type WireAnomalyStatus = 'confirmed' | 'unrecognised'
 
 export type RewardsViewId = 'nearby' | 'itinerary'
-export type RewardsCategoryId = 'all' | 'food_and_drink' | 'florists' | 'shops' | 'activities'
+export type RewardsCanonicalCategoryId =
+  | 'coffee_and_bakery'
+  | 'dining'
+  | 'food_markets'
+  | 'shops'
+  | 'florists'
+  | 'wellness'
+  | 'activities'
+export type RewardsCategoryId = 'all' | 'food_and_drink' | RewardsCanonicalCategoryId
 export type RewardsLocationSource = 'spoken' | 'browser' | 'persona'
 export type RewardsTravelMode = 'WALK' | 'DRIVE'
 export type RewardsDistanceStatus = 'live' | 'approximate'
@@ -40,6 +49,19 @@ export interface RewardsItineraryLegState {
   duration_minutes: number
   distance_status: RewardsDistanceStatus
   encoded_polyline?: string
+}
+
+export interface RewardsArrivalLegState {
+  to_id: string
+  distance_meters: number
+  duration_minutes: number
+  distance_status: RewardsDistanceStatus
+  encoded_polyline?: string
+}
+
+export interface RewardsOriginCoords {
+  lat: number
+  lng: number
 }
 
 export interface RewardsWeatherState {
@@ -75,9 +97,12 @@ export interface UiViewStatePayload {
   lump_sum_overpayment_pence?: number
   rewards_view?: RewardsViewId
   rewards_category?: RewardsCategoryId
+  rewards_categories?: RewardsCanonicalCategoryId[]
   rewards_city?: string
   rewards_area_label?: string
   rewards_location_source?: RewardsLocationSource
+  rewards_location_grant_id?: number
+  rewards_origin_coords?: RewardsOriginCoords
   rewards_travel_mode?: RewardsTravelMode
   rewards_sample_offers?: boolean
   rewards_out_of_area_note?: string
@@ -85,6 +110,7 @@ export interface UiViewStatePayload {
   rewards_selected_merchant_id?: string
   rewards_items?: Record<string, RewardsItemState>
   rewards_itinerary_legs?: RewardsItineraryLegState[]
+  rewards_arrival_leg?: RewardsArrivalLegState
   rewards_weather?: RewardsWeatherState
   maps_sources?: MapsSourceItem[]
 }
@@ -96,6 +122,7 @@ export interface ClientStartMsg {
   demoDate?: string
   sessionId?: string | null
   lastUiSeq?: number | null
+  clientVersion?: number
 }
 
 export interface ClientLocationMsg {
@@ -103,6 +130,7 @@ export interface ClientLocationMsg {
   lat: number | null
   lng: number | null
   resetOverride?: boolean
+  grantId?: number | null
 }
 
 export type ClientMsg =
@@ -225,11 +253,24 @@ const VALID_UI_CATEGORIES = new Set<string>([
 ])
 const VALID_UI_SUBVIEWS = new Set<UiMortgageSubviewId>(['overview', 'overpay', 'rates'])
 const VALID_REWARDS_VIEWS = new Set<RewardsViewId>(['nearby', 'itinerary'])
+const VALID_REWARDS_CANONICAL_CATEGORIES = new Set<RewardsCanonicalCategoryId>([
+  'coffee_and_bakery',
+  'dining',
+  'food_markets',
+  'shops',
+  'florists',
+  'wellness',
+  'activities',
+])
 const VALID_REWARDS_CATEGORIES = new Set<RewardsCategoryId>([
   'all',
   'food_and_drink',
-  'florists',
+  'coffee_and_bakery',
+  'dining',
+  'food_markets',
   'shops',
+  'florists',
+  'wellness',
   'activities',
 ])
 const VALID_REWARDS_LOCATION_SOURCES = new Set<RewardsLocationSource>([
@@ -270,9 +311,12 @@ const ALLOWED_UI_STATE_KEYS = new Set<string>([
   'lump_sum_overpayment_pence',
   'rewards_view',
   'rewards_category',
+  'rewards_categories',
   'rewards_city',
   'rewards_area_label',
   'rewards_location_source',
+  'rewards_location_grant_id',
+  'rewards_origin_coords',
   'rewards_travel_mode',
   'rewards_sample_offers',
   'rewards_out_of_area_note',
@@ -280,9 +324,18 @@ const ALLOWED_UI_STATE_KEYS = new Set<string>([
   'rewards_selected_merchant_id',
   'rewards_items',
   'rewards_itinerary_legs',
+  'rewards_arrival_leg',
   'rewards_weather',
   'maps_sources',
 ])
+const ALLOWED_REWARDS_ARRIVAL_LEG_KEYS = new Set<string>([
+  'to_id',
+  'distance_meters',
+  'duration_minutes',
+  'distance_status',
+  'encoded_polyline',
+])
+const ALLOWED_REWARDS_ORIGIN_COORDS_KEYS = new Set<string>(['lat', 'lng'])
 const ALLOWED_REWARDS_ITEM_KEYS = new Set<string>([
   'distance_meters',
   'duration_minutes',
@@ -520,41 +573,126 @@ function parseRewardsItems(raw: unknown): Record<string, RewardsItemState> {
   return out
 }
 
+interface CommonRewardsLegFields {
+  distance_meters: number
+  duration_minutes: number
+  distance_status: RewardsDistanceStatus
+  encoded_polyline?: string
+}
+
+function parseCommonRewardsLegFields(
+  raw: unknown,
+  allowedKeys: Set<string>,
+  label: string,
+): { obj: Record<string, unknown>; common: CommonRewardsLegFields } {
+  if (!isPlainObject(raw)) {
+    throw new Error(`ui_state frame: invalid ${label}`)
+  }
+  for (const k of Object.keys(raw)) {
+    if (!allowedKeys.has(k)) {
+      throw new Error(`ui_state frame: unexpected ${label} property ${k}`)
+    }
+  }
+  const distStatus = raw.distance_status
+  if (
+    typeof distStatus !== 'string' ||
+    !VALID_REWARDS_DISTANCE_STATUSES.has(distStatus as RewardsDistanceStatus)
+  ) {
+    throw new Error(`ui_state frame: invalid ${label} distance_status`)
+  }
+  const common: CommonRewardsLegFields = {
+    distance_meters: parseBoundedInt(raw.distance_meters, `${label}.distance_meters`, 0, 500_000),
+    duration_minutes: parseBoundedInt(raw.duration_minutes, `${label}.duration_minutes`, 0, 1440),
+    distance_status: distStatus as RewardsDistanceStatus,
+  }
+  if (raw.encoded_polyline !== undefined) {
+    if (typeof raw.encoded_polyline !== 'string' || !SAFE_POLYLINE_RE.test(raw.encoded_polyline)) {
+      throw new Error(`ui_state frame: invalid ${label} encoded_polyline`)
+    }
+    common.encoded_polyline = raw.encoded_polyline
+  }
+  return { obj: raw, common }
+}
+
 function parseRewardsItineraryLegs(raw: unknown): RewardsItineraryLegState[] {
   if (!Array.isArray(raw) || raw.length > 5) {
     throw new Error('ui_state frame: invalid rewards_itinerary_legs')
   }
   return raw.map((legVal) => {
-    if (!isPlainObject(legVal)) {
-      throw new Error('ui_state frame: invalid rewards_itinerary_legs entry')
+    const { obj, common } = parseCommonRewardsLegFields(
+      legVal,
+      ALLOWED_REWARDS_LEG_KEYS,
+      'rewards_itinerary_legs',
+    )
+    return {
+      from_id: parseSafeMerchantId(obj.from_id, 'from_id'),
+      to_id: parseSafeMerchantId(obj.to_id, 'to_id'),
+      ...common,
     }
-    for (const k of Object.keys(legVal)) {
-      if (!ALLOWED_REWARDS_LEG_KEYS.has(k)) {
-        throw new Error(`ui_state frame: unexpected rewards_itinerary_legs property ${k}`)
-      }
-    }
-    const distStatus = legVal.distance_status
-    if (
-      typeof distStatus !== 'string' ||
-      !VALID_REWARDS_DISTANCE_STATUSES.has(distStatus as RewardsDistanceStatus)
-    ) {
-      throw new Error('ui_state frame: invalid rewards_itinerary_legs distance_status')
-    }
-    const leg: RewardsItineraryLegState = {
-      from_id: parseSafeMerchantId(legVal.from_id, 'from_id'),
-      to_id: parseSafeMerchantId(legVal.to_id, 'to_id'),
-      distance_meters: parseBoundedInt(legVal.distance_meters, 'distance_meters', 0, 500_000),
-      duration_minutes: parseBoundedInt(legVal.duration_minutes, 'duration_minutes', 0, 1440),
-      distance_status: distStatus as RewardsDistanceStatus,
-    }
-    if (legVal.encoded_polyline !== undefined) {
-      if (typeof legVal.encoded_polyline !== 'string' || !SAFE_POLYLINE_RE.test(legVal.encoded_polyline)) {
-        throw new Error('ui_state frame: invalid encoded_polyline')
-      }
-      leg.encoded_polyline = legVal.encoded_polyline
-    }
-    return leg
   })
+}
+
+function parseRewardsArrivalLeg(raw: unknown): RewardsArrivalLegState {
+  const { obj, common } = parseCommonRewardsLegFields(
+    raw,
+    ALLOWED_REWARDS_ARRIVAL_LEG_KEYS,
+    'rewards_arrival_leg',
+  )
+  return {
+    to_id: parseSafeMerchantId(obj.to_id, 'rewards_arrival_leg.to_id'),
+    ...common,
+  }
+}
+
+function parseRewardsOriginCoords(raw: unknown): RewardsOriginCoords {
+  if (!isPlainObject(raw)) {
+    throw new Error('ui_state frame: invalid rewards_origin_coords')
+  }
+  for (const k of Object.keys(raw)) {
+    if (!ALLOWED_REWARDS_ORIGIN_COORDS_KEYS.has(k)) {
+      throw new Error(`ui_state frame: unexpected rewards_origin_coords property ${k}`)
+    }
+  }
+  if (
+    typeof raw.lat !== 'number' ||
+    !Number.isFinite(raw.lat) ||
+    raw.lat < -90 ||
+    raw.lat > 90
+  ) {
+    throw new Error('ui_state frame: invalid rewards_origin_coords.lat')
+  }
+  if (
+    typeof raw.lng !== 'number' ||
+    !Number.isFinite(raw.lng) ||
+    raw.lng < -180 ||
+    raw.lng > 180
+  ) {
+    throw new Error('ui_state frame: invalid rewards_origin_coords.lng')
+  }
+  return { lat: raw.lat, lng: raw.lng }
+}
+
+function parseRewardsCategories(raw: unknown): RewardsCanonicalCategoryId[] {
+  if (!Array.isArray(raw) || raw.length > 7) {
+    throw new Error('ui_state frame: invalid rewards_categories')
+  }
+  const seen = new Set<RewardsCanonicalCategoryId>()
+  const out: RewardsCanonicalCategoryId[] = []
+  for (const item of raw) {
+    if (
+      typeof item !== 'string' ||
+      !VALID_REWARDS_CANONICAL_CATEGORIES.has(item as RewardsCanonicalCategoryId)
+    ) {
+      throw new Error('ui_state frame: invalid rewards_categories item')
+    }
+    const slug = item as RewardsCanonicalCategoryId
+    if (seen.has(slug)) {
+      throw new Error('ui_state frame: duplicate rewards_categories item')
+    }
+    seen.add(slug)
+    out.push(slug)
+  }
+  return out
 }
 
 function parseRewardsWeather(raw: unknown): RewardsWeatherState {
@@ -732,6 +870,17 @@ export function parseUiViewStatePayload(raw: unknown): UiViewStatePayload {
     }
     out.rewards_category = raw.rewards_category as RewardsCategoryId
   }
+  if (raw.rewards_categories !== undefined) {
+    out.rewards_categories = parseRewardsCategories(raw.rewards_categories)
+  } else if (out.rewards_category !== undefined) {
+    if (out.rewards_category === 'all') {
+      out.rewards_categories = []
+    } else if (out.rewards_category === 'food_and_drink') {
+      out.rewards_categories = ['coffee_and_bakery', 'dining']
+    } else {
+      out.rewards_categories = [out.rewards_category]
+    }
+  }
   if (raw.rewards_city !== undefined) {
     out.rewards_city = parseSafeString(raw.rewards_city, 'rewards_city', 60)
   }
@@ -746,6 +895,17 @@ export function parseUiViewStatePayload(raw: unknown): UiViewStatePayload {
       throw new Error('ui_state frame: invalid rewards_location_source')
     }
     out.rewards_location_source = raw.rewards_location_source as RewardsLocationSource
+  }
+  if (raw.rewards_location_grant_id !== undefined) {
+    out.rewards_location_grant_id = parseBoundedInt(
+      raw.rewards_location_grant_id,
+      'rewards_location_grant_id',
+      1,
+      1_000_000,
+    )
+  }
+  if (raw.rewards_origin_coords !== undefined) {
+    out.rewards_origin_coords = parseRewardsOriginCoords(raw.rewards_origin_coords)
   }
   if (raw.rewards_travel_mode !== undefined) {
     if (
@@ -789,11 +949,42 @@ export function parseUiViewStatePayload(raw: unknown): UiViewStatePayload {
   if (raw.rewards_itinerary_legs !== undefined) {
     out.rewards_itinerary_legs = parseRewardsItineraryLegs(raw.rewards_itinerary_legs)
   }
+  if (raw.rewards_arrival_leg !== undefined) {
+    out.rewards_arrival_leg = parseRewardsArrivalLeg(raw.rewards_arrival_leg)
+  }
   if (raw.rewards_weather !== undefined) {
     out.rewards_weather = parseRewardsWeather(raw.rewards_weather)
   }
   if (raw.maps_sources !== undefined) {
     out.maps_sources = parseMapsSources(raw.maps_sources)
+  }
+
+  // Cross-field privacy & grant correlation invariants matching ui_view_state.schema.json.
+  if (out.rewards_location_source === 'browser') {
+    if (out.rewards_location_grant_id === undefined) {
+      throw new Error(
+        'ui_state frame: browser rewards_location_source requires rewards_location_grant_id',
+      )
+    }
+    if (out.rewards_origin_coords !== undefined) {
+      throw new Error(
+        'ui_state frame: rewards_origin_coords is forbidden when rewards_location_source is browser',
+      )
+    }
+  } else if (out.rewards_location_grant_id !== undefined) {
+    throw new Error(
+      'ui_state frame: rewards_location_grant_id is only permitted when rewards_location_source is browser',
+    )
+  }
+  if (out.rewards_origin_coords !== undefined && out.rewards_location_source === undefined) {
+    throw new Error(
+      'ui_state frame: rewards_origin_coords requires explicit non-browser rewards_location_source',
+    )
+  }
+  if (out.rewards_arrival_leg !== undefined && out.rewards_location_source === undefined) {
+    throw new Error(
+      'ui_state frame: rewards_arrival_leg requires explicit rewards_location_source',
+    )
   }
 
   return out
@@ -936,6 +1127,17 @@ export function serializeClientMsg(msg: ClientMsg): string {
     if (typeof msg.lastUiSeq === 'number' && Number.isFinite(msg.lastUiSeq) && msg.lastUiSeq >= 0) {
       startPayload.lastUiSeq = Math.trunc(msg.lastUiSeq)
     }
+    if (msg.clientVersion !== undefined) {
+      if (
+        typeof msg.clientVersion !== 'number' ||
+        !Number.isInteger(msg.clientVersion) ||
+        msg.clientVersion < 1 ||
+        msg.clientVersion > 100
+      ) {
+        throw new Error('start frame: invalid clientVersion')
+      }
+      startPayload.clientVersion = msg.clientVersion
+    }
     return JSON.stringify(startPayload)
   }
   if (msg.type === 'audio') {
@@ -964,6 +1166,19 @@ export function serializeClientMsg(msg: ClientMsg): string {
     if (!bothNull && !bothNumbers) {
       throw new Error('location frame: lat and lng must both be valid coordinates or both be null')
     }
+    if (bothNull && msg.grantId !== undefined && msg.grantId !== null) {
+      throw new Error('location frame: grantId must be null or omitted when clearing location')
+    }
+    if (bothNumbers && msg.grantId !== undefined) {
+      if (
+        typeof msg.grantId !== 'number' ||
+        !Number.isInteger(msg.grantId) ||
+        msg.grantId < 1 ||
+        msg.grantId > 1_000_000
+      ) {
+        throw new Error('location frame: invalid grantId')
+      }
+    }
     const locPayload: Record<string, unknown> = {
       type: 'location',
       lat: msg.lat,
@@ -971,6 +1186,9 @@ export function serializeClientMsg(msg: ClientMsg): string {
     }
     if (typeof msg.resetOverride === 'boolean') {
       locPayload.resetOverride = msg.resetOverride
+    }
+    if (bothNumbers && typeof msg.grantId === 'number') {
+      locPayload.grantId = msg.grantId
     }
     return JSON.stringify(locPayload)
   }

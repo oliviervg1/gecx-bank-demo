@@ -5,7 +5,7 @@ Responsibilities:
    `realtimeInput.variables` on new sessions (skipping variable re-seeding on
    verified resumed sessions), then emit `ServerReady(sessionId=...)`.
 2. Relay browser `audio`, `text`, and opt-in `location` frames to `BidiRunSession`
-   `realtimeInput`: `location` updates round coordinates to 4 decimals (~11 m),
+   `realtimeInput`: `location` updates quantize coordinates directly to 3 decimals (~110 m, exact Decimal half-up),
    enforce a strict throttle interval across active updates with a TaskGroup-managed
    coalesced flush loop that preserves consistent FIFO ordering for both `audio`
    and `text`, persist opaque `clear_override_id` reset tokens immediately on
@@ -47,6 +47,7 @@ from typing import Any, Literal, Protocol
 
 from jsonschema.validators import validator_for
 
+from .maps_static_url import _quantize_coord_3dp
 from .protocol import (
     MAX_CLIENT_FRAME_BYTES,
     AudioFrame,
@@ -81,6 +82,10 @@ SILENCE_100MS_16KHZ_BYTES = b"\x00" * 3200
 SILENCE_100MS_16KHZ_B64 = base64.b64encode(SILENCE_100MS_16KHZ_BYTES).decode("ascii")
 
 MAX_MALFORMED_CLIENT_FRAMES = 5
+MIN_CLIENT_VERSION = 2
+OUTDATED_CLIENT_MESSAGE = (
+    "A newer version of Cloudbank is available. Reload the page to continue."
+)
 
 _SHARED_DIR = Path(__file__).resolve().parents[3] / "shared"
 _UI_VIEW_SCHEMA_PATH = _SHARED_DIR / "ui_view_state.schema.json"
@@ -94,6 +99,18 @@ _UI_INT_FIELDS = frozenset(
         "custom_target_pence",
         "monthly_overpayment_pence",
         "lump_sum_overpayment_pence",
+        "rewards_location_grant_id",
+    }
+)
+_CANONICAL_REWARDS_CATEGORIES = frozenset(
+    {
+        "coffee_and_bakery",
+        "dining",
+        "food_markets",
+        "shops",
+        "florists",
+        "wellness",
+        "activities",
     }
 )
 
@@ -783,24 +800,53 @@ def _normalize_rewards_items(raw_items: Any) -> dict[str, dict[str, Any]] | None
     return normalized
 
 
+def _normalize_rewards_leg(raw_leg: Any) -> dict[str, Any] | None:
+    if not isinstance(raw_leg, dict):
+        return None
+    leg: dict[str, Any] = {}
+    for k, v in raw_leg.items():
+        if k in ("distance_meters", "duration_minutes"):
+            coerced = _coerce_exact_int(v)
+            if coerced is None:
+                return None
+            leg[k] = coerced
+        else:
+            leg[k] = v
+    return leg
+
+
 def _normalize_rewards_itinerary_legs(raw_legs: Any) -> list[dict[str, Any]] | None:
     if not isinstance(raw_legs, list):
         return None
     normalized: list[dict[str, Any]] = []
     for raw_leg in raw_legs:
-        if not isinstance(raw_leg, dict):
+        leg = _normalize_rewards_leg(raw_leg)
+        if leg is None:
             return None
-        leg: dict[str, Any] = {}
-        for k, v in raw_leg.items():
-            if k in ("distance_meters", "duration_minutes"):
-                coerced = _coerce_exact_int(v)
-                if coerced is None:
-                    return None
-                leg[k] = coerced
-            else:
-                leg[k] = v
         normalized.append(leg)
     return normalized
+
+
+def _normalize_rewards_arrival_leg(raw_leg: Any) -> dict[str, Any] | None:
+    return _normalize_rewards_leg(raw_leg)
+
+
+def _normalize_rewards_origin_coords(raw_coords: Any) -> dict[str, float] | None:
+    if not isinstance(raw_coords, dict) or set(raw_coords.keys()) != {"lat", "lng"}:
+        return None
+    raw_lat = raw_coords.get("lat")
+    raw_lng = raw_coords.get("lng")
+    if isinstance(raw_lat, bool) or isinstance(raw_lng, bool):
+        return None
+    if not isinstance(raw_lat, (int, float)) or not isinstance(raw_lng, (int, float)):
+        return None
+    if isinstance(raw_lat, float) and not math.isfinite(raw_lat):
+        return None
+    if isinstance(raw_lng, float) and not math.isfinite(raw_lng):
+        return None
+    if raw_lat < -90 or raw_lat > 90 or raw_lng < -180 or raw_lng > 180:
+        return None
+    return {"lat": float(raw_lat), "lng": float(raw_lng)}
 
 
 def _normalize_rewards_weather(raw_weather: Any) -> dict[str, Any] | None:
@@ -861,6 +907,16 @@ def _normalize_ui_view_state(raw: Any) -> tuple[int, dict[str, Any]] | None:
             if norm_legs is None:
                 return None
             cleaned[key] = norm_legs
+        elif key == "rewards_arrival_leg":
+            norm_arrival = _normalize_rewards_arrival_leg(val)
+            if norm_arrival is None:
+                return None
+            cleaned[key] = norm_arrival
+        elif key == "rewards_origin_coords":
+            norm_origin = _normalize_rewards_origin_coords(val)
+            if norm_origin is None:
+                return None
+            cleaned[key] = norm_origin
         elif key == "rewards_weather":
             norm_weather = _normalize_rewards_weather(val)
             if norm_weather is None:
@@ -873,6 +929,17 @@ def _normalize_ui_view_state(raw: Any) -> tuple[int, dict[str, Any]] | None:
         else:
             cleaned[key] = val
     cleaned["seq"] = seq_int
+
+    if "rewards_categories" not in cleaned and isinstance(
+        cleaned.get("rewards_category"), str
+    ):
+        legacy_cat = cleaned["rewards_category"]
+        if legacy_cat == "all":
+            cleaned["rewards_categories"] = []
+        elif legacy_cat == "food_and_drink":
+            cleaned["rewards_categories"] = ["coffee_and_bakery", "dining"]
+        elif legacy_cat in _CANONICAL_REWARDS_CATEGORIES:
+            cleaned["rewards_categories"] = [legacy_cat]
 
     if not _ui_view_validator().is_valid(cleaned):
         log.warning("dropping schema-invalid ui_view_state payload")
@@ -922,7 +989,9 @@ class Relay:
     )
     _last_location_send_monotonic: float | None = field(default=None, init=False)
     _last_clear_override_id: str | None = field(default=None, init=False)
-    _pending_location: tuple[float, float] | None = field(default=None, init=False)
+    _pending_location: tuple[float, float, int | None] | None = field(
+        default=None, init=False
+    )
     _pending_location_event: asyncio.Event = field(default_factory=asyncio.Event, init=False)
     _pending_turn_frames: collections.deque[dict[str, Any]] = field(
         default_factory=collections.deque, init=False
@@ -938,6 +1007,17 @@ class Relay:
                 task.cancel()
 
     async def run(self, *, start: ClientStart) -> None:
+        if start.clientVersion is None or start.clientVersion < MIN_CLIENT_VERSION:
+            self.ended_cleanly = True
+            await self.browser.send_text(
+                serialize_server_msg(
+                    ServerSessionExpired(message=OUTDATED_CLIENT_MESSAGE)
+                )
+            )
+            await self.browser.close(code=1008)
+            await self.upstream.close()
+            return
+
         now = time.monotonic()
         self._closing = asyncio.Event()
         self._tasks = []
@@ -1185,6 +1265,7 @@ class Relay:
         self,
         rounded_lat: float,
         rounded_lng: float,
+        grant_id: int | None,
         now: float,
     ) -> None:
         loc_payload: dict[str, Any] = {
@@ -1194,6 +1275,8 @@ class Relay:
         }
         if self._last_clear_override_id is not None:
             loc_payload["clear_override_id"] = self._last_clear_override_id
+        if grant_id is not None:
+            loc_payload["grant_id"] = grant_id
 
         self._last_location_send_monotonic = now
         await self._send_upstream(
@@ -1240,10 +1323,12 @@ class Relay:
                     < self.location_throttle_seconds
                 ):
                     continue
-                rounded_lat, rounded_lng = self._pending_location
+                rounded_lat, rounded_lng, grant_id = self._pending_location
                 self._pending_location = None
                 self._pending_location_event.clear()
-                await self._send_rounded_location_locked(rounded_lat, rounded_lng, now)
+                await self._send_rounded_location_locked(
+                    rounded_lat, rounded_lng, grant_id, now
+                )
 
     async def _handle_client_location(self, msg: ClientLocation) -> None:
         """Forward privacy-rounded browser geolocation or immediate revocation upstream."""
@@ -1268,24 +1353,25 @@ class Relay:
             if msg.resetOverride:
                 self._set_clear_override_id(str(uuid.uuid4()))
 
-            rounded_lat = round(float(msg.lat), 4)
-            rounded_lng = round(float(msg.lng), 4)
-            if rounded_lat == 0.0:
-                rounded_lat = 0.0
-            if rounded_lng == 0.0:
-                rounded_lng = 0.0
+            grant_id = (
+                _coerce_exact_int(msg.grantId) if msg.grantId is not None else None
+            )
+            rounded_lat = _quantize_coord_3dp(float(msg.lat))
+            rounded_lng = _quantize_coord_3dp(float(msg.lng))
 
             now = _location_monotonic()
             if self._last_location_send_monotonic is not None:
                 elapsed = now - self._last_location_send_monotonic
                 if elapsed < self.location_throttle_seconds:
-                    self._pending_location = (rounded_lat, rounded_lng)
+                    self._pending_location = (rounded_lat, rounded_lng, grant_id)
                     self._pending_location_event.set()
                     return
 
             self._pending_location = None
             self._pending_location_event.clear()
-            await self._send_rounded_location_locked(rounded_lat, rounded_lng, now)
+            await self._send_rounded_location_locked(
+                rounded_lat, rounded_lng, grant_id, now
+            )
 
     async def _pump_upstream_to_browser(self) -> None:
         try:

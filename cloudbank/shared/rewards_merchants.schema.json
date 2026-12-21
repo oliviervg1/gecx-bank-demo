@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://cloudbank.example.com/schemas/rewards_merchants.schema.json",
   "title": "RewardsMerchantsCatalog",
-  "description": "Single swappable participating merchant catalogue for Cloudbank Local Rewards and Weekend High Street Champion itineraries.",
+  "description": "Single swappable participating merchant catalogue for Cloudbank Local Rewards and Weekend High Street Champion itineraries. Committed sample_demo merchant coordinates are 4-decimal-place WGS-84 postcode centroids regenerated from the ONS Postcode Directory (ONSPD, August 2026 release via Postcodes.io, Open Government Licence v3.0; terminated postcodes resolved via ONSPD terminated_postcodes).",
   "type": "object",
   "additionalProperties": false,
   "required": ["catalog_mode", "cities", "merchants"],
@@ -104,7 +104,6 @@
           "lng",
           "category",
           "offer_title",
-          "discount_pct",
           "typical_spend_pence",
           "fallback_hours_by_day",
           "indoor",
@@ -139,16 +138,52 @@
           },
           "category": {
             "type": "string",
-            "enum": ["food_and_drink", "florists", "shops", "activities"]
+            "enum": [
+              "coffee_and_bakery",
+              "dining",
+              "food_markets",
+              "shops",
+              "florists",
+              "wellness",
+              "activities"
+            ]
           },
           "offer_title": {
-            "description": "Rate-neutral description of what the offer applies to (composed with discount_pct at display and speech time).",
+            "description": "Rate-neutral description of what the offer applies to (composed with reward variant at display and speech time).",
             "$ref": "#/definitions/safeString80"
+          },
+          "reward_type": {
+            "type": "string",
+            "enum": [
+              "percentage_off",
+              "cashback",
+              "fixed_off",
+              "free_perk",
+              "two_for_one"
+            ]
           },
           "discount_pct": {
             "type": "integer",
             "minimum": 1,
             "maximum": 50
+          },
+          "discount_pence": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 50000
+          },
+          "min_spend_pence": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 100000
+          },
+          "reward_badge": {
+            "$ref": "#/definitions/safeString40"
+          },
+          "estimated_saving_pence": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 50000
           },
           "typical_spend_pence": {
             "type": "integer",
@@ -171,7 +206,77 @@
             "type": "string",
             "enum": ["morning", "late_morning", "lunch", "afternoon"]
           }
-        }
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "reward_type": { "const": "percentage_off" }
+            },
+            "required": ["discount_pct"],
+            "not": {
+              "anyOf": [
+                { "required": ["discount_pence"] },
+                { "required": ["min_spend_pence"] },
+                { "required": ["reward_badge"] },
+                { "required": ["estimated_saving_pence"] }
+              ]
+            }
+          },
+          {
+            "properties": {
+              "reward_type": { "const": "cashback" }
+            },
+            "required": ["reward_type", "discount_pct"],
+            "not": {
+              "anyOf": [
+                { "required": ["discount_pence"] },
+                { "required": ["min_spend_pence"] },
+                { "required": ["reward_badge"] },
+                { "required": ["estimated_saving_pence"] }
+              ]
+            }
+          },
+          {
+            "properties": {
+              "reward_type": { "const": "fixed_off" }
+            },
+            "required": ["reward_type", "discount_pence"],
+            "not": {
+              "anyOf": [
+                { "required": ["discount_pct"] },
+                { "required": ["reward_badge"] },
+                { "required": ["estimated_saving_pence"] }
+              ]
+            }
+          },
+          {
+            "properties": {
+              "reward_type": { "const": "free_perk" }
+            },
+            "required": ["reward_type", "reward_badge", "estimated_saving_pence"],
+            "not": {
+              "anyOf": [
+                { "required": ["discount_pct"] },
+                { "required": ["discount_pence"] },
+                { "required": ["min_spend_pence"] }
+              ]
+            }
+          },
+          {
+            "properties": {
+              "reward_type": { "const": "two_for_one" }
+            },
+            "required": ["reward_type", "estimated_saving_pence"],
+            "not": {
+              "anyOf": [
+                { "required": ["discount_pct"] },
+                { "required": ["discount_pence"] },
+                { "required": ["min_spend_pence"] },
+                { "required": ["reward_badge"] }
+              ]
+            }
+          }
+        ]
       }
     }
   }
