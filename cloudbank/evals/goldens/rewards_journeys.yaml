@@ -206,7 +206,7 @@ conversations:
           - "# silent"
           - "Here is your local high street walking plan for Saturday in Manchester:\n- Stop 1: Siop Shop (Free doughnut with any speciality coffee, open 10am to 4pm), a 5-minute walk from Northern Quarter, Manchester.\n- Stop 2: Ancoats General Store (10% off local deli provisions and craft drinks, open 8am to 9:30pm), a 4-minute walk from Siop Shop.\n- Stop 3: Evelyn's Cafe Bar (15% off brunch and lunch dishes, open 9am to 10:30pm), a 5-minute walk from Ancoats General Store.\n- Stop 4: Form Pilates Studio (15% cashback on reformer pilates and recovery sessions, open 8am to 5pm), a 6-minute walk from Evelyn's Cafe Bar.\n\nAcross typical spend, you can save around £13.80 in total. Walking between stops takes 15 minutes in total, separate from getting to Stop 1. Saturday weather is forecast as light showers with a high around 11 degrees Celsius (65% rain chance). All stops on this route are indoors if showers arrive. This uses Google Maps data; source links are in the Rewards panel."
 
-      - user: "What about cafes and florists near BS8 4AA this Saturday?"
+      - user: "What local offers do you have for cafes and florists near BS8 4AA this Saturday?"
         tool_calls:
           - action: assist_rewards
             args:
