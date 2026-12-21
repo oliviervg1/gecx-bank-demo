@@ -33,6 +33,17 @@ async function expectZeroAxeViolations(page: Page, contextLabel: string): Promis
   expect(summary, `Expected 0 WCAG 2.1 AA violations on ${contextLabel}`).toEqual([])
 }
 
+async function expectNoDesktopDocumentOverflow(page: Page, contextLabel: string): Promise<void> {
+  const { scrollHeight, innerHeight } = await page.evaluate(() => ({
+    scrollHeight: document.documentElement.scrollHeight,
+    innerHeight: window.innerHeight,
+  }))
+  expect(
+    scrollHeight,
+    `Expected no outer document scroll overflow on ${contextLabel} (scrollHeight=${scrollHeight}, innerHeight=${innerHeight})`,
+  ).toBeLessThanOrEqual(innerHeight)
+}
+
 test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
   test('syncs Tier 1 ui_view_state, numerical screen/speech parity, live announcements, sandboxed search chips, and GoAway resume', async ({
     page,
@@ -454,6 +465,7 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     const primaryNav = page.getByRole('navigation', { name: 'Primary banking navigation' })
 
     // 1. Home (including Spacebar shortcut toggle On and Off for WCAG 2.5.3 Label in Name)
+    await expectNoDesktopDocumentOverflow(page, 'Split Workbench - Home (Chloe)')
     await expectZeroAxeViolations(page, 'Split Workbench - Home (Chloe)')
     const spacebarToggle = page.getByTestId('spacebar-shortcut-toggle')
     await spacebarToggle.click()
@@ -465,6 +477,7 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     // 2. Spending: Overview, Subscriptions, 3-Month Trend SVG chart, and Category Drilldown SVG chart
     await primaryNav.getByRole('button', { name: 'Spending' }).click()
     await expect(page.getByRole('heading', { name: 'Spending' })).toBeVisible()
+    await expectNoDesktopDocumentOverflow(page, 'Split Workbench - Spending Overview')
     await expectZeroAxeViolations(page, 'Split Workbench - Spending Overview')
 
     await page.getByRole('tab', { name: 'Subscriptions' }).click()
@@ -485,11 +498,13 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     // 3. Savings
     await primaryNav.getByRole('button', { name: 'Savings' }).click()
     await expect(page.getByRole('heading', { name: 'Home Emergency Pot' })).toBeVisible()
+    await expectNoDesktopDocumentOverflow(page, 'Split Workbench - Savings')
     await expectZeroAxeViolations(page, 'Split Workbench - Savings')
 
     // 4. Mortgage (Homeowner Chloe: Overview, Overpay, Fixed Rates + Renter Tom)
     await primaryNav.getByRole('button', { name: 'Mortgage' }).click()
     await expect(page.getByRole('heading', { name: 'Your Mortgage' })).toBeVisible()
+    await expectNoDesktopDocumentOverflow(page, 'Split Workbench - Mortgage Overview (Homeowner)')
     await expectZeroAxeViolations(page, 'Split Workbench - Mortgage Overview (Homeowner)')
 
     await page.getByRole('tab', { name: 'Overpay' }).click()
@@ -509,14 +524,17 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     // 5. Rewards (Nearby Offers + Weekend Itinerary)
     await primaryNav.getByRole('button', { name: 'Rewards' }).click()
     await expect(page.getByRole('heading', { name: 'Local Rewards' })).toBeVisible()
+    await expectNoDesktopDocumentOverflow(page, 'Split Workbench - Rewards Nearby Offers')
     await expectZeroAxeViolations(page, 'Split Workbench - Rewards Nearby Offers')
     await page.getByRole('tab', { name: 'Weekend Itinerary' }).click()
     await expect(page.getByTestId('rewards-itinerary-panel')).toBeVisible()
+    await expectNoDesktopDocumentOverflow(page, 'Split Workbench - Rewards Weekend Itinerary')
     await expectZeroAxeViolations(page, 'Split Workbench - Rewards Weekend Itinerary')
 
     // 6. Profile (including live Toast)
     await primaryNav.getByRole('button', { name: 'Profile' }).click()
     await expect(page.getByRole('heading', { name: 'Tom Harding' })).toBeVisible()
+    await expectNoDesktopDocumentOverflow(page, 'Split Workbench - Profile')
     await page.getByRole('button', { name: 'Freeze card' }).click()
     await expect(page.locator('[data-toast]')).toBeVisible()
     await expectZeroAxeViolations(page, 'Split Workbench - Profile with Active Toast')

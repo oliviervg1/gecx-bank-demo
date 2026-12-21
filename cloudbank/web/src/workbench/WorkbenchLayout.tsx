@@ -120,7 +120,7 @@ export function WorkbenchLayout({ bankingContent }: Props) {
 
   if (viewMode === 'mobile') {
     return (
-      <div className="min-h-dvh bg-brand-bg flex flex-col">
+      <div className="relative min-h-dvh bg-brand-bg flex flex-col">
         {skipAndAnnouncer}
 
         <nav
@@ -178,7 +178,7 @@ export function WorkbenchLayout({ bankingContent }: Props) {
               <ConciergePanel headingLevel="h1" />
             </div>
           ) : (
-            <div className="h-full overflow-y-auto px-4">{bankingContent}</div>
+            <div className="relative h-full overflow-y-auto px-4">{bankingContent}</div>
           )}
         </PhoneFrame>
       </div>
@@ -186,7 +186,7 @@ export function WorkbenchLayout({ bankingContent }: Props) {
   }
 
   return (
-    <div className="min-h-dvh md:h-dvh md:min-h-[36rem] flex flex-col bg-brand-bg text-brand-text md:overflow-hidden">
+    <div className="relative min-h-dvh md:h-dvh md:min-h-[36rem] flex flex-col bg-brand-bg text-brand-text md:overflow-hidden">
       {skipAndAnnouncer}
 
       {/* Clean Executive Top Header Bar */}
@@ -312,7 +312,7 @@ export function WorkbenchLayout({ bankingContent }: Props) {
               'flex-col h-full min-h-0 bg-white border border-brand-divider rounded-xl overflow-hidden'
             }
           >
-            <div className="flex-1 min-h-0 overflow-y-auto px-5">{bankingContent}</div>
+            <div className="relative flex-1 min-h-0 overflow-y-auto px-5">{bankingContent}</div>
             <TabBar />
           </section>
 

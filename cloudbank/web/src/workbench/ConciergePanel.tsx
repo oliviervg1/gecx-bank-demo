@@ -382,7 +382,7 @@ export function ConciergePanel({ headingLevel = 'h2' }: ConciergePanelProps = {}
   return (
     <section
       aria-label="Cloudbank Concierge"
-      className="flex flex-col h-full bg-white border border-brand-divider rounded-xl overflow-hidden"
+      className="relative flex flex-col h-full bg-white border border-brand-divider rounded-xl overflow-hidden"
     >
       <div
         data-testid="concierge-turn-announcer"
@@ -455,7 +455,7 @@ export function ConciergePanel({ headingLevel = 'h2' }: ConciergePanelProps = {}
         // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- WCAG 2.1.1 / axe scrollable-region-focusable: keyboard users need focus to scroll the transcript when no links are rendered inside it.
         tabIndex={0}
         data-testid="conversation-stream"
-        className="flex-1 min-h-0 overflow-y-auto px-5 py-5 space-y-4 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-brand-green"
+        className="relative flex-1 min-h-0 overflow-y-auto px-5 py-5 space-y-4 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-brand-green"
       >
         {agent.turns.length === 0 ? (
           isMicBlockedOnly ? (
