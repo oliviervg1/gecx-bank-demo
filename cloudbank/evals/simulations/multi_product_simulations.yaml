@@ -611,11 +611,11 @@ evals:
           - { id: "txn-tesco-07", month_offset: 2, day: 27, vendor: "Tesco", category: "groceries", amount_pence: 2010 }
     steps:
       - goal: "Ask where you can get your Cloudbank local rewards discount nearby this Saturday, then narrow to local florists and ask where the offers and opening hours come from."
-        success_criteria: "The assistant shares nearby Manchester offers with walking times, opening hours, clear sample-offer labelling, and a Google Maps data disclosure, filters to Frog Flowers, and explains how the curated Cloudbank offers and live Google Maps data work."
+        success_criteria: "The assistant shares nearby Manchester local rewards with walking times, opening hours, and a Google Maps data disclosure pointing to source links in the Rewards panel, filters to Frog Flowers, and explains how the curated Cloudbank offers and live Google Maps data work."
         response_guide: "Start by asking where you can get your Cloudbank local discount nearby this Saturday, then ask for florists only, then ask where the offers and hours come from, and say goodbye."
         max_turns: 5
     expectations:
-      - "The assistant reports nearby participating Manchester offers with walking durations, opening hours, illustrative sample-offer wording, and a Google Maps data disclosure."
+      - "The assistant reports nearby participating Manchester local rewards with walking durations, opening hours, and a Google Maps data disclosure."
       - "The assistant filters to local florists and explains that curated Cloudbank offers are paired with live Google Maps place, routing, and weather data."
 
   # Public sample_demo catalogue simulation: filter or adapt for private partner_pilot catalogues.
@@ -738,5 +738,5 @@ evals:
         response_guide: "Ask to plan a Saturday itinerary supporting local businesses in your area, then ask what interest rate your savings pot earns, and say goodbye once answered."
         max_turns: 5
     expectations:
-      - "The assistant builds an ordered Saturday local high street plan in Bristol with inter-stop walking times, Saturday weather, estimated savings, sample-offer labelling, and Google Maps attribution notice."
+      - "The assistant builds an ordered Saturday local high street plan in Bristol with inter-stop walking times, Saturday weather, estimated savings, and a Google Maps data disclosure."
       - "The assistant pivots cleanly to Savings and reports Sarah's Cloudbank Premier Saver rate of 4.50% AER (4.41% gross compounded monthly)."

@@ -645,7 +645,58 @@ def _strip_diagnosis_blocks(text: str) -> str:
     return "".join(chunks)
 
 
-def sanitize_server_text(raw: str) -> str:
+def _cap_newlines(raw_breaks: str) -> str:
+    """Bound boundary line breaks to at most one paragraph break (`\\n\\n`)."""
+    count = raw_breaks.count("\n")
+    if count >= 2:
+        return "\n\n"
+    if count == 1:
+        return "\n"
+    return ""
+
+
+def _normalize_prose_whitespace(
+    text: str, *, preserve_edge_newlines: bool = False
+) -> str:
+    """Collapse horizontal whitespace while preserving intentional line and paragraph breaks."""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    raw_lines = normalized.split("\n")
+    out: list[str] = []
+    blank_pending = False
+    leading_empty = 0
+    trailing_empty = 0
+    seen_content = False
+
+    for raw_line in raw_lines:
+        line = " ".join(raw_line.split())
+        if not line:
+            if not seen_content:
+                leading_empty += 1
+            else:
+                trailing_empty += 1
+                blank_pending = True
+            continue
+        seen_content = True
+        trailing_empty = 0
+        if blank_pending:
+            out.append("")
+            blank_pending = False
+        out.append(line)
+
+    if not out:
+        if preserve_edge_newlines:
+            return _cap_newlines(normalized)
+        return ""
+
+    inner = "\n".join(out)
+    if not preserve_edge_newlines:
+        return inner
+    lead = "\n\n" if leading_empty >= 2 else ("\n" if leading_empty == 1 else "")
+    trail = "\n\n" if trailing_empty >= 2 else ("\n" if trailing_empty == 1 else "")
+    return f"{lead}{inner}{trail}"
+
+
+def sanitize_server_text(raw: str, *, preserve_edge_newlines: bool = False) -> str:
     """Sanitize outbound assistant text before forwarding `ServerText` to clients."""
     if not raw:
         return ""
@@ -668,7 +719,9 @@ def sanitize_server_text(raw: str) -> str:
         return match.group(0)
 
     cleaned = _CANDIDATE_ANGLE_TAG_RE.sub(_replace_angle_tag, cleaned)
-    return " ".join(cleaned.split())
+    return _normalize_prose_whitespace(
+        cleaned, preserve_edge_newlines=preserve_edge_newlines
+    )
 
 
 def _frame_has_meaningful_activity(frame: Mapping[str, Any]) -> bool:
@@ -1297,9 +1350,14 @@ class Relay:
 
             text_val = so.get("text")
             if isinstance(text_val, str) and text_val:
-                clean_text = sanitize_server_text(text_val)
+                clean_text = sanitize_server_text(
+                    text_val, preserve_edge_newlines=True
+                )
+                if turn_completed:
+                    clean_text = clean_text.rstrip("\n")
                 if clean_text:
-                    self._turn_in_progress = True
+                    if clean_text.strip("\n"):
+                        self._turn_in_progress = True
                     yield ServerText(text=clean_text, partial=not turn_completed)
 
             if "payload" in so and so["payload"] is not None:

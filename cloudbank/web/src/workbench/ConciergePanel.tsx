@@ -15,10 +15,10 @@ import {
   type ServerSearchSuggestionsMsg,
 } from '../agent/protocol'
 import type { SessionPhase } from '../agent/sessionMachine'
-import { MapsSourcesList } from '../components/MapsSourcesList'
 import type { CustomerSnapshot } from '../data/fixture'
 import { useFixture } from '../data/useFixture'
 import { prefersReducedMotion } from '../util/motion'
+import { parseAssistantMessageBlocks } from './messageFormatting'
 
 export function buildStarterPrompts(fixture: CustomerSnapshot): string[] {
   const { mortgage, savings } = fixture.accounts
@@ -239,6 +239,44 @@ function SearchSuggestionsBlock({
   )
 }
 
+function FormattedAssistantMessage({ text }: { text: string }) {
+  const blocks = useMemo(() => parseAssistantMessageBlocks(text), [text])
+  if (blocks.length === 0) return null
+
+  return (
+    <div className="space-y-2.5" data-testid="assistant-formatted-content">
+      {blocks.map((block, blockIdx) =>
+        block.kind === 'paragraph' ? (
+          <p key={`p-${blockIdx}`} className="m-0">
+            {block.text}
+          </p>
+        ) : (
+          <ul key={`ul-${blockIdx}`} className="m-0 p-0 list-none space-y-2">
+            {block.items.map((item, itemIdx) => (
+              <li key={`li-${blockIdx}-${itemIdx}`} className="flex items-start gap-2.5">
+                <span
+                  aria-hidden="true"
+                  className="w-1.5 h-1.5 rounded-full bg-brand-green mt-[0.55rem] shrink-0"
+                />
+                <span className="min-w-0">
+                  {item.lead ? (
+                    <>
+                      <strong className="font-semibold text-brand-text">{item.lead}</strong>
+                      {item.body ? (item.body.startsWith('(') ? ` ${item.body}` : ` · ${item.body}`) : ''}
+                    </>
+                  ) : (
+                    item.body
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ),
+      )}
+    </div>
+  )
+}
+
 interface ConciergePanelProps {
   headingLevel?: 'h1' | 'h2'
 }
@@ -414,8 +452,10 @@ export function ConciergePanel({ headingLevel = 'h2' }: ConciergePanelProps = {}
         aria-label="Conversation transcript"
         aria-live="off"
         aria-busy={isStreaming}
+        // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- WCAG 2.1.1 / axe scrollable-region-focusable: keyboard users need focus to scroll the transcript when no links are rendered inside it.
+        tabIndex={0}
         data-testid="conversation-stream"
-        className="flex-1 min-h-0 overflow-y-auto px-5 py-5 space-y-4"
+        className="flex-1 min-h-0 overflow-y-auto px-5 py-5 space-y-4 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-brand-green"
       >
         {agent.turns.length === 0 ? (
           isMicBlockedOnly ? (
@@ -549,31 +589,25 @@ export function ConciergePanel({ headingLevel = 'h2' }: ConciergePanelProps = {}
                 {turn.text && (
                   <div
                     className={
-                      'max-w-[88%] px-4 py-3 rounded-xl text-[0.90625rem] leading-relaxed ' +
+                      'px-4 py-3.5 rounded-xl text-[0.90625rem] leading-[1.6] ' +
                       (turn.role === 'user'
-                        ? 'bg-brand-green text-white'
-                        : 'bg-[#faf9f6] border border-brand-divider text-brand-text')
+                        ? 'max-w-[88%] bg-brand-green text-white'
+                        : 'max-w-[92%] bg-[#faf9f6] border border-brand-divider text-brand-text')
                     }
                   >
-                    {turn.text}
+                    {turn.role === 'assistant' ? (
+                      <FormattedAssistantMessage text={turn.text} />
+                    ) : (
+                      turn.text
+                    )}
                   </div>
                 )}
 
                 {turn.searchSuggestions && (
-                  <div className="w-full max-w-[88%]">
+                  <div className="w-full max-w-[92%]">
                     <SearchSuggestionsBlock
                       suggestions={turn.searchSuggestions}
                       turnText={turn.text}
-                    />
-                  </div>
-                )}
-
-                {turn.mapsSources && turn.mapsSources.length > 0 && (
-                  <div className="w-full max-w-[88%]">
-                    <MapsSourcesList
-                      sources={turn.mapsSources}
-                      testId="maps-sources-block"
-                      disclosureText="AI responses may use Google Maps data. Review the linked Google Maps sources below."
                     />
                   </div>
                 )}

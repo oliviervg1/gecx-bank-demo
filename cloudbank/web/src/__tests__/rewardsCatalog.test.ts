@@ -87,10 +87,11 @@ describe('rewardsCatalog helpers', () => {
 
     // Active bundle check adapts to whatever catalog_mode and discounts are present
     const activeSummary = formatOfferSummary(REWARDS_CATALOG)
+    expect(activeSummary.toLowerCase()).not.toContain('illustrative')
     if (REWARDS_CATALOG.catalog_mode === 'sample_demo') {
-      expect(activeSummary).toMatch(/^Sample /i)
+      expect(activeSummary).toMatch(/local rewards$/i)
     } else {
-      expect(activeSummary).not.toMatch(/sample/i)
+      expect(activeSummary).toMatch(/partner offers$/i)
     }
   })
 

@@ -30,7 +30,6 @@ export function HomePage() {
   const defaultCityMeta = REWARDS_CATALOG.cities[defaultCitySlug]
   const cityMerchants = getMerchantsForCity(defaultCitySlug)
   const rewardsOfferSummary = formatOfferSummary(REWARDS_CATALOG, cityMerchants)
-  const isSampleRewards = REWARDS_CATALOG.catalog_mode === 'sample_demo'
 
   const thisMonthName = monthNameForOffset(demoDate, 0)
   const savingsProjection = computeSavingsComparison(savings, demoDate, 0, 0)
@@ -260,9 +259,7 @@ export function HomePage() {
               </span>
             </div>
             <div className="mt-2 text-[0.8125rem] text-brand-muted">
-              {isSampleRewards
-                ? 'Illustrative sample offers (not redeemable) at independent local shops, cafes, and florists.'
-                : 'Independent local shops, cafes, florists, and weekend high street plans.'}
+              Local discounts at independent shops, cafes, florists, and weekend high street spots.
             </div>
           </button>
         </li>

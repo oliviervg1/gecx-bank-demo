@@ -139,7 +139,7 @@ conversations:
               day_preference: "saturday"
         agent:
           - "# silent"
-          - "Near Northern Quarter, Manchester, here are illustrative sample Cloudbank offers open for Saturday: UNITOM in Northern Quarter (a 1-minute walk, open 10:00-18:00) for 10% off design books and prints; Evelyn's Cafe Bar in Northern Quarter (a 1-minute walk, open 09:00-22:30) for 10% off brunch and lunch dishes; Frog Flowers in Northern Quarter (a 2-minute walk, open 10:00-17:00) for 10% off seasonal bouquets and plants. This uses Google Maps data, and you can view the Google Maps source links in the conversation panel. Would you like me to turn these into a weekend walking itinerary?"
+          - "Here are your Cloudbank local rewards open near Northern Quarter, Manchester for Saturday:\n- UNITOM (Northern Quarter): 10% off design books and prints, a 1-minute walk, open 10:00-18:00.\n- Evelyn's Cafe Bar (Northern Quarter): 10% off brunch and lunch dishes, a 1-minute walk, open 09:00-22:30.\n- Frog Flowers (Northern Quarter): 10% off seasonal bouquets and plants, a 2-minute walk, open 10:00-17:00.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like me to turn these into a weekend walking itinerary?"
 
       - user: "What about local florists nearby this Saturday?"
         tool_calls:
@@ -148,14 +148,14 @@ conversations:
               query_type: "nearby_offers"
               category: "florists"
               day_preference: "saturday"
-        agent: "Near Northern Quarter, Manchester, here are illustrative sample Cloudbank offers open for Saturday: Frog Flowers in Northern Quarter (a 2-minute walk, open 10:00-17:00) for 10% off seasonal bouquets and plants. This uses Google Maps data, and you can view the Google Maps source links in the conversation panel. Would you like me to turn these into a weekend walking itinerary?"
+        agent: "Here are your Cloudbank local rewards open near Northern Quarter, Manchester for Saturday:\n- Frog Flowers (Northern Quarter): 10% off seasonal bouquets and plants, a 2-minute walk, open 10:00-17:00.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like me to turn these into a weekend walking itinerary?"
 
       - user: "Where do those offers and opening hours come from?"
         tool_calls:
           - action: assist_rewards
             args:
               query_type: "source_info"
-        agent: "The participating local businesses and 10% discounts are illustrative, non-redeemable Cloudbank sample offers for demo purposes across Manchester, Leeds, Bristol, and London. Live walking and driving times, opening hours, and weekend weather come from Google Maps, and you can review the Google Maps source links in the conversation panel."
+        agent: "These 10% Cloudbank local rewards across Manchester, Leeds, Bristol, and London are demo sample partner offers built for this preview. Live walking and driving times, opening hours, and weekend weather come from Google Maps, and you can review the source links in the Rewards panel."
 
       - user: "Thanks, goodbye!"
         tool_calls:
@@ -191,7 +191,7 @@ conversations:
               day_preference: "saturday"
         agent:
           - "# silent"
-          - "Here is a Saturday high street plan in Manchester: Stop 1: Siop Shop (10% off coffee and freshly made doughnuts, open 10:00-16:00); Stop 2: Frog Flowers (10% off seasonal bouquets and plants, open 10:00-17:00), a 4-minute walk from Siop Shop; Stop 3: Evelyn's Cafe Bar (10% off brunch and lunch dishes, open 09:00-22:30), a 1-minute walk from Frog Flowers; Stop 4: HOME Manchester (10% off cinema tickets and gallery shop, open 11:00-22:00), a 21-minute walk from Evelyn's Cafe Bar. Across typical spend, the offers would save around £8.40 in total. Saturday weather is forecast as light showers with a high around 11 degrees Celsius (65% rain chance). All stops on this route are indoors if showers arrive. These use illustrative sample Cloudbank demo offers. This uses Google Maps data, and you can view the Google Maps source links in the conversation panel."
+          - "Here is your local high street plan for Saturday in Manchester:\n- Stop 1: Siop Shop (10% off coffee and freshly made doughnuts, open 10:00-16:00).\n- Stop 2: Frog Flowers (10% off seasonal bouquets and plants, open 10:00-17:00), a 4-minute walk from Siop Shop.\n- Stop 3: Evelyn's Cafe Bar (10% off brunch and lunch dishes, open 09:00-22:30), a 1-minute walk from Frog Flowers.\n- Stop 4: HOME Manchester (10% off cinema tickets and gallery shop, open 11:00-22:00), a 21-minute walk from Evelyn's Cafe Bar.\n\nAcross typical spend, you can save around £8.40 in total. Saturday weather is forecast as light showers with a high around 11 degrees Celsius (65% rain chance). All stops on this route are indoors if showers arrive. This uses Google Maps data; source links are in the Rewards panel."
 
       - user: "What about local offers near BS8 4AA this Saturday?"
         tool_calls:
@@ -200,7 +200,7 @@ conversations:
               query_type: "nearby_offers"
               location_override: "BS8 4AA"
               day_preference: "saturday"
-        agent: "Near BS8 4AA, Bristol, here are illustrative sample Cloudbank offers open for Saturday: Primrose Cafe in Clifton Village (a 1-minute walk, open 08:30-17:30) for 10% off morning coffee and bakes; Bristol Floral Design in Clifton Village (a 2-minute walk, open 09:30-17:00) for 10% off hand-tied bouquets; Heron Books in Clifton Village (a 4-minute walk, open 09:30-17:30) for 10% off fiction and local guides. This uses Google Maps data, and you can view the Google Maps source links in the conversation panel. Would you like me to turn these into a weekend walking itinerary?"
+        agent: "Here are your Cloudbank local rewards open near BS8 4AA, Bristol for Saturday:\n- Primrose Cafe (Clifton Village): 10% off morning coffee and bakes, a 1-minute walk, open 08:30-17:30.\n- Bristol Floral Design (Clifton Village): 10% off hand-tied bouquets, a 2-minute walk, open 09:30-17:00.\n- Heron Books (Clifton Village): 10% off fiction and local guides, a 4-minute walk, open 09:30-17:30.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like me to turn these into a weekend walking itinerary?"
 
       - user: "How much have I spent in total this month?"
         tool_calls:
@@ -233,7 +233,7 @@ conversations:
               day_preference: "saturday"
         agent:
           - "# silent"
-          - "Near LS1 5DL, Leeds, here are illustrative sample Cloudbank offers open for Saturday: Friends of Ham in City Centre (a 3-minute walk, open 12:00-22:30) for 10% off sharing boards and lunch; Laynes in City Centre (a 3-minute walk, open 08:30-16:00) for 10% off speciality coffee and pastries; Leeds Corn Exchange in Call Lane (a 4-minute walk, open 10:00-18:00) for 10% off weekend maker workshops. This uses Google Maps data, and you can view the Google Maps source links in the conversation panel. Would you like me to turn these into a weekend walking itinerary?"
+          - "Here are your Cloudbank local rewards open near LS1 5DL, Leeds for Saturday:\n- Friends of Ham (City Centre): 10% off sharing boards and lunch, a 3-minute walk, open 12:00-22:30.\n- Laynes (City Centre): 10% off speciality coffee and pastries, a 3-minute walk, open 08:30-16:00.\n- Leeds Corn Exchange (Call Lane): 10% off weekend maker workshops, a 4-minute walk, open 10:00-18:00.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like me to turn these into a weekend walking itinerary?"
 
       - user: "Thanks, that is all for now, goodbye."
         tool_calls:
@@ -284,7 +284,7 @@ conversations:
               query_type: "nearby_offers"
               location_override: "W1D 4UB"
               day_preference: "saturday"
-        agent: "Near W1D 4UB, London, here are illustrative sample Cloudbank offers open for Saturday: Algerian Coffee Stores in Soho (a 1-minute walk, open 09:00-19:00) for 10% off coffee beans and espresso; Koya Soho in Soho (a 2-minute walk, open 12:00-22:30) for 10% off handmade udon and small plates; Prince Charles Cinema in Soho (a 3-minute walk, open 11:30-23:00) for 10% off repertory film screenings. This uses Google Maps data, and you can view the Google Maps source links in the conversation panel. Would you like me to turn these into a weekend walking itinerary?"
+        agent: "Here are your Cloudbank local rewards open near W1D 4UB, London for Saturday:\n- Algerian Coffee Stores (Soho): 10% off coffee beans and espresso, a 1-minute walk, open 09:00-19:00.\n- Koya Soho (Soho): 10% off handmade udon and small plates, a 2-minute walk, open 12:00-22:30.\n- Prince Charles Cinema (Soho): 10% off repertory film screenings, a 3-minute walk, open 11:30-23:00.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like me to turn these into a weekend walking itinerary?"
 
       - user: "Check my savings pot summary."
         tool_calls:
@@ -316,7 +316,7 @@ conversations:
               day_preference: "saturday"
         agent:
           - "# silent"
-          - "Near W1D 4UB, London, here are illustrative sample Cloudbank offers open for Saturday: The Common Press in Shoreditch (a 72-minute walk, open 10:00-18:00) for 10% off independent books and gifts. This uses Google Maps data, and you can view the Google Maps source links in the conversation panel. Would you like me to turn these into a weekend walking itinerary?"
+          - "Here are your Cloudbank local rewards open near W1D 4UB, London for Saturday:\n- The Common Press (Shoreditch): 10% off independent books and gifts, a 72-minute walk, open 10:00-18:00.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like me to turn these into a weekend walking itinerary?"
 
       - user: "Check my mortgage summary too."
         tool_calls:
@@ -348,7 +348,7 @@ conversations:
               day_preference: "saturday"
         agent:
           - "# silent"
-          - "Near M1 1AE, Manchester, here are illustrative sample Cloudbank offers open for Saturday: UNITOM in Northern Quarter (a 4-minute walk, open 10:00-18:00) for 10% off design books and prints; Evelyn's Cafe Bar in Northern Quarter (a 5-minute walk, open 09:00-22:30) for 10% off brunch and lunch dishes; Frog Flowers in Northern Quarter (a 5-minute walk, open 10:00-17:00) for 10% off seasonal bouquets and plants. This uses Google Maps data, and you can view the Google Maps source links in the conversation panel. Would you like me to turn these into a weekend walking itinerary?"
+          - "Here are your Cloudbank local rewards open near M1 1AE, Manchester for Saturday:\n- UNITOM (Northern Quarter): 10% off design books and prints, a 4-minute walk, open 10:00-18:00.\n- Evelyn's Cafe Bar (Northern Quarter): 10% off brunch and lunch dishes, a 5-minute walk, open 09:00-22:30.\n- Frog Flowers (Northern Quarter): 10% off seasonal bouquets and plants, a 5-minute walk, open 10:00-17:00.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like me to turn these into a weekend walking itinerary?"
 
       - user: "Thanks, goodbye!"
         tool_calls:

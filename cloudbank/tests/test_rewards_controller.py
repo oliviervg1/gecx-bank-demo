@@ -371,6 +371,8 @@ def test_active_bundle_rewards_contracts_are_catalogue_independent(
         assert state["ui_view_state"]["rewards_sample_offers"] is (
             catalog["catalog_mode"] == "sample_demo"
         )
+        assert "illustrative" not in nearby_txt.lower()
+        assert "conversation panel" not in nearby_txt.lower()
 
         itin = ns["assist_rewards"](
             query_type="weekend_itinerary",
@@ -380,6 +382,8 @@ def test_active_bundle_rewards_contracts_are_catalogue_independent(
         itin_txt = _assert_rewards_envelope(itin, state, ui_view_state_schema)
         assert meta["display_name"] in itin_txt
         assert state["ui_view_state"]["rewards_view"] == "itinerary"
+        assert "illustrative" not in itin_txt.lower()
+        assert "conversation panel" not in itin_txt.lower()
 
         first_merchant = city_merchants[0] if city_merchants else None
         if first_merchant is not None:
@@ -389,14 +393,34 @@ def test_active_bundle_rewards_contracts_are_catalogue_independent(
                 location_override=override,
                 day_preference="saturday",
             )
-            _assert_rewards_envelope(det, state, ui_view_state_schema)
+            det_txt = _assert_rewards_envelope(det, state, ui_view_state_schema)
+            assert "illustrative" not in det_txt.lower()
 
         src = ns["assist_rewards"](query_type="source_info")
         src_txt = _assert_rewards_envelope(src, state, ui_view_state_schema)
+        assert "illustrative" not in src_txt.lower()
+        assert "Rewards panel" in src_txt
+        if state["ui_view_state"].get("maps_sources"):
+            assert "review the source links in the Rewards panel" in src_txt
+        else:
+            assert "when live data is available, source links appear in the Rewards panel" in src_txt
         if catalog["catalog_mode"] == "sample_demo":
             assert "sample" in src_txt.lower()
         else:
             assert "sample" not in src_txt.lower()
+
+    # First-turn source_info (before any live Google Maps call -> empty maps_sources) uses conditional wording.
+    first_src_state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    first_src_ns = load_controller_namespace(
+        "assist_rewards", first_src_state, maps_handler=_recording_maps
+    )
+    first_src_txt = _assert_rewards_envelope(
+        first_src_ns["assist_rewards"](query_type="source_info"),
+        first_src_state,
+        ui_view_state_schema,
+    )
+    assert "when live data is available, source links appear in the Rewards panel" in first_src_txt
+    assert "illustrative" not in first_src_txt.lower()
 
     # Also validate geocode request shape outside try/except!
     geo_state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
@@ -490,7 +514,7 @@ def test_independent_published_maps_mcp_fixture_concurrency_and_ten_sources(
                     "distanceMeters": 320 + cid * 10,
                     "duration": "240s",
                     "attribution": {
-                        "title": f"Google Maps Route {cid}",
+                        "title": f"(53.480000,-2.230000) to (53.48{cid:04d},-2.235000) - Google Maps",
                         "url": f"https://www.google.com/maps/dir/?api=1&travelmode=walking&cid={cid}",
                     },
                 }
@@ -537,6 +561,20 @@ def test_independent_published_maps_mcp_fixture_concurrency_and_ten_sources(
     # All 10 distinct Google Maps sources are retained: 1 geocode + 4 places + 1 arrival + 3 legs + 1 weather!
     assert len(ui["maps_sources"]) == 10
     assert "Google Maps data" in txt
+
+    # Raw coordinate route titles from live Maps MCP are replaced with human-readable arrival & walk labels,
+    # while every original Google Maps directions URI is preserved verbatim.
+    route_sources = [s for s in ui["maps_sources"] if s["kind"] == "route"]
+    assert len(route_sources) == 4
+    assert all(not s["title"].startswith("(") for s in route_sources)
+    assert any(s["title"].startswith("Directions to ") and s["title"].endswith(" - Google Maps") for s in route_sources)
+    walk_titles = [s["title"] for s in route_sources if s["title"].startswith("Walk: ")]
+    assert len(walk_titles) == 3
+    assert all(" to " in t and t.endswith(" - Google Maps") for t in walk_titles)
+    assert all(
+        s["uri"].startswith("https://www.google.com/maps/dir/?api=1&travelmode=walking&cid=")
+        for s in route_sources
+    )
 
     # Follow-up turn reusing persisted spoken override retains the geocode source even if Hop 2 fails!
     ns_fail = _load_synthetic_rewards_ns(
@@ -1414,6 +1452,8 @@ def test_mixed_failures_timeout_privacy_safe_logs_and_explicit_today_itinerary(
         )
     txt = _assert_rewards_envelope(res, state, ui_view_state_schema)
     assert weather_dates == [{"year": 2026, "month": 12, "day": 21}]
+    assert "local high street plan for today in " in txt
+    assert "your today" not in txt.lower()
     assert "Some live Google Maps details could not be loaded" in txt
     assert "typical hours" in txt
     assert "53.4801" not in caplog.text
@@ -1469,8 +1509,23 @@ def test_external_response_wrapper_full_outage_and_itinerary_slot_sorting(
     down_txt = _assert_rewards_envelope(down_res, st_down, ui_view_state_schema)
     assert "unavailable right now" in down_txt
     assert "approximate distances and typical hours" in down_txt
-    assert "listed for Saturday" in down_txt
+    assert "listed near " in down_txt
+    assert "for Saturday:" in down_txt
+    assert "open near " not in down_txt
     assert any("Google Maps MCP calls failed" in rec.message for rec in caplog.records)
+
+    # Full outage merchant_details uses a clean standalone hours sentence (never 'and is typical hours'),
+    # and follow-up source_info with empty maps_sources uses conditional link wording.
+    det_down_res = ns_down["assist_rewards"](
+        query_type="merchant_details", merchant_name="UNITOM", day_preference="today"
+    )
+    det_down_txt = _assert_rewards_envelope(det_down_res, st_down, ui_view_state_schema)
+    assert "Typical hours " in det_down_txt
+    assert "and is typical hours" not in det_down_txt.lower()
+    assert "on today" not in det_down_txt.lower()
+    src_down_res = ns_down["assist_rewards"](query_type="source_info")
+    src_down_txt = _assert_rewards_envelope(src_down_res, st_down, ui_view_state_schema)
+    assert "when live data is available, source links appear in the Rewards panel" in src_down_txt
 
     # F7: Sparse catalogue with 2 morning venues + lunch + afternoon sorts morning venues BEFORE afternoon!
     two_morning_catalog = {

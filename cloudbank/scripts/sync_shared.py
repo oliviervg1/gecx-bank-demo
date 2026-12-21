@@ -91,7 +91,7 @@ _SYNC_EXAMPLE_CURRENT_DATE = "2026-12-21"
 _REWARDS_EXAMPLE_BLOCK_RE = re.compile(
     r"(```tool_code\nassist_rewards\((?P<args>[^\n]*)\)\n```\n```tool_outputs\n)"
     r"(?P<outputs>.*?)"
-    r"(\n```\n\[model\]\n)(?P<spoken>[^\n]+)(\nEnd example)",
+    r"(\n```\n\[model\]\n)(?P<spoken>.*?)(\nEnd example)",
     re.DOTALL,
 )
 

@@ -322,7 +322,7 @@ export function RewardsMap({
       <div className="mt-2 space-y-1 text-[0.75rem] text-brand-muted leading-snug">
         {showIllustrativeStopOrderCaption && (
           <p data-testid="rewards-illustrative-caption">
-            Illustrative stop order. Open Google Maps for walking directions.
+            Suggested stop order. Open Google Maps for walking directions.
           </p>
         )}
         {!useLiveGoogleImg && !showIllustrativeStopOrderCaption && (

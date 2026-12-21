@@ -1850,6 +1850,7 @@ def _parse_route_result(
     fallback_dist_m: int,
     mode_api: str,
     want_polyline: bool,
+    route_label: str = "",
 ) -> dict[str, Any]:
     """Parse published Maps MCP compute_routes; require complete metrics, bounds, and attribution."""
     if isinstance(body, dict):
@@ -1872,6 +1873,15 @@ def _parse_route_result(
                     poly = ""
                     if want_polyline and _is_valid_polyline(route.get("encodedPolyline")):
                         poly = str(route["encodedPolyline"])
+                    raw_title = valid_source["title"]
+                    if route_label and (
+                        raw_title.startswith("(")
+                        or raw_title.lower() == "google maps directions"
+                    ):
+                        valid_source = {
+                            **valid_source,
+                            "title": _safe_ui_text(route_label, 120),
+                        }
                     return {
                         "distance_meters": dist_m,
                         "duration_minutes": dur_min,
@@ -2319,7 +2329,12 @@ def _format_travel_phrase(
 
 def _format_hours_phrase(hours_text: str, hours_status: str, day_label: str = "") -> str:
     """Format spoken hours clearly distinguishing live-verified vs typical/unconfirmed hours."""
-    day_suffix = f" on {day_label}" if day_label else ""
+    if not day_label:
+        day_suffix = ""
+    elif day_label == "today":
+        day_suffix = " today"
+    else:
+        day_suffix = f" on {day_label}"
     if hours_status == "closed":
         return f"closed{day_suffix}"
     if hours_status == "verified":
@@ -2331,7 +2346,7 @@ def _maps_disclosure(has_sources: bool) -> str:
     """Return concise voice attribution disclosure whenever Google Maps data supported the turn."""
     if not has_sources:
         return ""
-    return " This uses Google Maps data, and you can view the Google Maps source links in the conversation panel."
+    return " This uses Google Maps data; source links are in the Rewards panel."
 
 
 # ---------------------------------------------------------------------------
@@ -2403,20 +2418,30 @@ def _handle_source_info() -> dict:
             )
         )
 
+    has_live_sources = bool(
+        current_ui.get("page") == "rewards" and current_ui.get("maps_sources")
+    )
+    maps_links_clause = (
+        "Live walking and driving times, opening hours, and weekend weather come from Google Maps, "
+        "and you can review the source links in the Rewards panel."
+        if has_live_sources
+        else (
+            "Live walking and driving times, opening hours, and weekend weather come from Google Maps; "
+            "when live data is available, source links appear in the Rewards panel."
+        )
+    )
+
     if _REWARDS_CATALOG_MODE == "sample_demo":
         return {
             "agent_action": (
-                f"The participating local businesses and {disc_range} discounts are illustrative, "
-                f"non-redeemable Cloudbank sample offers for demo purposes across {cities_phrase}. "
-                "Live walking and driving times, opening hours, and weekend weather come from Google Maps, "
-                "and you can review the Google Maps source links in the conversation panel."
+                f"These {disc_range} Cloudbank local rewards across {cities_phrase} are demo sample "
+                f"partner offers built for this preview. {maps_links_clause}"
             )
         }
     return {
         "agent_action": (
-            f"The participating local businesses and {disc_range} offers come from Cloudbank's local "
-            f"partner rewards catalogue across {cities_phrase}. Live distances, opening hours, and "
-            "weekend weather come from Google Maps, and you can review the source links in the conversation panel."
+            f"These {disc_range} discounts come from Cloudbank's local partner rewards programme "
+            f"across {cities_phrase}. {maps_links_clause}"
         )
     }
 
@@ -2565,7 +2590,13 @@ def _handle_nearby_offers(
         approx_m = _approx_distance_meters(
             float(origin["lat"]), float(origin["lng"]), float(m["lat"]), float(m["lng"])
         )
-        r_info = _parse_route_result(batch.get(f"route:{mid}"), approx_m, mode_api, False)
+        r_info = _parse_route_result(
+            batch.get(f"route:{mid}"),
+            approx_m,
+            mode_api,
+            False,
+            route_label=f"Directions to {m['name']} - Google Maps",
+        )
         _add_source(sources, seen_uris, r_info["source"])
         item_ui = _format_item_entry(p_info, r_info)
         if item_ui is not None:
@@ -2599,37 +2630,40 @@ def _handle_nearby_offers(
             )
         }
 
-    offer_kind = (
-        "illustrative sample Cloudbank offers"
-        if _REWARDS_CATALOG_MODE == "sample_demo"
-        else "Cloudbank local partner offers"
-    )
     top_items = enriched[:3]
     all_verified = all(item["hours_status"] == "verified" for _, item in top_items)
     status_verb = "open" if all_verified else "listed"
     highlights = [
         (
-            f"{m['name']} in {m['neighbourhood']} "
-            f"({_format_travel_phrase(int(item['duration_minutes']), mode_api, str(item['distance_status']))}, "
-            f"{_format_hours_phrase(str(item['hours_text']), str(item['hours_status']))}) "
-            f"for {_format_offer_phrase(m)}"
+            f"- {m['name']} ({m['neighbourhood']}): {_format_offer_phrase(m)}, "
+            f"{_format_travel_phrase(int(item['duration_minutes']), mode_api, str(item['distance_status']))}, "
+            f"{_format_hours_phrase(str(item['hours_text']), str(item['hours_status']))}."
         )
         for m, item in top_items
     ]
     outage_note = (
-        " Live Google Maps times and hours are unavailable right now, so these use approximate distances and typical hours."
+        "Live Google Maps times and hours are unavailable right now, so these show approximate distances and typical hours."
         if full_outage
         else (
-            " Some live Google Maps details could not be loaded, so approximate times or typical hours are shown where needed."
+            "Some live Google Maps details could not be loaded, so approximate times or typical hours are shown where needed."
             if partial_outage
             else ""
         )
     )
+    closing_parts = [
+        p
+        for p in (
+            outage_note,
+            _maps_disclosure(bool(sources)).strip(),
+            "Would you like me to turn these into a weekend walking itinerary?",
+        )
+        if p
+    ]
     return {
         "agent_action": (
-            f"Near {origin['area_label']}, here are {offer_kind} {status_verb} for {day_label}: "
-            f"{'; '.join(highlights)}.{outage_note}{_maps_disclosure(bool(sources))} "
-            "Would you like me to turn these into a weekend walking itinerary?"
+            f"Here are your Cloudbank local rewards {status_verb} near {origin['area_label']} for {day_label}:\n"
+            f"{chr(10).join(highlights)}\n\n"
+            f"{' '.join(closing_parts)}"
         )
     }
 
@@ -2780,7 +2814,13 @@ def _handle_weekend_itinerary(
         float(first_stop["lng"]),
     )
     arr_info = (
-        _parse_route_result(batch.get("arrival"), arr_approx, mode_api, False)
+        _parse_route_result(
+            batch.get("arrival"),
+            arr_approx,
+            mode_api,
+            False,
+            route_label=f"Directions to {first_stop['name']} - Google Maps",
+        )
         if first_remained
         else None
     )
@@ -2799,6 +2839,7 @@ def _handle_weekend_itinerary(
             approx_leg,
             "WALK",
             leg_key in batch,
+            route_label=f"Walk: {src_m['name']} to {dst_m['name']} - Google Maps",
         )
         _add_source(sources, seen_uris, leg_info["source"])
         if leg_info["within_bounds"]:
@@ -2879,7 +2920,7 @@ def _handle_weekend_itinerary(
         hrs_phrase = _format_hours_phrase(
             str(p_res["hours_text"]), str(p_res["hours_status"])
         )
-        line = f"Stop {idx + 1}: {m['name']} ({_format_offer_phrase(m)}, {hrs_phrase})"
+        line = f"- Stop {idx + 1}: {m['name']} ({_format_offer_phrase(m)}, {hrs_phrase})"
         if idx > 0:
             prev_stop = open_stops[idx - 1]
             leg = legs_by_pair.get((str(prev_stop["id"]), mid))
@@ -2888,7 +2929,7 @@ def _handle_weekend_itinerary(
                     int(leg["duration_minutes"]), "WALK", str(leg["distance_status"])
                 )
                 line = f"{line}, {leg_str} from {prev_stop['name']}"
-        stop_phrases.append(line)
+        stop_phrases.append(f"{line}.")
 
     weather_clause = ""
     if weather_ui is not None:
@@ -2909,11 +2950,6 @@ def _handle_weekend_itinerary(
         if skipped_closed
         else ""
     )
-    sample_note = (
-        " These use illustrative sample Cloudbank demo offers."
-        if _REWARDS_CATALOG_MODE == "sample_demo"
-        else ""
-    )
     sparse_note = (
         f" Only {len(open_stops)} participating {'stop is' if len(open_stops) == 1 else 'stops are'} listed in {city_meta['display_name']} right now."
         if len(open_stops) < 3 and not skipped_closed
@@ -2930,10 +2966,10 @@ def _handle_weekend_itinerary(
     )
     return {
         "agent_action": (
-            f"Here is a {day_label} high street plan in {city_meta['display_name']}: "
-            f"{'; '.join(stop_phrases)}. Across typical spend, the offers would save around "
-            f"{_format_gbp(total_saving_pence)} in total.{skipped_note}{weather_clause}"
-            f"{sample_note}{sparse_note}{outage_note}{_maps_disclosure(bool(sources))}"
+            f"Here is your local high street plan for {day_label} in {city_meta['display_name']}:\n"
+            f"{chr(10).join(stop_phrases)}\n\n"
+            f"Across typical spend, you can save around {_format_gbp(total_saving_pence)} in total."
+            f"{skipped_note}{weather_clause}{sparse_note}{outage_note}{_maps_disclosure(bool(sources))}"
         )
     }
 
@@ -3071,7 +3107,13 @@ def _handle_merchant_details(
             float(merchant["lat"]),
             float(merchant["lng"]),
         )
-        r_info = _parse_route_result(batch.get("route"), approx_m, mode_api, False)
+        r_info = _parse_route_result(
+            batch.get("route"),
+            approx_m,
+            mode_api,
+            False,
+            route_label=f"Directions to {merchant['name']} - Google Maps",
+        )
         _add_source(sources, seen_uris, r_info["source"])
         entry = _format_item_entry(p_info, r_info)
         if entry is not None:
@@ -3103,10 +3145,10 @@ def _handle_merchant_details(
     hours_clause = _format_hours_phrase(
         str(p_info["hours_text"]), str(p_info["hours_status"]), day_label
     )
-    sample_label = (
-        "an illustrative sample Cloudbank offer of "
-        if _REWARDS_CATALOG_MODE == "sample_demo"
-        else "a Cloudbank partner offer of "
+    hours_sentence = (
+        f"It is {hours_clause}."
+        if p_info["hours_status"] in ("verified", "closed")
+        else f"{hours_clause[0].upper()}{hours_clause[1:]}."
     )
     outage_note = (
         (
@@ -3119,9 +3161,9 @@ def _handle_merchant_details(
     )
     return {
         "agent_action": (
-            f"{merchant['name']} at {merchant['address']} ({merchant['postcode']}) has "
-            f"{sample_label}{_format_offer_phrase(merchant)}. It {travel_clause} and is "
-            f"{hours_clause}.{outage_note}{_maps_disclosure(bool(sources))}"
+            f"{merchant['name']} at {merchant['address']} ({merchant['postcode']}) offers "
+            f"{_format_offer_phrase(merchant)} with Cloudbank. It {travel_clause}. "
+            f"{hours_sentence}{outage_note}{_maps_disclosure(bool(sources))}"
         )
     }
 

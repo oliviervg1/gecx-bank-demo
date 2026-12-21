@@ -172,7 +172,7 @@ describe('RewardsMap', () => {
       await Promise.resolve()
     })
     expect(screen.getByTestId('rewards-illustrative-caption')).toHaveTextContent(
-      /Illustrative stop order/i,
+      /Suggested stop order/i,
     )
     expect(screen.getByTestId('rewards-svg-illustrative-line')).toBeInTheDocument()
   })

@@ -440,6 +440,12 @@ def test_official_citation_allowlist_and_outbound_text_sanitizer(
     )
     assert sanitize_server_text("x<y and a < b and c > d") == "x<y and a < b and c > d"
     assert (
+        sanitize_server_text(
+            "<warm> Here are your rewards:\n-  Venue A:   10% off.\n-  Venue B:  10% off.\n\n\nFollow-up? "
+        )
+        == "Here are your rewards:\n- Venue A: 10% off.\n- Venue B: 10% off.\n\nFollow-up?"
+    )
+    assert (
         sanitize_server_text("<warm><positive><negative> [Diagnosis context: silent]")
         == ""
     )
@@ -1618,3 +1624,123 @@ async def test_rewards_ui_state_nested_struct_coercion_and_separate_maps_url_all
         await browser.close()
         await fake_upstream.close()
         await task
+
+
+@pytest.mark.asyncio
+async def test_relay_preserves_streaming_newlines_across_split_frames_and_same_id_resume(
+    fake_upstream: FakeUpstream,
+) -> None:
+    """Verify stateless bounded edge-newline passthrough across split deltas, cumulative frames, numeric deltas, and same-ID GoAway resume."""
+    browser = FakeBrowser()
+    relay = Relay(
+        browser=browser,
+        upstream=fake_upstream,
+        app_resource="apps/x",
+        session_id="s-stream-nl",
+    )
+    task = asyncio.create_task(
+        relay.run(start=ClientStart(type="start", persona="chloe"))
+    )
+    try:
+        await fake_upstream.recv_from_proxy()
+
+        # Turn 1: incremental split deltas + standalone newline-only break delta (bounded to \n\n)
+        await fake_upstream.inject(
+            {"sessionOutput": {"text": "Offers:", "turnCompleted": False}}
+        )
+        await fake_upstream.inject(
+            {"sessionOutput": {"text": "\n- Venue A: 10% off.", "turnCompleted": False}}
+        )
+        await fake_upstream.inject(
+            {"sessionOutput": {"text": "\n- Venue B: 10% off.", "turnCompleted": False}}
+        )
+        await fake_upstream.inject({"sessionOutput": {"text": "\n\n\n", "turnCompleted": False}})
+        await fake_upstream.inject(
+            {"sessionOutput": {"text": "Next?\n\n", "turnCompleted": True, "turnIndex": 1}}
+        )
+        await browser.wait_for_message("turn_complete")
+
+        # Turn 2: cumulative partial frames + numeric delta pass through untouched.
+        await fake_upstream.inject(
+            {"sessionOutput": {"text": "Summary:\n", "turnCompleted": False}}
+        )
+        await fake_upstream.inject(
+            {"sessionOutput": {"text": "Summary:\n- Stop 1.", "turnCompleted": False}}
+        )
+        await fake_upstream.inject(
+            {
+                "sessionOutput": {
+                    "text": "Summary:\n- Stop 1.\n- Stop 2.",
+                    "turnCompleted": True,
+                    "turnIndex": 2,
+                }
+            }
+        )
+        await browser.wait_for_message("turn_complete")
+
+        await fake_upstream.inject(
+            {"sessionOutput": {"text": "Total £12", "turnCompleted": False}}
+        )
+        await fake_upstream.inject(
+            {"sessionOutput": {"text": ".50", "turnCompleted": True, "turnIndex": 3}}
+        )
+        await browser.wait_for_message("turn_complete")
+
+        # Turn 3: split list interrupted by GoAway mid-turn.
+        await fake_upstream.inject(
+            {"sessionOutput": {"text": "Offers:\n- A.\n", "turnCompleted": False}}
+        )
+        await fake_upstream.inject({"goAway": {}})
+        await browser.wait_for_message("go_away")
+
+        first_leg_msgs = [m for m in browser.parsed_messages() if m["type"] == "text"]
+        assert [(m["text"], m["partial"]) for m in first_leg_msgs] == [
+            ("Offers:", True),
+            ("\n- Venue A: 10% off.", True),
+            ("\n- Venue B: 10% off.", True),
+            ("\n\n", True),
+            ("Next?", False),
+            ("Summary:\n", True),
+            ("Summary:\n- Stop 1.", True),
+            ("Summary:\n- Stop 1.\n- Stop 2.", False),
+            ("Total £12", True),
+            (".50", False),
+            ("Offers:\n- A.\n", True),
+        ]
+    finally:
+        await browser.close()
+        await fake_upstream.close()
+        await task
+
+    # Verified same-ID resume creates a brand-new Relay instance; leading newline on the
+    # resumed delta MUST be preserved so the browser reducer merges "- A." and "- B." cleanly.
+    resumed_browser = FakeBrowser()
+    resumed_upstream = FakeUpstream()
+    resumed_relay = Relay(
+        browser=resumed_browser,
+        upstream=resumed_upstream,
+        app_resource="apps/x",
+        session_id="s-stream-nl",
+        is_resume=True,
+    )
+    resumed_task = asyncio.create_task(
+        resumed_relay.run(
+            start=ClientStart(type="start", persona="chloe", sessionId="s-stream-nl")
+        )
+    )
+    try:
+        await resumed_upstream.recv_from_proxy()
+        await resumed_upstream.inject(
+            {"sessionOutput": {"text": "\n- B.", "turnCompleted": True, "turnIndex": 3}}
+        )
+        await resumed_browser.wait_for_message("turn_complete")
+        resumed_text_msgs = [
+            m for m in resumed_browser.parsed_messages() if m["type"] == "text"
+        ]
+        assert [(m["text"], m["partial"]) for m in resumed_text_msgs] == [
+            ("\n- B.", False),
+        ]
+    finally:
+        await resumed_browser.close()
+        await resumed_upstream.close()
+        await resumed_task

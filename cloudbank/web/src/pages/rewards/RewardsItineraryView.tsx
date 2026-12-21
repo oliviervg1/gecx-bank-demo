@@ -23,7 +23,6 @@ interface RewardsItineraryViewProps {
   weather: RewardsWeatherState | null
   selectedMerchantId: string
   onSelectMerchant: (merchantId: string) => void
-  sampleOffers: boolean
   cityDisplayName: string
 }
 
@@ -34,7 +33,6 @@ export function RewardsItineraryView({
   weather,
   selectedMerchantId,
   onSelectMerchant,
-  sampleOffers,
   cityDisplayName,
 }: RewardsItineraryViewProps) {
   const openStops = stops.filter((stop) => itemsById[stop.id]?.hours_status !== 'closed')
@@ -133,7 +131,10 @@ export function RewardsItineraryView({
                         </span>
                       </div>
 
-                      <div className="mt-1 pl-7 text-[0.9375rem] font-semibold text-brand-text">
+                      <div
+                        data-testid="rewards-itinerary-stop-name"
+                        className="mt-1 pl-7 text-[0.9375rem] font-semibold text-brand-text"
+                      >
                         {stop.name}
                       </div>
 
@@ -145,11 +146,6 @@ export function RewardsItineraryView({
                         <span className="text-[0.8125rem] font-semibold text-brand-green">
                           {formatOfferDetail(stop)}
                         </span>
-                        {sampleOffers && (
-                          <span className="text-[0.6875rem] font-medium text-brand-gold-text">
-                            Sample offer (illustrative, not redeemable)
-                          </span>
-                        )}
                       </div>
 
                       <div className="mt-1 pl-7 text-[0.75rem] text-brand-muted">
@@ -215,7 +211,7 @@ export function RewardsItineraryView({
               )}
             </span>
             <span className="text-brand-muted">
-              Estimated {sampleOffers ? 'sample savings' : 'savings'}:{' '}
+              Estimated savings:{' '}
               <strong className="font-semibold text-brand-green">
                 ~{formatGBPFromPence(combinedSavingsPence)}
               </strong>

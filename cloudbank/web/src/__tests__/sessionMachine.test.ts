@@ -615,7 +615,7 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
     )
   })
 
-  it('infers rewards_agent and attaches maps_sources across Tier 1 (before text), Tier 2 (after non-partial text), Tier 3, and clears pending on interrupt', () => {
+  it('infers rewards_agent, delivers maps_sources in latestUiState across Tiers 1-3, and suppresses duplicate seq', () => {
     const ready = connectedReadyState('sess-rewards')
     const placeSource = {
       title: 'Venue on Google Maps',
@@ -628,7 +628,7 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       kind: 'weather' as const,
     }
 
-    // 1. Tier 1 arrives BEFORE assistant text -> stashed in pendingMapsSources -> attached on first text chunk
+    // 1. Tier 1 ui_state switches activeAgentName to rewards_agent and emits APPLY_UI_STATE with maps_sources
     const tier1Early = step(
       ready,
       { type: 'CLIENT_TEXT_SUBMIT', text: 'Offers nearby?' },
@@ -641,12 +641,17 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
           state: { seq: 1, page: 'rewards', maps_sources: [placeSource] },
         },
       },
-    ).state
-    expect(tier1Early.activeAgentName).toBe('rewards_agent')
-    expect(tier1Early.pendingMapsSources).toEqual([placeSource])
+    )
+    expect(tier1Early.state.activeAgentName).toBe('rewards_agent')
+    expect(tier1Early.state.latestUiState?.maps_sources).toEqual([placeSource])
+    expect(tier1Early.effects).toContainEqual({
+      type: 'APPLY_UI_STATE',
+      tier: 1,
+      state: { seq: 1, page: 'rewards', maps_sources: [placeSource] },
+    })
 
     const tier1WithText = step(
-      tier1Early,
+      tier1Early.state,
       {
         type: 'SERVER_MESSAGE',
         epoch: 1,
@@ -654,10 +659,9 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       },
       { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 1 } },
     ).state
-    expect(tier1WithText.turns[1]?.mapsSources).toEqual([placeSource])
-    expect(tier1WithText.pendingMapsSources).toBeNull()
+    expect(tier1WithText.turns[1]?.text).toBe('Here are offers nearby.')
 
-    // 2. Tier 2 arrives AFTER a non-partial assistant text chunk -> MUST attach directly (never dropped!)
+    // 2. Tier 2 ui_state updates latestUiState with multiple sources (places + weather)
     const tier2AfterNonPartial = step(
       tier1WithText,
       { type: 'CLIENT_TEXT_SUBMIT', text: 'Weekend plan?' },
@@ -682,9 +686,9 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       },
       { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 2 } },
     ).state
-    expect(tier2AfterNonPartial.turns[3]?.mapsSources).toEqual([placeSource, weatherSource])
+    expect(tier2AfterNonPartial.latestUiState?.maps_sources).toEqual([placeSource, weatherSource])
 
-    // 3. Tier 3 arrives on turnCompleted after text -> attaches cleanly
+    // 3. Tier 3 arrives on turnCompleted after text -> updates latestUiState cleanly
     const tier3Late = step(
       tier2AfterNonPartial,
       { type: 'CLIENT_TEXT_SUBMIT', text: 'Florists?' },
@@ -704,11 +708,26 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       },
       { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 3 } },
     ).state
-    expect(tier3Late.turns[5]?.mapsSources).toEqual([placeSource])
+    expect(tier3Late.latestUiState?.maps_sources).toEqual([placeSource])
+    expect(tier3Late.latestUiTier).toBe(3)
 
-    // 4. Early pendingMapsSources is cleared on interrupt so it does not leak onto a later turn
+    // 4. Duplicate seq (seq 3 replayed) is ignored and emits zero APPLY_UI_STATE effects
+    const dupRes = step(tier3Late, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: {
+        type: 'ui_state',
+        tier: 2,
+        state: { seq: 3, page: 'rewards', maps_sources: [placeSource, weatherSource] },
+      },
+    })
+    expect(dupRes.effects.filter((e) => e.type === 'APPLY_UI_STATE')).toEqual([])
+    expect(dupRes.state.seenUiSeqKey.maxSeq).toBe(3)
+    expect(dupRes.state.latestUiState?.maps_sources).toEqual([placeSource])
+
+    // 5. Fresh seq 4 followed by interrupt advances maxSeq cleanly
     const interrupted = step(
-      tier3Late,
+      dupRes.state,
       { type: 'CLIENT_TEXT_SUBMIT', text: 'Interrupted turn' },
       {
         type: 'SERVER_MESSAGE',
@@ -721,8 +740,142 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       },
       { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'interrupt' } },
     ).state
-    expect(interrupted.pendingMapsSources).toBeNull()
-    expect(interrupted.currentResponseHasAssistantTurn).toBe(false)
+    expect(interrupted.seenUiSeqKey.maxSeq).toBe(4)
+  })
+
+  it('preserves bounded boundary newlines across split streaming deltas, cumulative replacements, numeric continuations, and turn resets', () => {
+    const ready = connectedReadyState('sess-stream-breaks')
+
+    // Leading newline-only delta outside an active turn creates zero blank turns
+    const afterLeadingBlank = step(ready, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'text', text: '\n\n', partial: true },
+    }).state
+    expect(afterLeadingBlank.turns).toHaveLength(0)
+
+    // Split deltas with leading newlines + standalone newline-only break delta merge cleanly
+    const splitTurn = step(
+      afterLeadingBlank,
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'text', text: 'Offers:', partial: true } },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: '\n- Venue A.', partial: true },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: '\n- Venue B.', partial: true },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'text', text: '\n\n\n', partial: true } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'text', text: 'Next?', partial: false } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 1 } },
+    ).state
+    expect(splitTurn.turns).toHaveLength(1)
+    expect(splitTurn.turns[0]?.text).toBe('Offers:\n- Venue A.\n- Venue B.\n\nNext?')
+
+    // Cumulative partial frames with trailing newlines replace cleanly without duplicating breaks
+    const cumulativeTurn = step(
+      splitTurn,
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Plan:\n', partial: true },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Plan:\n- Stop 1.', partial: true },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Plan:\n- Stop 1.\n- Stop 2.', partial: false },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 2 } },
+    ).state
+    expect(cumulativeTurn.turns).toHaveLength(2)
+    expect(cumulativeTurn.turns[1]?.text).toBe('Plan:\n- Stop 1.\n- Stop 2.')
+
+    // Numeric continuation without newlines stays unspaced; trailing newline trims cleanly on interrupt
+    const numericTurn = step(
+      cumulativeTurn,
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Save £8', partial: true },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: '.40\n\n', partial: true },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'interrupt' } },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: '\nFresh reply.', partial: false },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 3 } },
+    ).state
+    expect(numericTurn.turns[2]?.text).toBe('Save £8.40')
+    expect(numericTurn.turns[2]?.interrupted).toBe(true)
+    expect(numericTurn.turns[3]?.text).toBe('Fresh reply.')
+
+    // Split bullet list across GoAway -> verified same-ID ready resume preserves line breaks cleanly
+    const resumedSplit = step(
+      numericTurn,
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Offers:\n- A.', partial: true },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'go_away', sessionId: 'sess-stream-breaks' },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 2,
+        msg: { type: 'ready', sessionId: 'sess-stream-breaks' },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 2,
+        msg: { type: 'text', text: '\n- B.', partial: false },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 2, msg: { type: 'turn_complete', turnIndex: 4 } },
+    ).state
+    expect(resumedSplit.turns[4]?.text).toBe('Offers:\n- A.\n- B.')
+
+    // Even when pre-GoAway ends with "\n" and resumed delta starts with "\n", both items stay split
+    const resumedDoubleBreak = step(
+      resumedSplit,
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 2,
+        msg: { type: 'text', text: 'Offers:\n- A.\n', partial: true },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 2,
+        msg: { type: 'go_away', sessionId: 'sess-stream-breaks' },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 3,
+        msg: { type: 'ready', sessionId: 'sess-stream-breaks' },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 3,
+        msg: { type: 'text', text: '\n- B.', partial: false },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 3, msg: { type: 'turn_complete', turnIndex: 5 } },
+    ).state
+    expect(resumedDoubleBreak.turns[5]?.text).toBe('Offers:\n- A.\n\n- B.')
   })
 
   it('replays active location or pending revocation on verified same-session resume strictly BEFORE queued text', () => {
@@ -913,7 +1066,7 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
     expect(clearedBeforeReady.effects.filter((e) => e.type === 'SEND_CLIENT_LOCATION')).toEqual([])
   })
 
-  it('clears locationRequestPending on GoAway/reconnect epoch changes (F3) and preserves in-progress maps_sources across verified split-response resume (F10)', () => {
+  it('clears locationRequestPending on GoAway/reconnect epoch changes (F3) and preserves seenUiSeqKey across verified split-response resume (F10)', () => {
     const placeSource = {
       title: 'Split Venue on Google Maps',
       uri: 'https://maps.google.com/?cid=5555555555',
@@ -943,9 +1096,9 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
     ).state
     // F3: GoAway clears pending geolocation lock immediately
     expect(midResponse.locationRequestPending).toBe(false)
-    expect(midResponse.pendingMapsSources).toEqual([placeSource])
+    expect(midResponse.seenUiSeqKey).toEqual({ sessionId: 'sess-split', maxSeq: 1 })
 
-    // F10: Verified same-session resume preserves pendingMapsSources so resumed text attaches them
+    // F10: Verified same-session resume preserves seenUiSeqKey and delivers resumed text cleanly
     const resumed = step(
       midResponse,
       {
@@ -964,8 +1117,8 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
         msg: { type: 'turn_complete', turnIndex: 1 },
       },
     ).state
-    expect(resumed.turns[1]?.mapsSources).toEqual([placeSource])
-    expect(resumed.pendingMapsSources).toBeNull()
+    expect(resumed.turns[1]?.text).toBe('Here are the offers nearby.')
+    expect(resumed.seenUiSeqKey).toEqual({ sessionId: 'sess-split', maxSeq: 1 })
   })
 
   it('preserves resetOverride on LOCATION_SYNC_FAILED (F1), requeues suppressed text/capture cleanly (F2), bumps monotonic locationGrantId (F3), and handles continuous-mode GoAway attribution & text precedence (F5)', () => {
@@ -1036,7 +1189,7 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
     ).state
     expect(freshSessionGrant.locationGrantId).toBeGreaterThan(grantA!)
 
-    // F5: Continuous mode Tier 1 -> GoAway -> same-ID ready preserves pendingMapsSources for resumed text,
+    // F5: Continuous mode Tier 1 -> GoAway -> same-ID ready rearms capture cleanly,
     // while explicit queued text takes precedence over implicit continuous rearm
     const contSource = {
       title: 'Continuous Venue on Google Maps',
@@ -1060,7 +1213,7 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'go_away', sessionId: 'sess-cont' } },
     ).state
     expect(contMidResponse.pendingPostConnect).toBeNull()
-    expect(contMidResponse.pendingMapsSources).toEqual([contSource])
+    expect(contMidResponse.latestUiState?.maps_sources).toEqual([contSource])
 
     const contResumed = step(
       contMidResponse,
@@ -1081,7 +1234,7 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       },
     ).state
     expect(contResumed.phase).toBe('capturing')
-    expect(contResumed.turns[0]?.mapsSources).toEqual([contSource])
+    expect(contResumed.turns[0]?.text).toBe('Here are your continuous-mode offers.')
 
     // Explicit queued text during continuous-mode GoAway wins over implicit mic rearm
     const contQueuedText = step(

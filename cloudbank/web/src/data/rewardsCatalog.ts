@@ -201,7 +201,7 @@ export function formatOfferSummary(
 ): string {
   const isSample = catalog.catalog_mode === 'sample_demo'
   if (merchants.length === 0) {
-    return isSample ? 'Sample local offers' : 'Local partner offers'
+    return isSample ? 'Local rewards' : 'Local partner offers'
   }
   let minPct = Infinity
   let maxPct = -Infinity
@@ -210,7 +210,7 @@ export function formatOfferSummary(
     if (m.discount_pct > maxPct) maxPct = m.discount_pct
   }
   const rateText = minPct === maxPct ? `${minPct}%` : `${minPct}–${maxPct}%`
-  return isSample ? `Sample ${rateText} offers` : `${rateText} partner offers`
+  return isSample ? `${rateText} local rewards` : `${rateText} partner offers`
 }
 
 export function formatOfferBadge(merchant: RewardsMerchant): string {

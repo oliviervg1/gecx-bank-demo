@@ -494,6 +494,17 @@ class FakeBidiUpstream:
                     }
                 )
             )
+            itinerary_lines = []
+            for idx, m in enumerate(stops):
+                leg_clause = (
+                    f", a {legs[idx - 1]['duration_minutes']}-minute walk from {stops[idx - 1]['name']}"
+                    if idx > 0 and idx - 1 < len(legs)
+                    else ""
+                )
+                itinerary_lines.append(
+                    f"- Stop {idx + 1}: {m['name']} ({m['discount_pct']}% off {m['offer_title']}{leg_clause})."
+                )
+            itinerary_body = "\n".join(itinerary_lines)
             await conn.send(
                 json.dumps(
                     {
@@ -501,9 +512,9 @@ class FakeBidiUpstream:
                             "turnIndex": turn_idx,
                             "turnCompleted": True,
                             "text": (
-                                f"Here is a Saturday high street plan in {city_meta['display_name']} "
-                                "with live walking routes and Saturday weather. This uses Google Maps "
-                                "data, and you can view the Google Maps source links in the conversation panel."
+                                f"Here is your local high street plan for Saturday in {city_meta['display_name']}:\n"
+                                f"{itinerary_body}\n\n"
+                                "This uses Google Maps data; source links are in the Rewards panel."
                             ),
                             "diagnosticInfo": {
                                 "messages": [
@@ -556,7 +567,14 @@ class FakeBidiUpstream:
                 if has_browser_loc
                 else str(city_meta["area_label"])
             )
-            featured_clause = f" including {nearby[0]['name']}" if nearby else ""
+            nearby_lines = [
+                (
+                    f"- {m['name']} ({m['neighbourhood']}): "
+                    f"{m['discount_pct']}% off {m['offer_title']}, "
+                    f"{items[str(m['id'])]['duration_minutes']}-minute walk."
+                )
+                for m in nearby
+            ]
             ui_payload = {
                 "seq": seq,
                 "page": "rewards",
@@ -582,17 +600,49 @@ class FakeBidiUpstream:
                     }
                 )
             )
+            # Stream across multiple partial frames (including leading newlines and a newline-only break)
+            # to exercise proxy + reducer streaming line-break preservation end-to-end.
+            await conn.send(
+                json.dumps(
+                    {
+                        "sessionOutput": {
+                            "turnIndex": turn_idx,
+                            "turnCompleted": False,
+                            "text": f"Here are your Cloudbank local rewards near {area_label}:",
+                        }
+                    }
+                )
+            )
+            for line in nearby_lines:
+                await conn.send(
+                    json.dumps(
+                        {
+                            "sessionOutput": {
+                                "turnIndex": turn_idx,
+                                "turnCompleted": False,
+                                "text": f"\n{line}",
+                            }
+                        }
+                    )
+                )
+            await conn.send(
+                json.dumps(
+                    {
+                        "sessionOutput": {
+                            "turnIndex": turn_idx,
+                            "turnCompleted": False,
+                            "text": "\n\n",
+                        }
+                    }
+                )
+            )
             await conn.send(
                 json.dumps(
                     {
                         "sessionOutput": {
                             "turnIndex": turn_idx,
                             "turnCompleted": True,
-                            "text": (
-                                f"Near {area_label}, you have participating local offers"
-                                f"{featured_clause}. This uses Google Maps data, and you can view "
-                                "the Google Maps source links in the conversation panel."
-                            ),
+                            "text": "This uses Google Maps data; source links are in the Rewards panel.",
                             "diagnosticInfo": {
                                 "messages": [
                                     {

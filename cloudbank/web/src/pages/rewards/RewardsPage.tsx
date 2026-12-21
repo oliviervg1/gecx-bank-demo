@@ -176,7 +176,7 @@ export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}
               data-testid="rewards-sample-badge"
               className="text-[0.6875rem] font-semibold text-brand-gold-text"
             >
-              {offerSummary} (illustrative, not redeemable)
+              {offerSummary} · Demo preview
             </span>
           )}
         </div>
@@ -353,7 +353,6 @@ export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}
               weather={rewardsWeather}
               selectedMerchantId={rewardsSelectedMerchantId}
               onSelectMerchant={selectRewardsMerchant}
-              sampleOffers={isSampleOffers}
               cityDisplayName={cityDisplayName}
             />
           ) : (
@@ -365,7 +364,6 @@ export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}
               selectedMerchantId={rewardsSelectedMerchantId}
               onSelectMerchant={selectRewardsMerchant}
               travelMode={rewardsTravelMode}
-              sampleOffers={isSampleOffers}
               cityDisplayName={cityDisplayName}
             />
           )

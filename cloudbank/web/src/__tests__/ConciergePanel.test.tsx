@@ -552,7 +552,7 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     assertVisibleTextInAriaLabels()
   })
 
-  it('displays Local Rewards specialist pill and persists turn-bound MapsSourcesBlock with 10+ sources and weather links across history', async () => {
+  it('displays Local Rewards specialist pill, renders scannable formatted bullets in chat, and shows Google Maps sources exclusively in the left-hand Rewards panel', async () => {
     render(<App />)
     const ws = sockets[sockets.length - 1]!
     await act(async () => {
@@ -589,32 +589,22 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
       ws.deliver({
         type: 'text',
         partial: false,
-        text: 'Here is a weekend plan using Google Maps data.',
+        text: 'Here is your Saturday plan:\n- Stop 1: Siop Shop (10% off coffee).\n- Stop 2: Frog Flowers (10% off bouquets).\n\nThis uses Google Maps data; source links are in the Rewards panel.',
       })
       ws.deliver({ type: 'turn_complete', turnIndex: 1 })
     })
 
     expect(screen.getByTestId('active-specialist-pill')).toHaveTextContent('Local Rewards')
-    const blocks1 = screen.getAllByTestId('maps-sources-block')
-    expect(blocks1).toHaveLength(1)
-    expect(blocks1[0]).toHaveTextContent(
-      'AI responses may use Google Maps data. Review the linked Google Maps sources below.',
-    )
-    expect(within(blocks1[0]!).getAllByRole('link')).toHaveLength(11)
+    // Formatted bullets render inside the concierge message bubble
+    const formatted = screen.getByTestId('assistant-formatted-content')
+    expect(within(formatted).getAllByRole('listitem')).toHaveLength(2)
+
+    // Chat panel stays clean: Google Maps source links render ONLY in the left-hand Rewards panel
+    expect(screen.queryByTestId('maps-sources-block')).toBeNull()
+    const rewardsSources = screen.getByTestId('rewards-page-maps-sources')
+    expect(within(rewardsSources).getAllByRole('link')).toHaveLength(11)
     expect(
-      within(blocks1[0]!).getByRole('link', { name: /Manchester weather on Google Search/i }),
+      within(rewardsSources).getByRole('link', { name: /Manchester weather on Google Search/i }),
     ).toHaveAttribute('href', 'https://www.google.com/search?q=weather+Manchester')
-
-    // Follow-up turn on a different domain preserves historical turn's MapsSourcesBlock!
-    await act(async () => {
-      ws.deliver({ type: 'transcript', text: 'Check my balance', isFinal: true })
-      ws.deliver({ type: 'ui_state', tier: 1, state: { seq: 2, page: 'home' } })
-      ws.deliver({ type: 'text', partial: false, text: 'Your balance is £4,250.75.' })
-      ws.deliver({ type: 'turn_complete', turnIndex: 2 })
-    })
-
-    const blocksAfterFollowUp = screen.getAllByTestId('maps-sources-block')
-    expect(blocksAfterFollowUp).toHaveLength(1)
-    expect(within(blocksAfterFollowUp[0]!).getAllByRole('link')).toHaveLength(11)
   })
 })

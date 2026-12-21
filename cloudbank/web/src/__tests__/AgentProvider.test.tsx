@@ -108,7 +108,6 @@ function Probe() {
     disconnect,
     beginTalking,
     submitText,
-    turns,
   } = useAgent()
   const { setPersona } = usePersona()
   const view = useBankingViewState()
@@ -124,9 +123,7 @@ function Probe() {
       <span data-testid="loc-error">{locationError ?? ''}</span>
       <span data-testid="rewards-live">{view.rewardsHasLiveAgentData ? 'true' : 'false'}</span>
       <span data-testid="rewards-area">{view.rewardsAreaLabel}</span>
-      <span data-testid="turn-sources-count">
-        {turns.reduce((acc, t) => acc + (t.mapsSources?.length ?? 0), 0)}
-      </span>
+      <span data-testid="rewards-sources-count">{view.rewardsMapsSources.length}</span>
       <button onClick={requestBrowserLocation}>use-location</button>
       <button onClick={clearBrowserLocation}>clear-location</button>
       <button onClick={() => void beginTalking()}>begin-talking</button>
@@ -641,7 +638,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       expect(screen.getByTestId('loc-error').textContent).not.toBe('')
 
       // F2 (Final Sweep): Replacement session with NO active location grant MUST ignore
-      // browser-derived live-panel updates while still consuming seq and retaining historical mapsSources!
+      // browser-derived live-panel updates while still consuming seq and keeping rewardsMapsSources empty!
       act(() => {
         spy.instances[3]!.deliver({
           type: 'ui_state',
@@ -671,7 +668,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       })
       expect(screen.getByTestId('rewards-live').textContent).toBe('false')
       expect(screen.getByTestId('rewards-area').textContent).toBe('')
-      expect(screen.getByTestId('turn-sources-count').textContent).toBe('1')
+      expect(screen.getByTestId('rewards-sources-count').textContent).toBe('0')
 
       // Spoken rewards update without a browser grant STILL updates the live panel cleanly.
       act(() => {
@@ -692,7 +689,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       expect(screen.getByTestId('rewards-area').textContent).toBe('Clifton, Bristol')
 
       // With an active browser grant on the current session, browser-derived live updates apply,
-      // clearing invalidates the panel, and delayed post-clear browser frames are ignored while preserving mapsSources.
+      // clearing invalidates the panel, and delayed post-clear browser frames are ignored without repopulating rewardsMapsSources.
       act(() => {
         fireEvent.click(screen.getByText('use-location'))
       })
@@ -757,8 +754,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       })
       expect(screen.getByTestId('rewards-live').textContent).toBe('false')
       expect(screen.getByTestId('rewards-area').textContent).toBe('')
-      // Both turn 1 (replacement-session source) and turn 2 (delayed post-clear source) retained across history.
-      expect(screen.getByTestId('turn-sources-count').textContent).toBe('2')
+      expect(screen.getByTestId('rewards-sources-count').textContent).toBe('0')
 
       // Duplicate seq=4 (even if mutated to persona) is ignored because seq=4 was already consumed!
       act(() => {
@@ -777,7 +773,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       })
       expect(screen.getByTestId('rewards-live').textContent).toBe('false')
 
-      // Fresh seq=5 with persona source applies normally after revoke.
+      // Fresh seq=5 with persona source applies normally after revoke (including left-panel sources).
       act(() => {
         spy.instances[3]!.deliver({
           type: 'ui_state',
@@ -789,11 +785,19 @@ describe('AgentProvider (sessionMachine integration)', () => {
             rewards_area_label: 'Northern Quarter, Manchester',
             rewards_location_source: 'persona',
             rewards_merchant_ids: ['manchester-takks'],
+            maps_sources: [
+              {
+                title: 'Takk on Google Maps',
+                uri: 'https://maps.google.com/?cid=103',
+                kind: 'place',
+              },
+            ],
           },
         })
       })
       expect(screen.getByTestId('rewards-live').textContent).toBe('true')
       expect(screen.getByTestId('rewards-area').textContent).toBe('Northern Quarter, Manchester')
+      expect(screen.getByTestId('rewards-sources-count').textContent).toBe('1')
     } finally {
       vi.useRealTimers()
       Object.defineProperty(navigator, 'geolocation', {

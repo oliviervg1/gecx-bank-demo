@@ -23,7 +23,6 @@ interface RewardsOfferListProps {
   selectedMerchantId: string
   onSelectMerchant: (merchantId: string) => void
   travelMode: RewardsTravelMode
-  sampleOffers: boolean
   cityDisplayName: string
 }
 
@@ -35,7 +34,6 @@ export function RewardsOfferList({
   selectedMerchantId,
   onSelectMerchant,
   travelMode,
-  sampleOffers,
   cityDisplayName,
 }: RewardsOfferListProps) {
   return (
@@ -107,7 +105,10 @@ export function RewardsOfferList({
                       >
                         {idx + 1}
                       </span>
-                      <span className="text-[0.9375rem] font-semibold text-brand-text truncate">
+                      <span
+                        data-testid="rewards-offer-name"
+                        className="text-[0.9375rem] font-semibold text-brand-text truncate"
+                      >
                         {merchant.name}
                       </span>
                     </div>
@@ -134,11 +135,6 @@ export function RewardsOfferList({
                       <span className="text-[0.8125rem] text-brand-text">
                         {merchant.offer_title}
                       </span>
-                      {sampleOffers && (
-                        <span className="text-[0.6875rem] font-medium text-brand-gold-text">
-                          Sample offer (illustrative, not redeemable)
-                        </span>
-                      )}
                     </div>
 
                     <div className="mt-1 pl-7 text-[0.75rem] text-brand-muted">

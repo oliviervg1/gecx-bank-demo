@@ -183,10 +183,14 @@ describe('RewardsPage', () => {
     expect(screen.getByText('Abbey Coffee')).toBeInTheDocument()
     expect(screen.queryByText('Walcot Vinyl')).toBeNull()
 
-    // F12: Discount rate appears once per row and clarifies illustrative non-redeemable sample offer
+    // F12: Discount rate appears once per row and omits repetitive "illustrative" copy; header shows concise Demo preview badge
     const abbeyRow = screen.getByTestId('rewards-offer-row-bath-1')
     expect(abbeyRow.textContent?.match(/10% off/g)).toHaveLength(1)
-    expect(abbeyRow).toHaveTextContent(/Sample offer \(illustrative, not redeemable\)/i)
+    expect(abbeyRow.textContent?.toLowerCase()).not.toContain('illustrative')
+    expect(screen.getByTestId('rewards-sample-badge')).toHaveTextContent(/Demo preview/i)
+    expect(screen.getByTestId('rewards-sample-badge').textContent?.toLowerCase()).not.toContain(
+      'illustrative',
+    )
     expect(abbeyRow).toHaveTextContent(/Typical Mon–Fri hours: 09:00-17:00/)
 
     // F11: Row selection button toggles aria-pressed

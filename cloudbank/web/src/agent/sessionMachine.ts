@@ -2,7 +2,6 @@
 
 import { getFixture } from '../data/fixture'
 import type {
-  MapsSourceItem,
   PersonaId,
   ServerMsg,
   ServerSearchSuggestionsMsg,
@@ -40,7 +39,6 @@ export interface ConversationTurn {
   interrupted: boolean
   hadAudio?: boolean
   searchSuggestions?: ServerSearchSuggestionsMsg
-  mapsSources?: MapsSourceItem[]
 }
 
 export type PendingPostConnectAction =
@@ -55,8 +53,6 @@ export interface SessionMachineState {
   micActive: boolean
   hasCapturedAudioInTurn: boolean
   currentTurnHadAudio: boolean
-  currentResponseHasAssistantTurn: boolean
-  pendingMapsSources: MapsSourceItem[] | null
   locationStatus: LocationStatus
   locationCoords: { lat: number; lng: number } | null
   locationSessionId: string | null
@@ -171,8 +167,6 @@ export function createInitialSessionState(
     micActive: false,
     hasCapturedAudioInTurn: false,
     currentTurnHadAudio: false,
-    currentResponseHasAssistantTurn: false,
-    pendingMapsSources: null,
     locationStatus: 'unchanged',
     locationCoords: null,
     locationSessionId: null,
@@ -266,6 +260,13 @@ function appendOrUpdateUserTranscript(
   return next
 }
 
+function capNewlineBoundary(raw: string): string {
+  const count = (raw.match(/\n/g) ?? []).length
+  if (count >= 2) return '\n\n'
+  if (count === 1) return '\n'
+  return ''
+}
+
 function appendOrUpdateAssistantText(
   turns: ConversationTurn[],
   rawText: string,
@@ -273,52 +274,105 @@ function appendOrUpdateAssistantText(
   persona: PersonaId,
   hadAudio: boolean = false,
 ): ConversationTurn[] {
-  const clean = sanitizeAgentProse(rawText, getFixture(persona))
+  const clean = sanitizeAgentProse(rawText, getFixture(persona), {
+    preserveEdgeNewlines: true,
+  })
   if (!clean) return turns
+  const core = clean.replace(/^\n+|\n+$/g, '')
+  const leadNl = capNewlineBoundary(clean.slice(0, clean.length - clean.replace(/^\n+/, '').length))
+  const trailNl = capNewlineBoundary(clean.slice(clean.replace(/\n+$/, '').length))
+
   const next = [...turns]
   const last = next[next.length - 1]
   if (last && last.role === 'assistant' && !last.interrupted && last.partial) {
     const mergedHadAudio = Boolean(last.hadAudio || hadAudio)
+    const prevBase = last.text.replace(/\n+$/, '')
+    const prevTrailNl = capNewlineBoundary(last.text.slice(prevBase.length))
+
+    if (!core) {
+      if (!prevBase) return turns
+      if (!partial) {
+        next[next.length - 1] = {
+          ...last,
+          text: prevBase,
+          partial: false,
+          ...(mergedHadAudio ? { hadAudio: true } : {}),
+        }
+        return next
+      }
+      const nextBreak = capNewlineBoundary(prevTrailNl + clean)
+      next[next.length - 1] = {
+        ...last,
+        text: `${prevBase}${nextBreak}`,
+        partial: true,
+        ...(mergedHadAudio ? { hadAudio: true } : {}),
+      }
+      return next
+    }
+
+    if (!prevBase) {
+      next[next.length - 1] = {
+        ...last,
+        text: partial ? `${core}${trailNl}` : core,
+        partial,
+        ...(mergedHadAudio ? { hadAudio: true } : {}),
+      }
+      return next
+    }
+
     if (
-      !last.text ||
-      clean.startsWith(last.text) ||
-      clean.toLowerCase().startsWith(last.text.toLowerCase())
+      core.startsWith(prevBase) ||
+      core.toLowerCase().startsWith(prevBase.toLowerCase())
     ) {
       next[next.length - 1] = {
         ...last,
-        text: clean,
+        text: partial ? `${core}${trailNl}` : core,
         partial,
         ...(mergedHadAudio ? { hadAudio: true } : {}),
       }
       return next
     }
-    if (last.text === clean || (!partial && clean.length >= 16 && last.text.endsWith(clean))) {
+    if (prevBase === core || (!partial && core.length >= 16 && prevBase.endsWith(core))) {
       next[next.length - 1] = {
         ...last,
+        text: partial ? last.text : prevBase,
         partial,
         ...(mergedHadAudio ? { hadAudio: true } : {}),
       }
       return next
     }
-    const isNumericContinuation =
-      (/[0-9£$€]$/.test(last.text) && /^[0-9]/.test(clean)) ||
-      (/[0-9]$/.test(last.text) && /^[.,][0-9]/.test(clean))
-    const needsSpace =
-      !isNumericContinuation &&
-      !/\s$/.test(last.text) &&
-      !/^[,.;:!?)%\]]/.test(clean)
+
+    const sepNl = capNewlineBoundary(prevTrailNl + leadNl)
+    let mergedText: string
+    if (sepNl) {
+      mergedText = `${prevBase}${sepNl}${core}${partial ? trailNl : ''}`
+    } else {
+      const isNumericContinuation =
+        (/[0-9£$€]$/.test(prevBase) && /^[0-9]/.test(core)) ||
+        (/[0-9]$/.test(prevBase) && /^[.,][0-9]/.test(core))
+      const needsSpace =
+        !isNumericContinuation &&
+        !/\s$/.test(prevBase) &&
+        !/^[,.;:!?)%\]]/.test(core)
+      mergedText = `${prevBase}${needsSpace ? ' ' : ''}${core}${partial ? trailNl : ''}`
+    }
     next[next.length - 1] = {
       ...last,
-      text: `${last.text}${needsSpace ? ' ' : ''}${clean}`,
+      text: mergedText,
       partial,
       ...(mergedHadAudio ? { hadAudio: true } : {}),
     }
     return next
   }
-  if (last && last.role === 'assistant' && !last.interrupted && last.text === clean) {
+
+  // Never create a blank turn from a newline-only delta outside an active partial turn.
+  if (!core) return turns
+
+  if (last && last.role === 'assistant' && !last.interrupted && last.text.replace(/\n+$/, '') === core) {
     const mergedHadAudio = Boolean(last.hadAudio || hadAudio)
     next[next.length - 1] = {
       ...last,
+      text: partial ? last.text : core,
       partial,
       ...(mergedHadAudio ? { hadAudio: true } : {}),
     }
@@ -327,7 +381,7 @@ function appendOrUpdateAssistantText(
   next.push({
     id: `a-${next.length + 1}`,
     role: 'assistant',
-    text: clean,
+    text: partial ? `${core}${trailNl}` : core,
     partial,
     interrupted: false,
     ...(hadAudio ? { hadAudio: true } : {}),
@@ -358,7 +412,11 @@ function finalizeOpenTurns(
   return turns.map((t) => {
     if (!t.partial) return t
     if (preserveUserPartial && t.role === 'user') return t
-    return { ...t, partial: false }
+    return {
+      ...t,
+      text: t.role === 'assistant' ? t.text.replace(/\n+$/, '') : t.text,
+      partial: false,
+    }
   })
 }
 
@@ -368,7 +426,7 @@ function markActiveAssistantInterrupted(turns: ConversationTurn[]): Conversation
   for (let i = next.length - 1; i >= 0; i--) {
     const item = next[i]
     if (item && item.role === 'assistant') {
-      next[i] = { ...item, interrupted: true, partial: false }
+      next[i] = { ...item, text: item.text.replace(/\n+$/, ''), interrupted: true, partial: false }
       break
     }
   }
@@ -402,24 +460,6 @@ function attachSearchSuggestions(
     searchSuggestions: suggestions,
   })
   return next
-}
-
-function attachMapsSourcesToLatestAssistant(
-  turns: ConversationTurn[],
-  sources: MapsSourceItem[],
-): ConversationTurn[] {
-  if (sources.length === 0) return turns
-  const next = [...turns]
-  for (let i = next.length - 1; i >= 0; i--) {
-    const item = next[i]
-    if (!item) continue
-    if (item.role === 'user') break
-    if (item.role === 'assistant') {
-      next[i] = { ...item, mapsSources: sources }
-      return next
-    }
-  }
-  return turns
 }
 
 function clearLocationConsentFields() {
@@ -489,8 +529,6 @@ function fatalLocationSyncTransition(state: SessionMachineState): TransitionResu
       phase: 'error',
       micActive: false,
       hasCapturedAudioInTurn: false,
-      currentResponseHasAssistantTurn: false,
-      pendingMapsSources: null,
       ...clearLocationConsentFields(),
       sessionId: null,
       resumeSessionId: null,
@@ -570,8 +608,6 @@ export function reduceSessionMachine(
           micActive: false,
           hasCapturedAudioInTurn: false,
           currentTurnHadAudio: false,
-          currentResponseHasAssistantTurn: false,
-          pendingMapsSources: null,
           ...clearLocationConsentFields(),
           connectionEpoch: nextEpoch,
           playbackEpoch: state.playbackEpoch + 1,
@@ -658,8 +694,6 @@ export function reduceSessionMachine(
               micActive: true,
               hasCapturedAudioInTurn: false,
               currentTurnHadAudio: false,
-              currentResponseHasAssistantTurn: false,
-              pendingMapsSources: null,
               pendingLocationSync: pendingLoc.nextPendingSync,
               pendingLocationResetOverride: pendingLoc.nextPendingReset,
               micDenied: false,
@@ -736,8 +770,6 @@ export function reduceSessionMachine(
             micActive: true,
             hasCapturedAudioInTurn: false,
             currentTurnHadAudio: false,
-            currentResponseHasAssistantTurn: false,
-            pendingMapsSources: null,
             pendingLocationSync: pendingLoc.nextPendingSync,
             pendingLocationResetOverride: pendingLoc.nextPendingReset,
             playbackEpoch: state.playbackEpoch + 1,
@@ -766,8 +798,6 @@ export function reduceSessionMachine(
             micActive: true,
             hasCapturedAudioInTurn: false,
             currentTurnHadAudio: false,
-            currentResponseHasAssistantTurn: false,
-            pendingMapsSources: null,
             pendingLocationSync: pendingLoc.nextPendingSync,
             pendingLocationResetOverride: pendingLoc.nextPendingReset,
             playbackEpoch: state.playbackEpoch + 1,
@@ -795,8 +825,6 @@ export function reduceSessionMachine(
           micActive: true,
           hasCapturedAudioInTurn: false,
           currentTurnHadAudio: false,
-          currentResponseHasAssistantTurn: false,
-          pendingMapsSources: null,
           pendingLocationSync: pendingLoc.nextPendingSync,
           pendingLocationResetOverride: pendingLoc.nextPendingReset,
           userHasFloor: false,
@@ -1006,8 +1034,6 @@ export function reduceSessionMachine(
             phase: 'connecting',
             hasCapturedAudioInTurn: false,
             currentTurnHadAudio: false,
-            currentResponseHasAssistantTurn: false,
-            pendingMapsSources: null,
             locationRequestPending: false,
             connectionEpoch: nextEpoch,
             playbackEpoch: state.playbackEpoch + 1,
@@ -1031,8 +1057,6 @@ export function reduceSessionMachine(
           state: {
             ...state,
             currentTurnHadAudio: false,
-            currentResponseHasAssistantTurn: false,
-            pendingMapsSources: null,
             pendingPostConnect: { kind: 'text', text: clean },
             turns: updatedTurns,
           },
@@ -1060,8 +1084,6 @@ export function reduceSessionMachine(
           phase: 'thinking',
           hasCapturedAudioInTurn: false,
           currentTurnHadAudio: false,
-          currentResponseHasAssistantTurn: false,
-          pendingMapsSources: null,
           pendingLocationSync: pendingLoc.nextPendingSync,
           pendingLocationResetOverride: pendingLoc.nextPendingReset,
           playbackEpoch: nextPlaybackEpoch,
@@ -1455,8 +1477,6 @@ export function reduceSessionMachine(
           phase: 'error',
           micActive: false,
           hasCapturedAudioInTurn: false,
-          currentResponseHasAssistantTurn: false,
-          pendingMapsSources: null,
           ...clearLocationConsentFields(),
           sessionId: null,
           resumeSessionId: null,
@@ -1493,8 +1513,6 @@ export function reduceSessionMachine(
           micDenied: false,
           hasCapturedAudioInTurn: false,
           currentTurnHadAudio: false,
-          currentResponseHasAssistantTurn: false,
-          pendingMapsSources: null,
           ...clearLocationConsentFields(),
           connectionEpoch: nextEpoch,
           sessionId: null,
@@ -1524,17 +1542,13 @@ function reduceServerMessage(
 ): TransitionResult {
   switch (msg.type) {
     case 'ready': {
-      // Preserve seenUiSeqKey.maxSeq & in-progress response attribution on verified same-ID resume;
-      // reset both on brand-new or replacement session IDs.
+      // Preserve seenUiSeqKey.maxSeq on verified same-ID resume;
+      // reset on brand-new or replacement session IDs.
       const isSameSessionResume =
         state.seenUiSeqKey.sessionId !== '' && state.seenUiSeqKey.sessionId === msg.sessionId
       const seenUiSeqKey = isSameSessionResume
         ? state.seenUiSeqKey
         : { sessionId: msg.sessionId, maxSeq: 0 }
-      const nextHasAssistantTurn = isSameSessionResume
-        ? state.currentResponseHasAssistantTurn
-        : false
-      const nextPendingMapsSources = isSameSessionResume ? state.pendingMapsSources : null
 
       // Scope location consent strictly to the active session:
       // 1. Intentional new opt-in made while connecting (`locationSessionId === null && pendingLocationSync`)
@@ -1632,8 +1646,6 @@ function reduceServerMessage(
             phase: 'thinking',
             hasCapturedAudioInTurn: false,
             currentTurnHadAudio: false,
-            currentResponseHasAssistantTurn: false,
-            pendingMapsSources: null,
             ...locationPatch,
             sessionId: msg.sessionId,
             resumeSessionId: null,
@@ -1662,8 +1674,6 @@ function reduceServerMessage(
             micActive: true,
             hasCapturedAudioInTurn: false,
             currentTurnHadAudio: false,
-            currentResponseHasAssistantTurn: false,
-            pendingMapsSources: null,
             ...locationPatch,
             sessionId: msg.sessionId,
             resumeSessionId: null,
@@ -1676,7 +1686,7 @@ function reduceServerMessage(
           effects: [...locationEffects, { type: 'START_MIC_CAPTURE' }],
         }
       }
-      // Implicit continuous-mode capture rearm preserves in-progress same-session attribution.
+      // Implicit continuous-mode capture rearm preserves verified same-session UI sequence tracking.
       if (state.inputMode === 'continuous' && state.micActive) {
         return {
           state: {
@@ -1685,8 +1695,6 @@ function reduceServerMessage(
             micActive: true,
             hasCapturedAudioInTurn: false,
             currentTurnHadAudio: false,
-            currentResponseHasAssistantTurn: nextHasAssistantTurn,
-            pendingMapsSources: nextPendingMapsSources,
             ...locationPatch,
             sessionId: msg.sessionId,
             resumeSessionId: null,
@@ -1705,8 +1713,6 @@ function reduceServerMessage(
           phase: 'ready',
           hasCapturedAudioInTurn: false,
           currentTurnHadAudio: false,
-          currentResponseHasAssistantTurn: nextHasAssistantTurn,
-          pendingMapsSources: nextPendingMapsSources,
           ...locationPatch,
           sessionId: msg.sessionId,
           resumeSessionId: null,
@@ -1731,27 +1737,20 @@ function reduceServerMessage(
     }
 
     case 'text': {
-      const clean = sanitizeAgentProse(msg.text, getFixture(state.persona))
-      let nextTurns = appendOrUpdateAssistantText(
+      const nextTurns = appendOrUpdateAssistantText(
         state.turns,
         msg.text,
         msg.partial,
         state.persona,
         state.currentTurnHadAudio,
       )
-      const producedAssistantTurn = clean.length > 0
-      let nextPendingMapsSources = state.pendingMapsSources
-      if (producedAssistantTurn && nextPendingMapsSources && nextPendingMapsSources.length > 0) {
-        nextTurns = attachMapsSourcesToLatestAssistant(nextTurns, nextPendingMapsSources)
-        nextPendingMapsSources = null
+      if (nextTurns === state.turns) {
+        return { state, effects: [] }
       }
       return {
         state: {
           ...state,
           turns: nextTurns,
-          currentResponseHasAssistantTurn:
-            state.currentResponseHasAssistantTurn || producedAssistantTurn,
-          pendingMapsSources: nextPendingMapsSources,
         },
         effects: [
           { type: 'STOP_TRAILING_SILENCE' },
@@ -1822,21 +1821,6 @@ function reduceServerMessage(
                 ? 'rewards_agent'
                 : state.activeAgentName
 
-      const incomingSources =
-        msg.state.maps_sources && msg.state.maps_sources.length > 0
-          ? msg.state.maps_sources
-          : null
-      let nextTurns = state.turns
-      let nextPendingMapsSources = state.pendingMapsSources
-      if (incomingSources) {
-        if (state.currentResponseHasAssistantTurn) {
-          nextTurns = attachMapsSourcesToLatestAssistant(state.turns, incomingSources)
-          nextPendingMapsSources = null
-        } else {
-          nextPendingMapsSources = incomingSources
-        }
-      }
-
       return {
         state: {
           ...state,
@@ -1844,8 +1828,6 @@ function reduceServerMessage(
           latestUiState: ignoreBrowserDerivedLivePanel ? state.latestUiState : { ...msg.state, seq },
           latestUiTier: ignoreBrowserDerivedLivePanel ? state.latestUiTier : msg.tier,
           activeAgentName: inferredAgent,
-          turns: nextTurns,
-          pendingMapsSources: nextPendingMapsSources,
         },
         effects,
       }
@@ -1883,8 +1865,6 @@ function reduceServerMessage(
           state: {
             ...state,
             currentTurnHadAudio: false,
-            currentResponseHasAssistantTurn: false,
-            pendingMapsSources: null,
             turns: finalizedTurns,
           },
           effects,
@@ -1896,8 +1876,6 @@ function reduceServerMessage(
             ...state,
             phase: 'agentSpeaking',
             currentTurnHadAudio: false,
-            currentResponseHasAssistantTurn: false,
-            pendingMapsSources: null,
             turnCompletedWhileSpeaking: true,
             turns: finalizedTurns,
           },
@@ -1910,8 +1888,6 @@ function reduceServerMessage(
             ...state,
             phase: 'capturing',
             currentTurnHadAudio: false,
-            currentResponseHasAssistantTurn: false,
-            pendingMapsSources: null,
             turnCompletedWhileSpeaking: false,
             turns: finalizedTurns,
           },
@@ -1924,8 +1900,6 @@ function reduceServerMessage(
           ...state,
           phase: nextPhase,
           currentTurnHadAudio: false,
-          currentResponseHasAssistantTurn: false,
-          pendingMapsSources: null,
           turnCompletedWhileSpeaking: false,
           turns: finalizedTurns,
         },
@@ -1980,8 +1954,6 @@ function reduceServerMessage(
           micActive: false,
           hasCapturedAudioInTurn: false,
           currentTurnHadAudio: false,
-          currentResponseHasAssistantTurn: false,
-          pendingMapsSources: null,
           ...clearLocationConsentFields(),
           sessionId: null,
           resumeSessionId: null,
@@ -2014,8 +1986,6 @@ function reduceServerMessage(
           playbackEpoch: state.playbackEpoch + 1,
           playerActive: false,
           currentTurnHadAudio: false,
-          currentResponseHasAssistantTurn: false,
-          pendingMapsSources: null,
           turnCompletedWhileSpeaking: false,
           phase: nextPhase,
           turns: markActiveAssistantInterrupted(state.turns),
@@ -2042,8 +2012,6 @@ function reduceServerMessage(
             phase: 'drainingFarewell',
             micActive: false,
             hasCapturedAudioInTurn: false,
-            currentResponseHasAssistantTurn: false,
-            pendingMapsSources: null,
             ...clearLocationConsentFields(),
             resumeSessionId: null,
             resumeAttempts: 0,
@@ -2059,8 +2027,6 @@ function reduceServerMessage(
           micActive: false,
           hasCapturedAudioInTurn: false,
           currentTurnHadAudio: false,
-          currentResponseHasAssistantTurn: false,
-          pendingMapsSources: null,
           ...clearLocationConsentFields(),
           sessionId: null,
           resumeSessionId: null,
@@ -2081,8 +2047,6 @@ function reduceServerMessage(
             phase: nextPhase,
             hasCapturedAudioInTurn: false,
             currentTurnHadAudio: false,
-            currentResponseHasAssistantTurn: false,
-            pendingMapsSources: null,
             userHasFloor: false,
             errorMessage: msg.message,
           },
@@ -2100,8 +2064,6 @@ function reduceServerMessage(
           micActive: false,
           hasCapturedAudioInTurn: false,
           currentTurnHadAudio: false,
-          currentResponseHasAssistantTurn: false,
-          pendingMapsSources: null,
           ...clearLocationConsentFields(),
           sessionId: null,
           resumeSessionId: null,

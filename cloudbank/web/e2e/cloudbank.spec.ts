@@ -337,16 +337,24 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     )
     expect(afterClickGeoCalls).toBe(1)
 
-    // Ask for nearby rewards while browser location is active -> live sync + attribution links
+    // Ask for nearby rewards while browser location is active -> formatted bullets in chat + attribution links on Rewards panel ONLY
     const input = page.getByLabel('Ask your Cloudbank concierge')
     await input.fill('Where can I get my local rewards discount nearby?')
     await page.getByRole('button', { name: 'Send message' }).click()
     await expect(page.getByTestId('active-specialist-pill')).toHaveText('Local Rewards')
-    await expect(page.getByTestId('maps-sources-block')).toBeVisible()
-    await expect(page.getByTestId('maps-sources-block')).toContainText(
-      'AI responses may use Google Maps data',
+    await expect(page.getByTestId('maps-sources-block')).toHaveCount(0)
+    await expect(page.getByTestId('rewards-page-maps-sources')).toBeVisible()
+    await expect(page.getByTestId('rewards-page-maps-sources')).toContainText(
+      'Live venue hours, walking routes, and weather may use Google Maps data',
     )
     await expect(page.getByTestId('conversation-stream')).toContainText('your shared location')
+    const visibleOfferNames = await page.getByTestId('rewards-offer-name').allTextContents()
+    expect(visibleOfferNames.length).toBeGreaterThan(0)
+    const nearbyFormatted = page.getByTestId('assistant-formatted-content').first()
+    await expect(nearbyFormatted.getByRole('listitem')).toHaveCount(visibleOfferNames.length)
+    for (const offerName of visibleOfferNames) {
+      await expect(nearbyFormatted).toContainText(offerName)
+    }
 
     // Revoke browser location
     await page.getByTestId('clear-location-btn').click()
@@ -362,7 +370,19 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     await expect(page.getByTestId('rewards-svg-polyline').first()).toBeVisible()
     await expect(page.getByTestId('rewards-weather-strip')).toBeVisible()
     await expect(page.getByTestId('rewards-walking-beta-notice')).toBeVisible()
-    await expect(page.getByTestId('maps-sources-block')).toHaveCount(2)
+    await expect(page.getByTestId('maps-sources-block')).toHaveCount(0)
+    await expect(page.getByTestId('rewards-page-maps-sources')).toBeVisible()
+    const visibleStopNames = await page.getByTestId('rewards-itinerary-stop-name').allTextContents()
+    expect(visibleStopNames.length).toBeGreaterThan(0)
+    const formattedMessages = page.getByTestId('assistant-formatted-content')
+    await expect(formattedMessages).toHaveCount(2)
+    const itineraryFormatted = formattedMessages.nth(1)
+    await expect(itineraryFormatted).toContainText('local high street plan')
+    await expect(itineraryFormatted).toContainText('Stop 1:')
+    await expect(itineraryFormatted.getByRole('listitem')).toHaveCount(visibleStopNames.length)
+    for (const stopName of visibleStopNames) {
+      await expect(itineraryFormatted).toContainText(stopName)
+    }
     await expectZeroAxeViolations(page, 'Split Workbench - Rewards Weekend Itinerary (Live)')
 
     // 390px mobile viewport: all 6 tabs fit cleanly with >= 44px height, zero label clipping,
