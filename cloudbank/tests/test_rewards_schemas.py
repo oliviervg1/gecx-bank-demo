@@ -282,6 +282,7 @@ def test_ui_view_state_schema_validates_rewards_payload_and_attribution_bounds(
                 "hours_text": "09:00-19:00",
                 "hours_status": "verified",
                 "maps_uri": "https://www.google.com/maps/place/?q=place_id:ChIJTest",
+                "itinerary_role": "dinner",
             }
         },
         "rewards_arrival_leg": {
@@ -368,6 +369,9 @@ def test_ui_view_state_schema_validates_rewards_payload_and_attribution_bounds(
         lambda p: p.__setitem__("rewards_categories", ["food_and_drink"]),
         lambda p: p.__setitem__("rewards_location_grant_id", 2),
         lambda p: p.__setitem__("rewards_location_source", "browser"),
+        lambda p: p["rewards_items"]["manchester-chapter-one-books"].__setitem__(
+            "itinerary_role", "supper"
+        ),
     ):
         bad_payload = copy.deepcopy(valid_payload)
         mutate_fn(bad_payload)

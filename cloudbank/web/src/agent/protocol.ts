@@ -30,6 +30,7 @@ export type RewardsLocationSource = 'spoken' | 'browser' | 'persona'
 export type RewardsTravelMode = 'WALK' | 'DRIVE'
 export type RewardsDistanceStatus = 'live' | 'approximate'
 export type RewardsHoursStatus = 'verified' | 'unverified' | 'closed'
+export type RewardsItineraryRole = 'morning' | 'late_morning' | 'lunch' | 'afternoon' | 'dinner'
 export type RewardsPrecipType = 'rain' | 'snow' | 'sleet' | 'hail' | 'precipitation'
 export type MapsSourceKind = 'place' | 'route' | 'weather'
 
@@ -40,6 +41,7 @@ export interface RewardsItemState {
   hours_text: string
   hours_status: RewardsHoursStatus
   maps_uri?: string
+  itinerary_role?: RewardsItineraryRole
 }
 
 export interface RewardsItineraryLegState {
@@ -285,6 +287,13 @@ const VALID_REWARDS_HOURS_STATUSES = new Set<RewardsHoursStatus>([
   'unverified',
   'closed',
 ])
+const VALID_REWARDS_ITINERARY_ROLES = new Set<RewardsItineraryRole>([
+  'morning',
+  'late_morning',
+  'lunch',
+  'afternoon',
+  'dinner',
+])
 const VALID_REWARDS_PRECIP_TYPES = new Set<RewardsPrecipType>([
   'rain',
   'snow',
@@ -343,6 +352,7 @@ const ALLOWED_REWARDS_ITEM_KEYS = new Set<string>([
   'hours_text',
   'hours_status',
   'maps_uri',
+  'itinerary_role',
 ])
 const ALLOWED_REWARDS_LEG_KEYS = new Set<string>([
   'from_id',
@@ -567,6 +577,16 @@ function parseRewardsItems(raw: unknown): Record<string, RewardsItemState> {
         throw new Error('ui_state frame: invalid rewards_items maps_uri')
       }
       parsedItem.maps_uri = itemVal.maps_uri
+    }
+    if (itemVal.itinerary_role !== undefined) {
+      const roleVal = itemVal.itinerary_role
+      if (
+        typeof roleVal !== 'string' ||
+        !VALID_REWARDS_ITINERARY_ROLES.has(roleVal as RewardsItineraryRole)
+      ) {
+        throw new Error('ui_state frame: invalid rewards_items itinerary_role')
+      }
+      parsedItem.itinerary_role = roleVal as RewardsItineraryRole
     }
     out[safeMid] = parsedItem
   }

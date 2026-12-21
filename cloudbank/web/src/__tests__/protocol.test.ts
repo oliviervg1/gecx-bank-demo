@@ -257,6 +257,7 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
           hours_text: 'Open Saturday 09:00-19:00',
           hours_status: 'verified',
           maps_uri: 'https://maps.google.com/?cid=1234567890',
+          itinerary_role: 'dinner',
         },
       },
       rewards_arrival_leg: {
@@ -355,6 +356,23 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
         },
       }),
     ).toThrow(/distance_meters/)
+
+    expect(() =>
+      parseUiViewStatePayload({
+        seq: 6,
+        page: 'rewards',
+        rewards_items: {
+          'manchester-chapter-one-books': {
+            distance_meters: 190,
+            duration_minutes: 3,
+            distance_status: 'live',
+            hours_text: 'Open',
+            hours_status: 'verified',
+            itinerary_role: 'brunch',
+          },
+        },
+      }),
+    ).toThrow(/itinerary_role/)
 
     expect(() =>
       parseUiViewStatePayload({

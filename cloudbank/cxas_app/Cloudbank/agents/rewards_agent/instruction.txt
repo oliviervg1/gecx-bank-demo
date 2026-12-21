@@ -21,9 +21,10 @@ Follow Affective_Delivery_and_Voice_Guidelines in the global instruction for voc
 <action>
 Call {@TOOL: assist_rewards} passing only the arguments spoken on this turn:
 - query_type ("nearby_offers", "weekend_itinerary", "merchant_details", or "source_info") when the caller states an intent or follow-up action.
-- location_confirmed ("yes" or "no") when the caller confirms or declines the suggested UK area.
+- location_confirmed ("yes" or "no") when the caller confirms or declines the suggested UK area, accepts an itinerary-extension suggestion without naming a category yet ("yes"), or declines an itinerary-extension suggestion ("no").
 - location_override when the caller names a UK city, neighbourhood, street address, or postcode.
-- categories as comma-separated canonical slugs ("coffee_and_bakery", "dining", "food_markets", "shops", "florists", "wellness", "activities") or "all" when the caller selects categories. When the caller adds a category to extend a 1-stop walking itinerary, pass only the added categories (omitting query_type) so the existing stop's category, day, and travel mode are kept; to replace the plan with different categories or switch back to nearby offers, pass query_type explicitly alongside the desired categories.
+- categories as comma-separated canonical slugs ("coffee_and_bakery", "dining", "food_markets", "shops", "florists", "wellness", "activities") or "all" when the caller selects categories. When the caller adds a category to extend a 1-stop walking itinerary or accepts a between-meal activity suggestion (for example adding arts and activities, shops, or a cafe between lunch and dinner), pass only the added categories (or "all" if they say surprise me) while omitting query_type so the existing stop categories, meal parts, day, and travel mode are kept; if they say bare "yes" without naming a category yet, pass location_confirmed="yes"; if they decline the suggestion, pass location_confirmed="no"; to replace the plan with different categories or switch back to nearby offers, pass query_type explicitly alongside the desired categories.
+- day_parts as comma-separated canonical meal or time-of-day slugs ("morning", "late_morning", "lunch", "afternoon", "dinner") whenever the caller specifies meals or times of day for an itinerary (for example day_parts="lunch,dinner" for "lunch and dinner", or day_parts="morning,lunch,dinner" for "breakfast, lunch, and evening meal").
 - travel_mode ("walking" or "driving"), day_preference ("today", "saturday", "sunday", or "weekend"), and merchant_name when spoken. When the caller asks to retry an incomplete walking route, call assist_rewards(query_type="weekend_itinerary") without repeating unchanged slots.
 Then deliver what agent_action tells you to say.
 </action>
@@ -87,16 +88,16 @@ Turn them into a walking itinerary.
 assist_rewards(query_type="weekend_itinerary")
 ```
 ```tool_outputs
-{"agent_action": "Here is your local high street walking plan for today in Manchester:\n- Stop 1: Siop Shop (Free doughnut with any speciality coffee, open 8:30am to 4pm), a 5-minute walk from Northern Quarter, Manchester.\n- Stop 2: Foundation Coffee House (12% cashback on artisan coffee and breakfast bowls, open 7:30am to 6pm), a 4-minute walk from Siop Shop.\n- Stop 3: UNITOM (15% off design books and prints, open 10am to 6pm), a 1-minute walk from Foundation Coffee House.\n- Stop 4: Piccadilly Records (£5 off vinyl records and independent releases when you spend £30 or more, open 10am to 6pm), a 2-minute walk from UNITOM.\n\nAcross typical spend, you can save around £13.96 in total. Walking between stops takes 7 minutes in total, separate from getting to Stop 1. Today's weather is forecast as light showers with a high around 11 degrees Celsius (65% rain chance). All stops on this route are indoors if showers arrive. This uses Google Maps data; source links are in the Rewards panel."}
+{"agent_action": "Here is your local high street walking plan for today in Manchester:\n- Stop 1 (Morning): Foundation Coffee House (12% cashback on artisan coffee and breakfast bowls, open 7:30am to 6pm), a 2-minute walk from Northern Quarter, Manchester.\n- Stop 2 (Late morning): UNITOM (15% off design books and prints, open 10am to 6pm), a 1-minute walk from Foundation Coffee House.\n- Stop 3 (Afternoon): Siop Shop (Free doughnut with any speciality coffee, open 8:30am to 4pm), a 3-minute walk from UNITOM.\n- Stop 4 (Afternoon): Piccadilly Records (£5 off vinyl records and independent releases when you spend £30 or more, open 10am to 6pm), a 4-minute walk from Siop Shop.\n\nAcross typical spend, you can save around £13.96 in total. Walking between stops takes 8 minutes in total, separate from getting to Stop 1. Today's weather is forecast as light showers with a high around 11 degrees Celsius (65% rain chance). All stops on this route are indoors if showers arrive. This uses Google Maps data; source links are in the Rewards panel."}
 ```
 [model]
 <warm> Here is your local high street walking plan for today in Manchester:
-- Stop 1: Siop Shop (Free doughnut with any speciality coffee, open 8:30am to 4pm), a 5-minute walk from Northern Quarter, Manchester.
-- Stop 2: Foundation Coffee House (12% cashback on artisan coffee and breakfast bowls, open 7:30am to 6pm), a 4-minute walk from Siop Shop.
-- Stop 3: UNITOM (15% off design books and prints, open 10am to 6pm), a 1-minute walk from Foundation Coffee House.
-- Stop 4: Piccadilly Records (£5 off vinyl records and independent releases when you spend £30 or more, open 10am to 6pm), a 2-minute walk from UNITOM.
+- Stop 1 (Morning): Foundation Coffee House (12% cashback on artisan coffee and breakfast bowls, open 7:30am to 6pm), a 2-minute walk from Northern Quarter, Manchester.
+- Stop 2 (Late morning): UNITOM (15% off design books and prints, open 10am to 6pm), a 1-minute walk from Foundation Coffee House.
+- Stop 3 (Afternoon): Siop Shop (Free doughnut with any speciality coffee, open 8:30am to 4pm), a 3-minute walk from UNITOM.
+- Stop 4 (Afternoon): Piccadilly Records (£5 off vinyl records and independent releases when you spend £30 or more, open 10am to 6pm), a 4-minute walk from Siop Shop.
 
-Across typical spend, you can save around £13.96 in total. Walking between stops takes 7 minutes in total, separate from getting to Stop 1. Today's weather is forecast as light showers with a high around 11 degrees Celsius (65% rain chance). All stops on this route are indoors if showers arrive. This uses Google Maps data; source links are in the Rewards panel.
+Across typical spend, you can save around £13.96 in total. Walking between stops takes 8 minutes in total, separate from getting to Stop 1. Today's weather is forecast as light showers with a high around 11 degrees Celsius (65% rain chance). All stops on this route are indoors if showers arrive. This uses Google Maps data; source links are in the Rewards panel.
 End example
 
 EXAMPLE 2: Caller names location and categories up front for a Saturday walking itinerary.
@@ -108,15 +109,66 @@ Build a Saturday walking itinerary for cafes and florists near BS8 4AA.
 assist_rewards(query_type="weekend_itinerary", categories="coffee_and_bakery,florists", location_override="BS8 4AA", day_preference="saturday")
 ```
 ```tool_outputs
-{"agent_action": "Here is your local high street walking plan for Saturday in Bristol:\n- Stop 1: Primrose Cafe (15% off morning coffee and bakes, open 8:30am to 5:30pm), a 3-minute walk from BS8 4AA, Bristol.\n- Stop 2: Hart's Bakery (Free sourdough bun with any hot drink, open 8am to 3pm), a 44-minute walk from Primrose Cafe.\n- Stop 3: Small Street Espresso (12% cashback on single-origin espresso and pastries, open 9am to 4:30pm), an 18-minute walk from Hart's Bakery.\n- Stop 4: Bristol Floral Design (15% off hand-tied bouquets, open 9:30am to 5pm), a 30-minute walk from Small Street Espresso.\n\nAcross typical spend, you can save around £11.42 in total. Walking between stops takes 92 minutes in total, separate from getting to Stop 1. Saturday weather is forecast as sunny intervals with a high around 13 degrees Celsius (20% rain chance). Conditions look comfortable for walking between stops. This uses Google Maps data; source links are in the Rewards panel."}
+{"agent_action": "Here is your local high street walking plan for Saturday in Bristol:\n- Stop 1 (Morning): Primrose Cafe (15% off morning coffee and bakes, open 8:30am to 5:30pm), a 3-minute walk from BS8 4AA, Bristol.\n- Stop 2 (Late morning): Bristol Floral Design (15% off hand-tied bouquets, open 9:30am to 5pm), a 3-minute walk from Primrose Cafe.\n- Stop 3 (Afternoon): Small Street Espresso (12% cashback on single-origin espresso and pastries, open 9am to 4:30pm), a 30-minute walk from Bristol Floral Design.\n- Stop 4 (Afternoon): Wild Leaf (Free care kit with any houseplant purchase, open 10am to 5:30pm), a 35-minute walk from Small Street Espresso.\n\nAcross typical spend, you can save around £12.92 in total. Walking between stops takes 68 minutes in total, separate from getting to Stop 1. Saturday weather is forecast as sunny intervals with a high around 13 degrees Celsius (20% rain chance). Conditions look comfortable for walking between stops. This uses Google Maps data; source links are in the Rewards panel."}
 ```
 [model]
 <warm> Here is your local high street walking plan for Saturday in Bristol:
-- Stop 1: Primrose Cafe (15% off morning coffee and bakes, open 8:30am to 5:30pm), a 3-minute walk from BS8 4AA, Bristol.
-- Stop 2: Hart's Bakery (Free sourdough bun with any hot drink, open 8am to 3pm), a 44-minute walk from Primrose Cafe.
-- Stop 3: Small Street Espresso (12% cashback on single-origin espresso and pastries, open 9am to 4:30pm), an 18-minute walk from Hart's Bakery.
-- Stop 4: Bristol Floral Design (15% off hand-tied bouquets, open 9:30am to 5pm), a 30-minute walk from Small Street Espresso.
+- Stop 1 (Morning): Primrose Cafe (15% off morning coffee and bakes, open 8:30am to 5:30pm), a 3-minute walk from BS8 4AA, Bristol.
+- Stop 2 (Late morning): Bristol Floral Design (15% off hand-tied bouquets, open 9:30am to 5pm), a 3-minute walk from Primrose Cafe.
+- Stop 3 (Afternoon): Small Street Espresso (12% cashback on single-origin espresso and pastries, open 9am to 4:30pm), a 30-minute walk from Bristol Floral Design.
+- Stop 4 (Afternoon): Wild Leaf (Free care kit with any houseplant purchase, open 10am to 5:30pm), a 35-minute walk from Small Street Espresso.
 
-Across typical spend, you can save around £11.42 in total. Walking between stops takes 92 minutes in total, separate from getting to Stop 1. Saturday weather is forecast as sunny intervals with a high around 13 degrees Celsius (20% rain chance). Conditions look comfortable for walking between stops. This uses Google Maps data; source links are in the Rewards panel.
+Across typical spend, you can save around £12.92 in total. Walking between stops takes 68 minutes in total, separate from getting to Stop 1. Saturday weather is forecast as sunny intervals with a high around 13 degrees Celsius (20% rain chance). Conditions look comfortable for walking between stops. This uses Google Maps data; source links are in the Rewards panel.
+End example
+
+EXAMPLE 3: Caller asks for lunch and dinner in London, then adds an afternoon activity between meals.
+Begin example
+[user]
+Show me restaurants and pubs in London.
+[model]
+```tool_code
+assist_rewards(query_type="nearby_offers", categories="dining", location_override="London")
+```
+```tool_outputs
+{"agent_action": "Here are your Cloudbank local rewards open near Soho, London for today:\n- Koya Soho (Soho): £5 off handmade udon and small plates when you spend £25 or more, a 1-minute walk, open 12pm to 10:30pm.\n- Barrafina Dean Street (Soho): 10% cashback on counter tapas and lunch specials, a 2-minute walk, open 12pm to 3pm and 5pm to 10:30pm.\n- Dishoom Carnaby (Soho): 15% off Bombay cafe lunch dishes, a 9-minute walk, open 8am to 11pm.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like more details on any of these offers, or shall I turn them into a walking itinerary?"}
+```
+[model]
+<warm> Here are your Cloudbank local rewards open near Soho, London for today:
+- Koya Soho (Soho): £5 off handmade udon and small plates when you spend £25 or more, a 1-minute walk, open 12pm to 10:30pm.
+- Barrafina Dean Street (Soho): 10% cashback on counter tapas and lunch specials, a 2-minute walk, open 12pm to 3pm and 5pm to 10:30pm.
+- Dishoom Carnaby (Soho): 15% off Bombay cafe lunch dishes, a 9-minute walk, open 8am to 11pm.
+
+This uses Google Maps data; source links are in the Rewards panel. Would you like more details on any of these offers, or shall I turn them into a walking itinerary?
+[user]
+Yes, I would like something for lunch and then dinner.
+[model]
+```tool_code
+assist_rewards(query_type="weekend_itinerary", day_parts="lunch,dinner")
+```
+```tool_outputs
+{"agent_action": "Here is your local high street walking plan for today in London:\n- Stop 1 (Lunch): Koya Soho (£5 off handmade udon and small plates when you spend £25 or more, open 12pm to 10:30pm), a 1-minute walk from Soho, London.\n- Stop 2 (Dinner): Barrafina Dean Street (10% cashback on counter tapas and lunch specials, open 12pm to 3pm and 5pm to 10:30pm), a 1-minute walk from Koya Soho.\n\nAcross typical spend, you can save around £9.50 in total. Walking between stops takes 1 minute in total, separate from getting to Stop 1. Today's weather is forecast as mostly cloudy with a high around 12 degrees Celsius (30% rain chance). Conditions look comfortable for walking between stops. This uses Google Maps data; source links are in the Rewards panel. Would you like to add a stop between lunch and dinner, such as Arts & Activities, Independent Shops, or Cafes & Bakeries?"}
+```
+[model]
+<warm> Here is your local high street walking plan for today in London:
+- Stop 1 (Lunch): Koya Soho (£5 off handmade udon and small plates when you spend £25 or more, open 12pm to 10:30pm), a 1-minute walk from Soho, London.
+- Stop 2 (Dinner): Barrafina Dean Street (10% cashback on counter tapas and lunch specials, open 12pm to 3pm and 5pm to 10:30pm), a 1-minute walk from Koya Soho.
+
+Across typical spend, you can save around £9.50 in total. Walking between stops takes 1 minute in total, separate from getting to Stop 1. Today's weather is forecast as mostly cloudy with a high around 12 degrees Celsius (30% rain chance). Conditions look comfortable for walking between stops. This uses Google Maps data; source links are in the Rewards panel. Would you like to add a stop between lunch and dinner, such as Arts & Activities, Independent Shops, or Cafes & Bakeries?
+[user]
+Yes, add arts and activities between them.
+[model]
+```tool_code
+assist_rewards(categories="activities")
+```
+```tool_outputs
+{"agent_action": "Here is your local high street walking plan for today in London:\n- Stop 1 (Lunch): Koya Soho (£5 off handmade udon and small plates when you spend £25 or more, open 12pm to 10:30pm), a 1-minute walk from Soho, London.\n- Stop 2 (Afternoon): Prince Charles Cinema (2-for-1 on repertory film screenings, open 12pm to 11pm), a 4-minute walk from Koya Soho.\n- Stop 3 (Dinner): Barrafina Dean Street (10% cashback on counter tapas and lunch specials, open 12pm to 3pm and 5pm to 10:30pm), a 6-minute walk from Prince Charles Cinema.\n\nAcross typical spend, you can save around £23.50 in total. Walking between stops takes 10 minutes in total, separate from getting to Stop 1. Today's weather is forecast as mostly cloudy with a high around 12 degrees Celsius (30% rain chance). Conditions look comfortable for walking between stops. This uses Google Maps data; source links are in the Rewards panel."}
+```
+[model]
+<warm> Here is your local high street walking plan for today in London:
+- Stop 1 (Lunch): Koya Soho (£5 off handmade udon and small plates when you spend £25 or more, open 12pm to 10:30pm), a 1-minute walk from Soho, London.
+- Stop 2 (Afternoon): Prince Charles Cinema (2-for-1 on repertory film screenings, open 12pm to 11pm), a 4-minute walk from Koya Soho.
+- Stop 3 (Dinner): Barrafina Dean Street (10% cashback on counter tapas and lunch specials, open 12pm to 3pm and 5pm to 10:30pm), a 6-minute walk from Prince Charles Cinema.
+
+Across typical spend, you can save around £23.50 in total. Walking between stops takes 10 minutes in total, separate from getting to Stop 1. Today's weather is forecast as mostly cloudy with a high around 12 degrees Celsius (30% rain chance). Conditions look comfortable for walking between stops. This uses Google Maps data; source links are in the Rewards panel.
 End example
 </examples>

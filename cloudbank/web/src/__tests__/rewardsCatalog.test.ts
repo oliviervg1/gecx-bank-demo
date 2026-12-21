@@ -3,6 +3,7 @@ import {
   REWARDS_CATALOG,
   buildGoogleMapsDirectionsUrl,
   buildManualItinerary,
+  buildManualItineraryPlan,
   decodeGooglePolyline,
   estimateCombinedSavingsPence,
   findCitySlug,
@@ -298,8 +299,8 @@ describe('rewardsCatalog helpers', () => {
     expect(stops.map((s) => s.id)).not.toContain('york-late-closed')
     expect(stops.map((s) => s.id)).toContain('york-lunch-bistro')
 
-    // Competing Saturday-open stops in the same slot preserve catalogue order
-    // (NOT alphabetical or category tie-breaking), matching assist_rewards._select_itinerary_stops 1:1.
+    // Competing Saturday-open stops: avoids stacking back-to-back food (picks Alpha Books over Zeta Bakery)
+    // and breaks exact equal-distance same-category ties deterministically by catalogue order.
     const competingSlotCatalog: RewardsCatalog = {
       catalog_mode: 'partner_pilot',
       cities: {
@@ -350,10 +351,53 @@ describe('rewardsCatalog helpers', () => {
     }
     expect(buildManualItinerary('york', [], competingSlotCatalog).map((s) => s.id)).toEqual([
       'york-morn',
+      'york-late-alpha',
+      'york-lunch',
+      'york-afternoon',
+    ])
+
+    const equalCategoryTieCatalog: RewardsCatalog = {
+      ...competingSlotCatalog,
+      merchants: competingSlotCatalog.merchants.map((m) =>
+        m.id === 'york-late-zeta'
+          ? {
+              ...m,
+              category: 'shops' as const,
+              lat: PILOT_CATALOG.merchants[1]!.lat,
+              lng: PILOT_CATALOG.merchants[1]!.lng,
+            }
+          : m,
+      ),
+    }
+    expect(buildManualItinerary('york', [], equalCategoryTieCatalog).map((s) => s.id)).toEqual([
+      'york-morn',
       'york-late-zeta',
       'york-lunch',
       'york-afternoon',
     ])
+
+    if (REWARDS_CATALOG.catalog_mode === 'sample_demo') {
+      // Real Manchester Saturday 'All' itinerary never stacks back-to-back food or schedules post-lunch wellness.
+      const mcrPlan = buildManualItineraryPlan('manchester', [], REWARDS_CATALOG)
+      expect(mcrPlan).toHaveLength(4)
+      const foodCats = new Set(['coffee_and_bakery', 'dining', 'food_markets'])
+      for (let i = 0; i < mcrPlan.length - 1; i++) {
+        expect(
+          foodCats.has(mcrPlan[i]!.merchant.category) &&
+            foodCats.has(mcrPlan[i + 1]!.merchant.category),
+        ).toBe(false)
+      }
+      const lunchIdx = mcrPlan.findIndex((p) => p.merchant.category === 'dining')
+      if (lunchIdx >= 0) {
+        expect(mcrPlan.slice(lunchIdx + 1).some((p) => p.merchant.category === 'wellness')).toBe(
+          false,
+        )
+      }
+
+      // Dining-only manual itinerary caps at 2 stops labelled Lunch and Dinner.
+      const londonDiningPlan = buildManualItineraryPlan('london', ['dining'], REWARDS_CATALOG)
+      expect(londonDiningPlan.map((p) => p.role)).toEqual(['lunch', 'dinner'])
+    }
 
     // All-closed Saturday city returns empty list (never reintroduces closed venues)
     const allClosedCatalog: RewardsCatalog = {

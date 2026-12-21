@@ -113,6 +113,15 @@ _CANONICAL_REWARDS_CATEGORIES = frozenset(
         "activities",
     }
 )
+_CANONICAL_ITINERARY_ROLES = frozenset(
+    {
+        "morning",
+        "late_morning",
+        "lunch",
+        "afternoon",
+        "dinner",
+    }
+)
 
 # Standalone built-in fallback matching `cloudbank/shared/official_help_hosts.json`.
 _FALLBACK_OFFICIAL_HELP_HOSTS: frozenset[str] = frozenset(
@@ -792,6 +801,10 @@ def _normalize_rewards_items(raw_items: Any) -> dict[str, dict[str, Any]] | None
                 entry[k] = coerced
             elif k == "maps_uri":
                 if not isinstance(v, str) or not is_allowed_maps_link_url(v):
+                    return None
+                entry[k] = v
+            elif k == "itinerary_role":
+                if not isinstance(v, str) or v not in _CANONICAL_ITINERARY_ROLES:
                     return None
                 entry[k] = v
             else:

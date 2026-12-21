@@ -206,6 +206,89 @@ def _extract_prompt_categories(lower: str) -> list[str]:
     return found
 
 
+_ITINERARY_ROLE_LABELS: dict[str, str] = {
+    "morning": "Morning",
+    "late_morning": "Late morning",
+    "lunch": "Lunch",
+    "afternoon": "Afternoon",
+    "dinner": "Dinner",
+}
+
+
+def _pick_itinerary_plan(
+    city_slug: str | None = None,
+    categories: list[str] | None = None,
+    *,
+    want_lunch_dinner: bool = False,
+) -> tuple[str, dict[str, Any], list[tuple[dict[str, Any], str]]]:
+    cities = _REWARDS_CATALOG.get("cities") or {}
+    merchants = _REWARDS_CATALOG.get("merchants") or []
+    cat_set = set(categories or [])
+    slug = city_slug if city_slug and city_slug in cities else next(iter(cities.keys()), "manchester")
+    meta = cities.get(
+        slug,
+        {"display_name": "Local", "area_label": "Local area", "center_lat": 53.482, "center_lng": -2.236},
+    )
+    city_open = [
+        m
+        for m in merchants
+        if m.get("city") == slug
+        and str((m.get("fallback_hours_by_day") or {}).get("saturday") or "").lower() != "closed"
+        and (not cat_set or m.get("category") in cat_set)
+    ]
+    if not city_open:
+        return slug, meta, []
+    if want_lunch_dinner:
+        dining = [m for m in city_open if m.get("category") == "dining"]
+        non_food = [
+            m
+            for m in city_open
+            if m.get("category") in ("activities", "shops", "florists")
+        ]
+        if len(dining) >= 2:
+            if non_food:
+                return slug, meta, [
+                    (dining[0], "lunch"),
+                    (non_food[0], "afternoon"),
+                    (dining[1], "dinner"),
+                ]
+            return slug, meta, [(dining[0], "lunch"), (dining[1], "dinner")]
+    # Pick up to 3 alternating stops (avoiding stacked food) with explicit day-part roles.
+    cafes = [m for m in city_open if m.get("category") == "coffee_and_bakery"]
+    non_food = [
+        m
+        for m in city_open
+        if m.get("category") in ("shops", "florists", "activities", "wellness")
+    ]
+    meals = [m for m in city_open if m.get("category") in ("dining", "food_markets")]
+    plan: list[tuple[dict[str, Any], str]] = []
+    used: set[str] = set()
+    if cafes:
+        plan.append((cafes[0], "morning"))
+        used.add(str(cafes[0]["id"]))
+    if non_food:
+        plan.append((non_food[0], "late_morning"))
+        used.add(str(non_food[0]["id"]))
+    if meals:
+        plan.append((meals[0], "lunch"))
+        used.add(str(meals[0]["id"]))
+    elif len(cafes) >= 2 and str(cafes[1]["id"]) not in used:
+        plan.append((cafes[1], "afternoon"))
+        used.add(str(cafes[1]["id"]))
+    elif len(non_food) >= 2 and str(non_food[1]["id"]) not in used:
+        plan.append((non_food[1], "afternoon"))
+        used.add(str(non_food[1]["id"]))
+    for m in city_open:
+        if len(plan) >= 3:
+            break
+        if str(m["id"]) not in used:
+            slot = str(m.get("itinerary_slot") or "afternoon")
+            role = slot if slot in _ITINERARY_ROLE_LABELS else "afternoon"
+            plan.append((m, role))
+            used.add(str(m["id"]))
+    return slug, meta, plan[:3]
+
+
 def _pick_city_and_merchants(
     limit: int = 4,
     city_slug: str | None = None,
@@ -645,9 +728,14 @@ class FakeBidiUpstream:
             use_browser_origin = has_browser_loc and (
                 "my shared location" in lower or target_city is None
             )
-            slug, city_meta, stops = _pick_city_and_merchants(
-                3, target_city or str(rew_state.get("city_slug") or "manchester"), selected_cats
+            want_lunch_dinner = "lunch" in lower and "dinner" in lower
+            slug, city_meta, planned = _pick_itinerary_plan(
+                target_city or str(rew_state.get("city_slug") or "manchester"),
+                selected_cats,
+                want_lunch_dinner=want_lunch_dinner,
             )
+            stops = [m for m, _ in planned]
+            roles_by_id = {str(m["id"]): role for m, role in planned}
             rew_state["stage"] = "itinerary_shown"
             rew_state["city_slug"] = slug
             rew_state["categories"] = selected_cats
@@ -669,6 +757,7 @@ class FakeBidiUpstream:
                     "hours_text": f"Open Saturday {m['fallback_hours_by_day']['saturday']}",
                     "hours_status": "verified",
                     "maps_uri": uri,
+                    "itinerary_role": roles_by_id[str(m["id"])],
                 }
                 sources.append(
                     {
@@ -789,10 +878,17 @@ class FakeBidiUpstream:
                     else f", a 3-minute walk from {area_label}"
                 )
                 spoken_hrs = _format_12h_hours(str(m["fallback_hours_by_day"]["saturday"]))
+                role_label = _ITINERARY_ROLE_LABELS.get(roles_by_id[str(m["id"])], "")
+                stop_prefix = f"- Stop {idx + 1} ({role_label})" if role_label else f"- Stop {idx + 1}"
                 itinerary_lines.append(
-                    f"- Stop {idx + 1}: {m['name']} ({_format_offer_phrase(m)}, open {spoken_hrs}{leg_clause})."
+                    f"{stop_prefix}: {m['name']} ({_format_offer_phrase(m)}, open {spoken_hrs}{leg_clause})."
                 )
             itinerary_body = "\n".join(itinerary_lines)
+            upsell_tail = (
+                " Would you like to add a stop between lunch and dinner, such as Arts & Activities, Independent Shops, or Cafes & Bakeries?"
+                if [roles_by_id[str(m["id"])] for m in stops] == ["lunch", "dinner"]
+                else ""
+            )
             await conn.send(
                 json.dumps(
                     {
@@ -802,7 +898,7 @@ class FakeBidiUpstream:
                             "text": (
                                 f"Here is your local high street walking plan for Saturday in {city_meta['display_name']}:\n"
                                 f"{itinerary_body}\n\n"
-                                "This uses Google Maps data; source links are in the Rewards panel."
+                                f"This uses Google Maps data; source links are in the Rewards panel.{upsell_tail}"
                             ),
                             "diagnosticInfo": {
                                 "messages": [

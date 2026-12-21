@@ -38,6 +38,7 @@ import {
   formatOfferSummary,
   merchantSavingPence,
   quantizeCoord3dp,
+  selectItineraryPlan,
   selectItineraryStops,
   type CatalogueSummaryMerchant,
   type MerchantOfferFields,
@@ -359,14 +360,32 @@ describe('parity_vectors.json: rewards_offer_vectors (5 reward variants, summari
     'matches deterministic itinerary selection parity vector $id',
     (row) => {
       const pool = rewardsVectors.itinerary_pool as unknown as RewardsMerchant[]
-      const selected = selectItineraryStops(
+      const planned = selectItineraryPlan(
         row.city_slug,
         row.selected_categories as RewardsCanonicalCategoryId[],
         row.day_key as RewardsDayKey,
         row.prioritized_ids,
         pool,
+        false,
+        row.origin_lat,
+        row.origin_lng,
+        row.day_parts,
       )
-      expect(selected.map((m) => m.id)).toEqual(row.expected_ids)
+      expect(planned.map((item) => item.merchant.id)).toEqual(row.expected_ids)
+      expect(planned.map((item) => item.role)).toEqual(row.expected_roles)
+
+      const selectedStops = selectItineraryStops(
+        row.city_slug,
+        row.selected_categories as RewardsCanonicalCategoryId[],
+        row.day_key as RewardsDayKey,
+        row.prioritized_ids,
+        pool,
+        false,
+        row.origin_lat,
+        row.origin_lng,
+        row.day_parts,
+      )
+      expect(selectedStops.map((m) => m.id)).toEqual(row.expected_ids)
     },
   )
 })

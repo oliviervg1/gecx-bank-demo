@@ -392,6 +392,8 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     await expect(page.getByTestId('rewards-walking-beta-notice')).toBeVisible()
     const visibleStopNames = await page.getByTestId('rewards-itinerary-stop-name').allTextContents()
     expect(visibleStopNames).toHaveLength(3)
+    const visibleStopRoles = await page.getByTestId('rewards-itinerary-stop-role').allTextContents()
+    expect(visibleStopRoles.map((r) => r.trim())).toEqual(['Morning', 'Late morning', 'Afternoon'])
     const itineraryFormatted = page.getByTestId('assistant-formatted-content').last()
     await expect(itineraryFormatted.getByRole('listitem')).toHaveCount(visibleStopNames.length)
     for (const stopName of visibleStopNames) {
@@ -459,6 +461,16 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
 
     await expectNoDesktopDocumentOverflow(page, 'Split Workbench - Rewards Weekend Itinerary (Live)')
     await expectZeroAxeViolations(page, 'Split Workbench - Rewards Weekend Itinerary (Live)')
+
+    // 1b. Meal-part itinerary briefing ("lunch and dinner" in London Restaurants) -> Lunch + Dinner roles + upsell
+    await input.fill('Build a walking itinerary for restaurants in London for lunch and dinner.')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await expect(page.getByTestId('rewards-itinerary-stop-role')).toHaveCount(2)
+    const mealRoles = await page.getByTestId('rewards-itinerary-stop-role').allTextContents()
+    expect(mealRoles.map((r) => r.trim())).toEqual(['Lunch', 'Dinner'])
+    await expect(page.getByTestId('assistant-formatted-content').last()).toContainText(
+      /between lunch and dinner/i,
+    )
 
     // 2. Manual multi-category toggle + Weekend Itinerary CTA -> triggers live route for selected city & categories
     await page.getByRole('button', { name: 'Bristol', exact: true }).click()

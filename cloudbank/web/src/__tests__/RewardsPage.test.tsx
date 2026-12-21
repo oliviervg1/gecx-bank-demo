@@ -741,4 +741,79 @@ describe('RewardsPage', () => {
       await Promise.resolve()
     })
   })
+
+  it('renders live and manual Lunch and Dinner role badges from itinerary_role and buildManualItineraryPlan', async () => {
+    const diningCatalog: RewardsCatalog = {
+      ...SYNTHETIC_CATALOG,
+      merchants: [
+        ...SYNTHETIC_CATALOG.merchants,
+        makeVenue('bath-dinner', 'Abbey Tapas', 'bath', 'dining', 'lunch', {
+          fallback_hours_by_day: {
+            weekday: '12:00-15:00, 17:00-22:30',
+            saturday: '12:00-15:00, 17:00-22:30',
+            sunday: '12:00-21:00',
+          },
+        }),
+      ],
+    }
+
+    renderRewards({}, diningCatalog)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+
+    // Manual dining-only itinerary assigns Lunch + Dinner roles via buildManualItineraryPlan
+    fireEvent.click(screen.getByRole('button', { name: 'Restaurants & Pubs' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Weekend Itinerary' }))
+    const manualRoles = screen
+      .getAllByTestId('rewards-itinerary-stop-role')
+      .map((el) => el.textContent?.trim())
+    expect(manualRoles).toEqual(['Lunch', 'Dinner'])
+
+    // Live agent itinerary_role overrides static itinerary_slot (including Dinner)
+    await act(async () => {
+      viewCtx?.applyServerUiState({
+        seq: 1,
+        page: 'rewards',
+        rewards_view: 'itinerary',
+        rewards_categories: ['dining', 'activities'],
+        rewards_city: 'Bath',
+        rewards_area_label: 'Abbey Quarter, Bath',
+        rewards_location_source: 'persona',
+        rewards_origin_coords: { lat: 51.381, lng: -2.359 },
+        rewards_merchant_ids: ['bath-3', 'bath-5', 'bath-dinner'],
+        rewards_items: {
+          'bath-3': {
+            distance_meters: 120,
+            duration_minutes: 2,
+            distance_status: 'live',
+            hours_text: 'Open Saturday 11:00-21:00',
+            hours_status: 'verified',
+            itinerary_role: 'lunch',
+          },
+          'bath-5': {
+            distance_meters: 220,
+            duration_minutes: 3,
+            distance_status: 'live',
+            hours_text: 'Open Saturday 10:00-18:00',
+            hours_status: 'verified',
+            itinerary_role: 'afternoon',
+          },
+          'bath-dinner': {
+            distance_meters: 280,
+            duration_minutes: 4,
+            distance_status: 'live',
+            hours_text: 'Open Saturday 12:00-15:00, 17:00-22:30',
+            hours_status: 'verified',
+            itinerary_role: 'dinner',
+          },
+        },
+      })
+    })
+    const liveRoles = screen
+      .getAllByTestId('rewards-itinerary-stop-role')
+      .map((el) => el.textContent?.trim())
+    expect(liveRoles).toEqual(['Lunch', 'Afternoon', 'Dinner'])
+    await act(async () => {
+      await Promise.resolve()
+    })
+  })
 })

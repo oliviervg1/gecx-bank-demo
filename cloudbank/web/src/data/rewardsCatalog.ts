@@ -9,13 +9,19 @@ import {
   type RewardsCanonicalCategoryId,
   type RewardsCategoryId,
   type RewardsItemState,
+  type RewardsItineraryRole,
   type RewardsTravelMode,
 } from '../agent/protocol'
 import { formatPence } from '../util/currency'
 import { halfUp } from '../util/savingsMath'
 
+export type { RewardsItineraryRole }
 export type RewardsCatalogMode = 'sample_demo' | 'partner_pilot'
 export type RewardsItinerarySlot = 'morning' | 'late_morning' | 'lunch' | 'afternoon'
+export interface PlannedItineraryStop {
+  merchant: RewardsMerchant
+  role: RewardsItineraryRole
+}
 export type RewardsRewardType =
   | 'percentage_off'
   | 'cashback'
@@ -92,26 +98,38 @@ export const REWARDS_CATEGORY_OPTIONS: ReadonlyArray<{
   { id: 'activities', label: 'Arts & Activities' },
 ]
 
-export const ITINERARY_SLOT_LABELS: Record<RewardsItinerarySlot, string> = {
+export const ITINERARY_SLOT_LABELS: Record<RewardsItineraryRole, string> = {
   morning: 'Morning',
   late_morning: 'Late morning',
   lunch: 'Lunch',
   afternoon: 'Afternoon',
+  dinner: 'Dinner',
 }
 
-const ITINERARY_SLOTS_IN_ORDER: readonly RewardsItinerarySlot[] = [
+const MAX_ITINERARY_STOPS = 4
+const MAX_SLOT_CANDIDATES = 6
+
+const ITINERARY_ROLES_IN_ORDER: readonly RewardsItineraryRole[] = [
   'morning',
   'late_morning',
   'lunch',
   'afternoon',
+  'dinner',
 ]
 
-const SLOT_ORDER: Record<RewardsItinerarySlot, number> = {
+const VALID_ITINERARY_ROLE_SET = new Set<string>(ITINERARY_ROLES_IN_ORDER)
+
+const ROLE_ORDER: Record<RewardsItineraryRole, number> = {
   morning: 0,
   late_morning: 1,
   lunch: 2,
   afternoon: 3,
+  dinner: 4,
 }
+
+const FOOD_CATEGORIES = new Set<string>(['coffee_and_bakery', 'dining', 'food_markets'])
+const NON_FOOD_CATEGORIES = new Set<string>(['shops', 'florists', 'wellness', 'activities'])
+const HEAVY_FOOD_CATEGORIES = new Set<string>(['dining', 'food_markets'])
 
 const VALID_CANONICAL_SET = new Set<string>(REWARDS_CANONICAL_CATEGORIES)
 const UNSAFE_TEXT_RE = /[<>]|\p{Cc}/u
@@ -202,26 +220,542 @@ export function joinNaturalList(items: readonly string[]): string {
   return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]!}`
 }
 
+function asFiniteCoord(val: unknown, low: number, high: number): number | null {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return null
+  if (val >= low && val <= high) return val
+  return null
+}
+
+function normalizeDayParts(rawRoles?: readonly string[]): RewardsItineraryRole[] {
+  if (!Array.isArray(rawRoles) || rawRoles.length === 0) return []
+  const found = new Set<string>()
+  for (const item of rawRoles) {
+    if (typeof item !== 'string') continue
+    const norm = item.trim().toLowerCase()
+    if (VALID_ITINERARY_ROLE_SET.has(norm)) {
+      found.add(norm)
+    }
+  }
+  const ordered = ITINERARY_ROLES_IN_ORDER.filter((role) => found.has(role))
+  if (ordered.length > MAX_ITINERARY_STOPS) {
+    return ['morning', 'lunch', 'afternoon', 'dinner']
+  }
+  return ordered
+}
+
+function parseHoursIntervals(hoursStr: string): Array<[number, number]> {
+  const cleaned = (hoursStr || '').trim()
+  if (!cleaned || cleaned.toLowerCase() === 'closed') return []
+  const intervals: Array<[number, number]> = []
+  for (const part of cleaned.split(',')) {
+    const seg = part.trim()
+    const dashIdx = seg.indexOf('-')
+    if (dashIdx < 0) continue
+    const startTok = seg.slice(0, dashIdx).trim()
+    const endTok = seg.slice(dashIdx + 1).trim()
+    const sColon = startTok.indexOf(':')
+    const eColon = endTok.indexOf(':')
+    if (sColon < 0 || eColon < 0) continue
+    const shS = startTok.slice(0, sColon)
+    const smS = startTok.slice(sColon + 1)
+    const ehS = endTok.slice(0, eColon)
+    const emS = endTok.slice(eColon + 1)
+    if (
+      !/^\d+$/.test(shS) ||
+      !/^\d+$/.test(smS) ||
+      !/^\d+$/.test(ehS) ||
+      !/^\d+$/.test(emS)
+    ) {
+      continue
+    }
+    const sh = Number.parseInt(shS, 10)
+    const sm = Number.parseInt(smS, 10)
+    const eh = Number.parseInt(ehS, 10)
+    const em = Number.parseInt(emS, 10)
+    if (sh < 0 || sh > 24 || sm < 0 || sm > 59 || eh < 0 || eh > 24 || em < 0 || em > 59) {
+      continue
+    }
+    if ((sh === 24 && sm !== 0) || (eh === 24 && em !== 0)) continue
+    const startMin = sh * 60 + sm
+    let endMin = eh * 60 + em
+    if (endMin === startMin) continue
+    if (endMin < startMin) endMin += 1440
+    intervals.push([startMin, endMin])
+  }
+  return intervals
+}
+
+function isDinnerSuitable(merchant: RewardsMerchant, dayKey: RewardsDayKey): boolean {
+  const intervals = parseHoursIntervals(merchant.fallback_hours_by_day?.[dayKey] ?? '')
+  return intervals.some(([start, end]) => start >= 1020 || end >= 1170)
+}
+
+function dinnerServiceScore(merchant: RewardsMerchant, dayKey: RewardsDayKey): number {
+  const intervals = parseHoursIntervals(merchant.fallback_hours_by_day?.[dayKey] ?? '')
+  if (intervals.length >= 2 && intervals.some(([start]) => start >= 1020)) return 2
+  if (intervals.some(([, end]) => end >= 1320)) return 1
+  return 0
+}
+
+function isMorningSuitable(merchant: RewardsMerchant, dayKey: RewardsDayKey): boolean {
+  const intervals = parseHoursIntervals(merchant.fallback_hours_by_day?.[dayKey] ?? '')
+  return intervals.length > 0 && intervals[0]![0] <= 630
+}
+
+function pairDistanceMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  return Math.floor(haversineMeters(lat1, lng1, lat2, lng2) + 0.5)
+}
+
+function merchantCoords(merchant: RewardsMerchant): [number, number] | null {
+  const lat = asFiniteCoord(merchant.lat, -90, 90)
+  const lng = asFiniteCoord(merchant.lng, -180, 180)
+  if (lat === null || lng === null) return null
+  return [lat, lng]
+}
+
+type RoleSpec = [RewardsItineraryRole, readonly string[]]
+
+function preferredCatsForRole(
+  role: RewardsItineraryRole,
+  hasNonFood: boolean,
+  hasFood: boolean,
+  hasNonWorkoutNonFood: boolean,
+  hasCafe: boolean,
+  hasMealFood: boolean,
+): readonly string[] {
+  if (role === 'morning') {
+    if (hasFood) return ['coffee_and_bakery', 'wellness']
+    return ['wellness', 'shops', 'florists', 'activities']
+  }
+  if (role === 'late_morning') {
+    if (hasNonFood) return ['shops', 'florists', 'wellness', 'activities']
+    return ['food_markets', 'coffee_and_bakery', 'dining']
+  }
+  if (role === 'lunch') {
+    if (hasMealFood) return ['dining', 'food_markets']
+    if (hasFood) return ['coffee_and_bakery']
+    return ['shops', 'florists', 'activities', 'wellness']
+  }
+  if (role === 'afternoon') {
+    if (hasNonWorkoutNonFood) return ['activities', 'shops', 'florists']
+    if (hasCafe && hasFood) return ['coffee_and_bakery']
+    if (hasNonFood) return ['wellness']
+    return ['food_markets', 'dining']
+  }
+  if (hasFood) return ['dining', 'food_markets']
+  return ['activities', 'shops', 'florists', 'wellness']
+}
+
+function roleSpecsExplicit(
+  cityOpen: readonly RewardsMerchant[],
+  explicitDayParts: readonly RewardsItineraryRole[],
+  dayKey: RewardsDayKey,
+  availCats: ReadonlySet<string>,
+  foodOpen: readonly RewardsMerchant[],
+  nonFoodOpen: readonly RewardsMerchant[],
+  nonWorkoutNonFood: readonly RewardsMerchant[],
+  hasMealFood: boolean,
+): RoleSpec[] {
+  const hasFood = foodOpen.length > 0
+  const hasNonFood = nonFoodOpen.length > 0
+  const hasNonWorkout = nonWorkoutNonFood.length > 0
+  const cafeOpen = cityOpen.filter((m) => m.category === 'coffee_and_bakery')
+  const hasCafe = cafeOpen.length > 0
+  const mealDinnerOpen = cityOpen.filter(
+    (m) => HEAVY_FOOD_CATEGORIES.has(m.category) && isDinnerSuitable(m, dayKey),
+  )
+
+  let roles: RewardsItineraryRole[] = [...explicitDayParts]
+  if (roles.includes('dinner') && mealDinnerOpen.length === 0) {
+    roles = roles.filter((r) => r !== 'dinner')
+    if (roles.length === 0) return []
+  }
+
+  const maxSlots = Math.min(cityOpen.length, MAX_ITINERARY_STOPS)
+  const hasCafeAfternoonFiller =
+    hasCafe && availCats.has('dining') && (!roles.includes('morning') || cafeOpen.length >= 2)
+  const hasAfternoonFiller = hasNonWorkout || hasCafeAfternoonFiller
+  if (
+    roles.includes('lunch') &&
+    roles.includes('dinner') &&
+    !roles.includes('afternoon') &&
+    roles.length < maxSlots
+  ) {
+    if (hasAfternoonFiller) {
+      const lunchIdx = roles.indexOf('lunch')
+      roles = [...roles.slice(0, lunchIdx + 1), 'afternoon', ...roles.slice(lunchIdx + 1)]
+    } else if (availCats.has('wellness') && !roles.includes('morning')) {
+      roles = ['morning', ...roles]
+    }
+  }
+  if (
+    roles.includes('morning') &&
+    roles.includes('lunch') &&
+    !roles.includes('late_morning') &&
+    roles.length < maxSlots &&
+    hasNonFood &&
+    (!roles.includes('afternoon') || nonFoodOpen.length >= 2)
+  ) {
+    const mornIdx = roles.indexOf('morning')
+    roles = [...roles.slice(0, mornIdx + 1), 'late_morning', ...roles.slice(mornIdx + 1)]
+  }
+
+  roles = roles.slice(0, maxSlots)
+  return roles.map((role) => [
+    role,
+    preferredCatsForRole(role, hasNonFood, hasFood, hasNonWorkout, hasCafe, hasMealFood),
+  ])
+}
+
+function roleSpecsFoodOnly(
+  cityOpen: readonly RewardsMerchant[],
+  availCats: ReadonlySet<string>,
+  foodOpen: readonly RewardsMerchant[],
+  diningOpen: readonly RewardsMerchant[],
+  diningDinnerOpen: readonly RewardsMerchant[],
+  hasCafe: boolean,
+  hasMealFood: boolean,
+): RoleSpec[] {
+  let roles: RewardsItineraryRole[]
+  if (availCats.size === 1 && availCats.has('dining')) {
+    roles = diningOpen.length >= 2 && diningDinnerOpen.length > 0 ? ['lunch', 'dinner'] : ['lunch']
+  } else if (availCats.size === 1) {
+    const firstRole: RewardsItineraryRole = hasCafe ? 'morning' : 'late_morning'
+    roles = foodOpen.length >= 2 ? [firstRole, 'afternoon'] : [firstRole]
+  } else {
+    roles = []
+    if (hasCafe) {
+      roles.push('morning')
+    } else if (availCats.has('food_markets')) {
+      roles.push('late_morning')
+    }
+    if (availCats.has('dining') || (availCats.has('food_markets') && !roles.includes('late_morning'))) {
+      roles.push('lunch')
+    }
+    if (diningOpen.length >= 2 && diningDinnerOpen.length > 0 && roles.length < 3) {
+      roles.push('dinner')
+    }
+    if (roles.length === 0) roles = ['lunch']
+    roles = roles.slice(0, Math.min(roles.length, cityOpen.length, 3))
+  }
+  return roles.map((role) => [
+    role,
+    preferredCatsForRole(role, false, true, false, hasCafe, hasMealFood),
+  ])
+}
+
+function roleSpecsNonFoodOnly(
+  nonFoodOpen: readonly RewardsMerchant[],
+  availCats: ReadonlySet<string>,
+  hasNonWorkout: boolean,
+): RoleSpec[] {
+  const count = Math.min(MAX_ITINERARY_STOPS, nonFoodOpen.length)
+  let roles: RewardsItineraryRole[]
+  if (count === 1) {
+    const rawSlot = nonFoodOpen[0]!.itinerary_slot
+    roles =
+      rawSlot === 'morning' || rawSlot === 'late_morning' || rawSlot === 'afternoon'
+        ? [rawSlot]
+        : ['afternoon']
+  } else if (count === 2) {
+    roles = availCats.has('wellness') ? ['morning', 'afternoon'] : ['late_morning', 'afternoon']
+  } else if (count === 3) {
+    roles = ['morning', 'late_morning', 'afternoon']
+  } else {
+    roles = ['morning', 'late_morning', 'afternoon', 'afternoon']
+  }
+  return roles.map((role) => [
+    role,
+    preferredCatsForRole(role, true, false, hasNonWorkout, false, false),
+  ])
+}
+
+function roleSpecsMixed(
+  availCats: ReadonlySet<string>,
+  foodOpen: readonly RewardsMerchant[],
+  nonFoodOpen: readonly RewardsMerchant[],
+  diningDinnerOpen: readonly RewardsMerchant[],
+  hasNonWorkout: boolean,
+  hasCafe: boolean,
+  hasMealFood: boolean,
+): RoleSpec[] {
+  if (!hasNonWorkout) {
+    if (hasCafe && availCats.has('dining')) {
+      return [
+        ['morning', ['coffee_and_bakery']],
+        ['late_morning', ['wellness']],
+        ['lunch', ['dining']],
+      ]
+    }
+    if (hasMealFood) {
+      return [
+        ['morning', ['wellness']],
+        ['lunch', ['dining', 'food_markets']],
+      ]
+    }
+    return [
+      ['morning', ['wellness']],
+      ['late_morning', ['coffee_and_bakery']],
+    ]
+  }
+
+  if (nonFoodOpen.length >= 2 && foodOpen.length >= 2) {
+    if (hasCafe || availCats.has('wellness')) {
+      if (hasMealFood) {
+        return [
+          ['morning', ['coffee_and_bakery', 'wellness']],
+          ['late_morning', ['shops', 'florists', 'wellness', 'activities']],
+          ['lunch', ['dining', 'food_markets']],
+          ['afternoon', ['activities', 'shops', 'florists']],
+        ]
+      }
+      return [
+        ['morning', ['coffee_and_bakery', 'wellness']],
+        ['late_morning', ['shops', 'florists', 'wellness', 'activities']],
+        ['afternoon', ['coffee_and_bakery']],
+        ['afternoon', ['activities', 'shops', 'florists']],
+      ]
+    }
+    if (diningDinnerOpen.length > 0) {
+      return [
+        ['late_morning', ['shops', 'florists', 'activities']],
+        ['lunch', ['dining', 'food_markets']],
+        ['afternoon', ['activities', 'shops', 'florists']],
+        ['dinner', ['dining', 'food_markets']],
+      ]
+    }
+    return [
+      ['late_morning', ['shops', 'florists', 'activities']],
+      ['lunch', ['dining', 'food_markets']],
+      ['afternoon', ['activities', 'shops', 'florists']],
+    ]
+  }
+
+  if (nonFoodOpen.length === 1 && foodOpen.length >= 2) {
+    if (availCats.has('dining') && diningDinnerOpen.length > 0 && !hasCafe) {
+      return [
+        ['lunch', ['dining', 'food_markets']],
+        ['afternoon', ['activities', 'shops', 'florists']],
+        ['dinner', ['dining', 'food_markets']],
+      ]
+    }
+    if (hasCafe && hasMealFood) {
+      return [
+        ['morning', ['coffee_and_bakery']],
+        ['late_morning', ['shops', 'florists', 'activities']],
+        ['lunch', ['dining', 'food_markets']],
+      ]
+    }
+    if (hasCafe) {
+      return [
+        ['morning', ['coffee_and_bakery']],
+        ['late_morning', ['shops', 'florists', 'activities']],
+        ['afternoon', ['coffee_and_bakery']],
+      ]
+    }
+    return [
+      ['late_morning', ['shops', 'florists', 'activities']],
+      ['lunch', ['dining', 'food_markets']],
+    ]
+  }
+
+  if (foodOpen.length === 1 && nonFoodOpen.length >= 2) {
+    if (foodOpen[0]!.category === 'coffee_and_bakery') {
+      return [
+        ['morning', ['coffee_and_bakery']],
+        ['late_morning', ['shops', 'florists', 'wellness', 'activities']],
+        ['afternoon', ['activities', 'shops', 'florists']],
+      ]
+    }
+    return [
+      ['late_morning', ['shops', 'florists', 'wellness', 'activities']],
+      ['lunch', ['dining', 'food_markets']],
+      ['afternoon', ['activities', 'shops', 'florists']],
+    ]
+  }
+
+  if (foodOpen[0]!.category === 'coffee_and_bakery') {
+    return [
+      ['morning', ['coffee_and_bakery']],
+      ['late_morning', ['shops', 'florists', 'wellness', 'activities']],
+    ]
+  }
+  if (nonFoodOpen[0]!.category === 'activities' || nonFoodOpen[0]!.itinerary_slot === 'afternoon') {
+    return [
+      ['lunch', ['dining', 'food_markets']],
+      ['afternoon', ['activities', 'shops', 'florists']],
+    ]
+  }
+  return [
+    ['late_morning', ['shops', 'florists', 'wellness']],
+    ['lunch', ['dining', 'food_markets']],
+  ]
+}
+
+function buildItineraryRoleSpecs(
+  cityOpen: readonly RewardsMerchant[],
+  explicitDayParts: readonly RewardsItineraryRole[],
+  dayKey: RewardsDayKey,
+): RoleSpec[] {
+  if (cityOpen.length === 0) return []
+  const availCats = new Set<string>(cityOpen.map((m) => m.category))
+  const foodOpen = cityOpen.filter((m) => FOOD_CATEGORIES.has(m.category))
+  const nonFoodOpen = cityOpen.filter((m) => NON_FOOD_CATEGORIES.has(m.category))
+  const nonWorkoutNonFood = nonFoodOpen.filter((m) => m.category !== 'wellness')
+  const hasNonWorkout = nonWorkoutNonFood.length > 0
+  const hasCafe = availCats.has('coffee_and_bakery')
+  const hasMealFood = availCats.has('dining') || availCats.has('food_markets')
+  const diningOpen = cityOpen.filter((m) => m.category === 'dining')
+  const diningDinnerOpen = diningOpen.filter((m) => isDinnerSuitable(m, dayKey))
+
+  if (explicitDayParts.length > 0) {
+    return roleSpecsExplicit(
+      cityOpen,
+      explicitDayParts,
+      dayKey,
+      availCats,
+      foodOpen,
+      nonFoodOpen,
+      nonWorkoutNonFood,
+      hasMealFood,
+    )
+  }
+  if (foodOpen.length > 0 && nonFoodOpen.length === 0) {
+    return roleSpecsFoodOnly(
+      cityOpen,
+      availCats,
+      foodOpen,
+      diningOpen,
+      diningDinnerOpen,
+      hasCafe,
+      hasMealFood,
+    )
+  }
+  if (nonFoodOpen.length > 0 && foodOpen.length === 0) {
+    return roleSpecsNonFoodOnly(nonFoodOpen, availCats, hasNonWorkout)
+  }
+  return roleSpecsMixed(
+    availCats,
+    foodOpen,
+    nonFoodOpen,
+    diningDinnerOpen,
+    hasNonWorkout,
+    hasCafe,
+    hasMealFood,
+  )
+}
+
+interface CandidateScore {
+  scalars: [number, number, number, number, number, number, number, number, number]
+  indexTiebreak: number[]
+}
+
+function compareCandidateScores(a: CandidateScore, b: CandidateScore): number {
+  for (let i = 0; i < a.scalars.length; i++) {
+    const diff = a.scalars[i]! - b.scalars[i]!
+    if (diff !== 0) return diff
+  }
+  const len = Math.min(a.indexTiebreak.length, b.indexTiebreak.length)
+  for (let i = 0; i < len; i++) {
+    const diff = a.indexTiebreak[i]! - b.indexTiebreak[i]!
+    if (diff !== 0) return diff
+  }
+  return a.indexTiebreak.length - b.indexTiebreak.length
+}
+
+function scoreItineraryCandidate(
+  seq: readonly RewardsMerchant[],
+  roleSpecs: readonly RoleSpec[],
+  dayKey: RewardsDayKey,
+  prioSet: ReadonlySet<string>,
+  catIndex: ReadonlyMap<string, number>,
+  originCoords: [number, number] | null,
+): CandidateScore {
+  const k = seq.length
+  let adjacentFood = 0
+  for (let i = 0; i < k - 1; i++) {
+    if (FOOD_CATEGORIES.has(seq[i]!.category) && FOOD_CATEGORIES.has(seq[i + 1]!.category)) {
+      adjacentFood += 1
+    }
+  }
+  let postDiningWellness = 0
+  for (let i = 0; i < k; i++) {
+    if (HEAVY_FOOD_CATEGORIES.has(seq[i]!.category)) {
+      for (let j = i + 1; j < k; j++) {
+        if (seq[j]!.category === 'wellness') postDiningWellness += 1
+      }
+    }
+  }
+  let nonDinnerInDinner = 0
+  let nonMorningInMorning = 0
+  let preferredMatches = 0
+  let dinnerBonus = 0
+  let prioOverlap = 0
+  const distinctCats = new Set<string>()
+  let totalMeters = 0
+  let prevCoords = originCoords
+  const indexTiebreak: number[] = []
+
+  for (let i = 0; i < k; i++) {
+    const m = seq[i]!
+    const [role, prefCats] = roleSpecs[i]!
+    if (
+      role === 'dinner' &&
+      (!HEAVY_FOOD_CATEGORIES.has(m.category) || !isDinnerSuitable(m, dayKey))
+    ) {
+      nonDinnerInDinner += 1
+    }
+    if (role === 'morning' && !isMorningSuitable(m, dayKey)) {
+      nonMorningInMorning += 1
+    }
+    if (prefCats.includes(m.category)) preferredMatches += 1
+    distinctCats.add(m.category)
+    if (role === 'dinner') dinnerBonus += dinnerServiceScore(m, dayKey)
+    if (prioSet.has(m.id)) prioOverlap += 1
+    const curCoords = merchantCoords(m)
+    if (prevCoords !== null && curCoords !== null) {
+      totalMeters += pairDistanceMeters(prevCoords[0], prevCoords[1], curCoords[0], curCoords[1])
+    }
+    prevCoords = curCoords
+    indexTiebreak.push(catIndex.get(m.id) ?? 9999)
+  }
+
+  return {
+    scalars: [
+      adjacentFood,
+      postDiningWellness,
+      nonDinnerInDinner,
+      nonMorningInMorning,
+      -preferredMatches,
+      -distinctCats.size,
+      -dinnerBonus,
+      -prioOverlap,
+      totalMeters,
+    ],
+    indexTiebreak,
+  }
+}
+
 /**
- * Exact 1:1 mirror of assist_rewards._select_itinerary_stops.
- * Filters strictly to selectedCategories (never injecting unselected categories),
- * prioritizes last_overview_ids across distinct itinerary slots, tops up to 4 stops,
- * and sorts stably by (itinerary_slot, catalogue_index).
+ * Exact 1:1 mirror of assist_rewards._select_itinerary_plan.
+ * Plans logically paced, non-stacked, shortest-path (merchant, role) stops strictly
+ * within selectedCategories and opening hours, matching parity_vectors.json element-for-element.
  */
-export function selectItineraryStops(
+export function selectItineraryPlan(
   citySlug: string,
   selectedCategories: readonly RewardsCanonicalCategoryId[],
   dayKey: RewardsDayKey = 'saturday',
   prioritizedIds: readonly string[] = [],
   merchants: readonly RewardsMerchant[] = REWARDS_CATALOG.merchants,
   includeClosedFallback: boolean = false,
-): RewardsMerchant[] {
+  originLat?: number | null,
+  originLng?: number | null,
+  dayParts: readonly string[] = [],
+): PlannedItineraryStop[] {
   const catIndex = new Map<string, number>()
   merchants.forEach((m, idx) => catIndex.set(m.id, idx))
 
-  const filterSet = new Set<string>(
-    selectedCategories.filter((c) => VALID_CANONICAL_SET.has(c)),
-  )
+  const filterSet = new Set<string>(selectedCategories.filter((c) => VALID_CANONICAL_SET.has(c)))
   const cityMerchants = merchants.filter(
     (m) => m.city === citySlug && (filterSet.size === 0 || filterSet.has(m.category)),
   )
@@ -232,70 +766,151 @@ export function selectItineraryStops(
     (m) => m.fallback_hours_by_day[dayKey].trim().toLowerCase() === 'closed',
   )
 
-  let stops: RewardsMerchant[] = []
   if (cityOpen.length === 0) {
     if (!includeClosedFallback) return []
-    stops = cityClosed.slice(0, 4)
-  } else {
-    const openById = new Map<string, RewardsMerchant>()
-    for (const m of cityOpen) openById.set(m.id, m)
+    const fallbackStops = cityClosed.slice(0, MAX_ITINERARY_STOPS)
+    fallbackStops.sort((a, b) => {
+      const rankA = VALID_ITINERARY_ROLE_SET.has(a.itinerary_slot)
+        ? ROLE_ORDER[a.itinerary_slot]
+        : 99
+      const rankB = VALID_ITINERARY_ROLE_SET.has(b.itinerary_slot)
+        ? ROLE_ORDER[b.itinerary_slot]
+        : 99
+      if (rankA !== rankB) return rankA - rankB
+      return (catIndex.get(a.id) ?? 9999) - (catIndex.get(b.id) ?? 9999)
+    })
+    return fallbackStops.map((m) => ({
+      merchant: m,
+      role: VALID_ITINERARY_ROLE_SET.has(m.itinerary_slot) ? m.itinerary_slot : 'afternoon',
+    }))
+  }
 
-    const prioList: RewardsMerchant[] = []
-    const prioSeen = new Set<string>()
-    for (const mid of prioritizedIds) {
-      const m = openById.get(mid)
-      if (m && !prioSeen.has(mid)) {
-        prioList.push(m)
-        prioSeen.add(mid)
-      }
-    }
-    const otherList = cityOpen.filter((m) => !prioSeen.has(m.id))
+  const explicitParts = normalizeDayParts(dayParts)
+  const roleSpecs = buildItineraryRoleSpecs(cityOpen, explicitParts, dayKey)
+  if (roleSpecs.length === 0) return []
 
-    const usedIds = new Set<string>()
-    // Pass 1: distinct slots from prioritized overview stops.
-    for (const slot of ITINERARY_SLOTS_IN_ORDER) {
-      const match = prioList.find((m) => m.itinerary_slot === slot && !usedIds.has(m.id))
-      if (match) {
-        stops.push(match)
-        usedIds.add(match.id)
+  const validLat = asFiniteCoord(originLat, -90, 90)
+  const validLng = asFiniteCoord(originLng, -180, 180)
+  const originCoords: [number, number] | null =
+    validLat !== null && validLng !== null ? [validLat, validLng] : null
+  const prioSet = new Set<string>(prioritizedIds.filter((id) => typeof id === 'string'))
+
+  const originDist = (m: RewardsMerchant): number => {
+    const coords = merchantCoords(m)
+    if (originCoords === null || coords === null) return 0
+    return pairDistanceMeters(originCoords[0], originCoords[1], coords[0], coords[1])
+  }
+
+  const slotCandidates: RewardsMerchant[][] = roleSpecs.map(([role, prefCats]) => {
+    const ranked = [...cityOpen].sort((a, b) => {
+      const aPref = prefCats.includes(a.category) ? 0 : 1
+      const bPref = prefCats.includes(b.category) ? 0 : 1
+      if (aPref !== bPref) return aPref - bPref
+
+      const aFit =
+        (role === 'dinner' && HEAVY_FOOD_CATEGORIES.has(a.category) && isDinnerSuitable(a, dayKey)) ||
+        (role === 'morning' && isMorningSuitable(a, dayKey)) ||
+        (role !== 'dinner' && role !== 'morning')
+          ? 0
+          : 1
+      const bFit =
+        (role === 'dinner' && HEAVY_FOOD_CATEGORIES.has(b.category) && isDinnerSuitable(b, dayKey)) ||
+        (role === 'morning' && isMorningSuitable(b, dayKey)) ||
+        (role !== 'dinner' && role !== 'morning')
+          ? 0
+          : 1
+      if (aFit !== bFit) return aFit - bFit
+
+      const aPrio = prioSet.has(a.id) ? 0 : 1
+      const bPrio = prioSet.has(b.id) ? 0 : 1
+      if (aPrio !== bPrio) return aPrio - bPrio
+
+      const distDiff = originDist(a) - originDist(b)
+      if (distDiff !== 0) return distDiff
+
+      return (catIndex.get(a.id) ?? 9999) - (catIndex.get(b.id) ?? 9999)
+    })
+    return ranked.slice(0, MAX_SLOT_CANDIDATES)
+  })
+
+  let bestScore: CandidateScore | null = null
+  let bestSeq: RewardsMerchant[] = []
+  const numSlots = roleSpecs.length
+
+  const search = (slotIdx: number, chosen: RewardsMerchant[], usedIds: Set<string>): void => {
+    if (slotIdx === numSlots) {
+      const score = scoreItineraryCandidate(
+        chosen,
+        roleSpecs,
+        dayKey,
+        prioSet,
+        catIndex,
+        originCoords,
+      )
+      if (bestScore === null || compareCandidateScores(score, bestScore) < 0) {
+        bestScore = score
+        bestSeq = [...chosen]
       }
+      return
     }
-    // Pass 2: remaining prioritized overview stops up to 4.
-    for (const m of prioList) {
-      if (stops.length >= 4) break
-      if (!usedIds.has(m.id)) {
-        stops.push(m)
-        usedIds.add(m.id)
-      }
-    }
-    // Pass 3: fill unused itinerary slots from other open matching-category venues.
-    const usedSlots = new Set(stops.map((m) => m.itinerary_slot))
-    for (const slot of ITINERARY_SLOTS_IN_ORDER) {
-      if (stops.length >= 4) break
-      if (usedSlots.has(slot)) continue
-      const match = otherList.find((m) => m.itinerary_slot === slot && !usedIds.has(m.id))
-      if (match) {
-        stops.push(match)
-        usedIds.add(match.id)
-        usedSlots.add(slot)
-      }
-    }
-    // Pass 4: fill remaining seats in deterministic catalogue order.
-    for (const m of otherList) {
-      if (stops.length >= 4) break
-      if (!usedIds.has(m.id)) {
-        stops.push(m)
-        usedIds.add(m.id)
-      }
+    for (const cand of slotCandidates[slotIdx]!) {
+      if (usedIds.has(cand.id)) continue
+      usedIds.add(cand.id)
+      chosen.push(cand)
+      search(slotIdx + 1, chosen, usedIds)
+      chosen.pop()
+      usedIds.delete(cand.id)
     }
   }
 
-  stops.sort((a, b) => {
-    const slotDiff = SLOT_ORDER[a.itinerary_slot] - SLOT_ORDER[b.itinerary_slot]
-    if (slotDiff !== 0) return slotDiff
-    return (catIndex.get(a.id) ?? 9999) - (catIndex.get(b.id) ?? 9999)
-  })
-  return stops.slice(0, 4)
+  search(0, [], new Set<string>())
+  return bestSeq.map((merchant, idx) => ({ merchant, role: roleSpecs[idx]![0] }))
+}
+
+/**
+ * Compatibility wrapper returning ordered stop objects from selectItineraryPlan.
+ */
+export function selectItineraryStops(
+  citySlug: string,
+  selectedCategories: readonly RewardsCanonicalCategoryId[],
+  dayKey: RewardsDayKey = 'saturday',
+  prioritizedIds: readonly string[] = [],
+  merchants: readonly RewardsMerchant[] = REWARDS_CATALOG.merchants,
+  includeClosedFallback: boolean = false,
+  originLat?: number | null,
+  originLng?: number | null,
+  dayParts: readonly string[] = [],
+): RewardsMerchant[] {
+  return selectItineraryPlan(
+    citySlug,
+    selectedCategories,
+    dayKey,
+    prioritizedIds,
+    merchants,
+    includeClosedFallback,
+    originLat,
+    originLng,
+    dayParts,
+  ).map((item) => item.merchant)
+}
+
+export function buildManualItineraryPlan(
+  citySlug: string,
+  selectedCategories: readonly RewardsCanonicalCategoryId[] = [],
+  catalog: RewardsCatalog = REWARDS_CATALOG,
+): PlannedItineraryStop[] {
+  const cityMeta = catalog.cities[citySlug]
+  return selectItineraryPlan(
+    citySlug,
+    selectedCategories,
+    'saturday',
+    [],
+    catalog.merchants,
+    false,
+    cityMeta ? quantizeCoord3dp(cityMeta.center_lat) : undefined,
+    cityMeta ? quantizeCoord3dp(cityMeta.center_lng) : undefined,
+    [],
+  )
 }
 
 export function buildManualItinerary(
@@ -303,13 +918,8 @@ export function buildManualItinerary(
   selectedCategories: readonly RewardsCanonicalCategoryId[] = [],
   catalog: RewardsCatalog = REWARDS_CATALOG,
 ): RewardsMerchant[] {
-  return selectItineraryStops(
-    citySlug,
-    selectedCategories,
-    'saturday',
-    [],
-    catalog.merchants,
-    false,
+  return buildManualItineraryPlan(citySlug, selectedCategories, catalog).map(
+    (item) => item.merchant,
   )
 }
 

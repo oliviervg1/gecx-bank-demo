@@ -3,6 +3,7 @@ import type {
   RewardsArrivalLegState,
   RewardsItemState,
   RewardsItineraryLegState,
+  RewardsItineraryRole,
   RewardsWeatherState,
 } from '../../agent/protocol'
 import {
@@ -20,6 +21,7 @@ import { formatGBPFromPence } from '../../util/currency'
 interface RewardsItineraryViewProps {
   stops: readonly RewardsMerchant[]
   itemsById: Record<string, RewardsItemState>
+  plannedRoles?: Record<string, RewardsItineraryRole>
   arrivalLeg: RewardsArrivalLegState | null
   showArrivalInfo: boolean
   legs: readonly RewardsItineraryLegState[]
@@ -34,6 +36,7 @@ interface RewardsItineraryViewProps {
 export function RewardsItineraryView({
   stops,
   itemsById,
+  plannedRoles,
   arrivalLeg,
   showArrivalInfo,
   legs,
@@ -161,6 +164,7 @@ export function RewardsItineraryView({
               // Itinerary stops always use walking directions for inter-stop navigation.
               const mapsLink = resolveMerchantMapsLink(stop, live, 'WALK')
               const hoursLine = resolveDisplayedHours(stop, live, 'itinerary')
+              const stopRole = live?.itinerary_role ?? plannedRoles?.[stop.id] ?? stop.itinerary_slot
 
               return (
                 <li
@@ -185,8 +189,11 @@ export function RewardsItineraryView({
                         >
                           {idx + 1}
                         </span>
-                        <span className="text-[0.6875rem] font-semibold uppercase tracking-[0.06em] text-brand-muted">
-                          {ITINERARY_SLOT_LABELS[stop.itinerary_slot]}
+                        <span
+                          data-testid="rewards-itinerary-stop-role"
+                          className="text-[0.6875rem] font-semibold uppercase tracking-[0.06em] text-brand-muted"
+                        >
+                          {ITINERARY_SLOT_LABELS[stopRole]}
                         </span>
                       </div>
 

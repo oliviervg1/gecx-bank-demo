@@ -11,7 +11,7 @@ import {
 } from '../../components/SegmentedTabs'
 import {
   REWARDS_CATALOG,
-  buildManualItinerary,
+  buildManualItineraryPlan,
   findCitySlug,
   formatOfferSummary,
   getAvailableCategoriesForCity,
@@ -23,6 +23,7 @@ import {
   joinNaturalList,
   resolveCitySlug,
   type RewardsCatalog,
+  type RewardsItineraryRole,
   type RewardsMerchant,
 } from '../../data/rewardsCatalog'
 import { usePersona } from '../../personas/PersonaProvider'
@@ -126,6 +127,22 @@ export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}
     activeCityMeta?.area_label ||
     cityDisplayName
 
+  const manualItineraryPlan = useMemo(
+    () =>
+      !rewardsHasLiveAgentData && rewardsView === 'itinerary'
+        ? buildManualItineraryPlan(activeCitySlug, rewardsCategories, catalog)
+        : [],
+    [rewardsHasLiveAgentData, rewardsView, activeCitySlug, rewardsCategories, catalog],
+  )
+
+  const manualPlannedRoles = useMemo<Record<string, RewardsItineraryRole>>(() => {
+    const roles: Record<string, RewardsItineraryRole> = {}
+    for (const item of manualItineraryPlan) {
+      roles[item.merchant.id] = item.role
+    }
+    return roles
+  }, [manualItineraryPlan])
+
   const allDisplayedMerchants = useMemo<RewardsMerchant[]>(() => {
     if (rewardsHasLiveAgentData) {
       const resolved: RewardsMerchant[] = []
@@ -136,13 +153,14 @@ export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}
       return resolved
     }
     if (rewardsView === 'itinerary') {
-      return buildManualItinerary(activeCitySlug, rewardsCategories, catalog)
+      return manualItineraryPlan.map((item) => item.merchant)
     }
     return getMerchantsForCity(activeCitySlug, rewardsCategories, catalog)
   }, [
     rewardsHasLiveAgentData,
     rewardsMerchantIds,
     rewardsView,
+    manualItineraryPlan,
     activeCitySlug,
     rewardsCategories,
     catalog,
@@ -453,6 +471,7 @@ export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}
             <RewardsItineraryView
               stops={visibleMerchants}
               itemsById={rewardsItems}
+              plannedRoles={rewardsHasLiveAgentData ? undefined : manualPlannedRoles}
               arrivalLeg={mapArrivalLeg}
               showArrivalInfo={isConfirmedNonBrowserItinerary || showBrowserOriginPin}
               legs={rewardsItineraryLegs}

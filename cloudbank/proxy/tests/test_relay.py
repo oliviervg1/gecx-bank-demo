@@ -1888,7 +1888,7 @@ async def test_relay_atomic_grant_id_throttling_and_v2_ui_state_privacy_normaliz
                 }
             }
         )
-        # 4. Valid spoken ui_state with coarse rewards_origin_coords + legacy "all" -> []
+        # 4. Valid spoken ui_state with coarse rewards_origin_coords, itinerary_role + legacy "all" -> []
         await fake_upstream.inject(
             {
                 "sessionOutput": {
@@ -1899,12 +1899,40 @@ async def test_relay_atomic_grant_id_throttling_and_v2_ui_state_privacy_normaliz
                         "rewards_category": "all",
                         "rewards_location_source": "spoken",
                         "rewards_origin_coords": {"lat": 51.513, "lng": -0.132},
+                        "rewards_items": {
+                            "london-barrafina-soho": {
+                                "distance_meters": 150.0,
+                                "duration_minutes": 2.0,
+                                "distance_status": "live",
+                                "hours_text": "12:00-15:00, 17:00-22:30",
+                                "hours_status": "verified",
+                                "itinerary_role": "dinner",
+                            }
+                        },
                     }
                 }
             }
         )
-        # 5. Rejected privacy/type violations
+        # 5. Rejected privacy/type/role violations
         for seq_num, bad_payload in (
+            (
+                100,
+                {
+                    "page": "rewards",
+                    "rewards_view": "itinerary",
+                    "rewards_location_source": "spoken",
+                    "rewards_items": {
+                        "london-barrafina-soho": {
+                            "distance_meters": 150,
+                            "duration_minutes": 2,
+                            "distance_status": "live",
+                            "hours_text": "12:00-22:30",
+                            "hours_status": "verified",
+                            "itinerary_role": "midnight_snack",
+                        }
+                    },
+                },
+            ),
             (3, {"page": "rewards", "rewards_location_source": "browser"}),
             (
                 4,
@@ -1996,6 +2024,7 @@ async def test_relay_atomic_grant_id_throttling_and_v2_ui_state_privacy_normaliz
         assert st2["seq"] == 2
         assert st2["rewards_categories"] == []
         assert st2["rewards_origin_coords"] == {"lat": 51.513, "lng": -0.132}
+        assert st2["rewards_items"]["london-barrafina-soho"]["itinerary_role"] == "dinner"
 
         st3 = ui_msgs[2]["state"]
         assert st3 == {"seq": 11, "page": "home"}
