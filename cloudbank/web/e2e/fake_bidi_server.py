@@ -219,6 +219,7 @@ def _pick_itinerary_plan(
     city_slug: str | None = None,
     categories: list[str] | None = None,
     *,
+    day_key: str = "weekday",
     want_lunch_dinner: bool = False,
 ) -> tuple[str, dict[str, Any], list[tuple[dict[str, Any], str]]]:
     cities = _REWARDS_CATALOG.get("cities") or {}
@@ -233,7 +234,7 @@ def _pick_itinerary_plan(
         m
         for m in merchants
         if m.get("city") == slug
-        and str((m.get("fallback_hours_by_day") or {}).get("saturday") or "").lower() != "closed"
+        and str((m.get("fallback_hours_by_day") or {}).get(day_key) or "").lower() != "closed"
         and (not cat_set or m.get("category") in cat_set)
     ]
     if not city_open:
@@ -712,14 +713,16 @@ class FakeBidiUpstream:
             )
             return False
 
-        if "weekend" in lower or "local businesses" in lower or "itinerary" in lower:
+        is_dinner_add = (
+            rew_state.get("stage") == "itinerary_shown"
+            and "dinner" in lower
+            and "itinerary" not in lower
+            and "lunch" not in lower
+            and "weekend" not in lower
+        )
+        if is_dinner_add or "weekend" in lower or "local businesses" in lower or "itinerary" in lower:
             seq = self._next_seq(session_id)
             prompt_cats = _extract_prompt_categories(lower)
-            selected_cats = (
-                []
-                if "balanced mix" in lower or "all categories" in lower
-                else (prompt_cats if prompt_cats else list(rew_state.get("categories") or []))
-            )
             target_city: str | None = None
             for city_key in ("bristol", "leeds", "london", "manchester"):
                 if city_key in lower:
@@ -728,17 +731,63 @@ class FakeBidiUpstream:
             use_browser_origin = has_browser_loc and (
                 "my shared location" in lower or target_city is None
             )
-            want_lunch_dinner = "lunch" in lower and "dinner" in lower
-            slug, city_meta, planned = _pick_itinerary_plan(
-                target_city or str(rew_state.get("city_slug") or "manchester"),
-                selected_cats,
-                want_lunch_dinner=want_lunch_dinner,
-            )
+            if is_dinner_add:
+                slug = str(rew_state.get("city_slug") or "manchester")
+                city_meta = (_REWARDS_CATALOG.get("cities") or {}).get(
+                    slug,
+                    {
+                        "display_name": "Local",
+                        "area_label": "Local area",
+                        "center_lat": 53.482,
+                        "center_lng": -2.236,
+                    },
+                )
+                day_key = str(rew_state.get("day_key") or "weekday")
+                day_label = str(rew_state.get("day_label") or "Today")
+                selected_cats = list(rew_state.get("categories") or [])
+                planned = list(rew_state.get("planned") or [])
+                used_ids = {str(m["id"]) for m, _ in planned}
+                dinner_cands = [
+                    m
+                    for m in (_REWARDS_CATALOG.get("merchants") or [])
+                    if m.get("city") == slug
+                    and m.get("category") == "dining"
+                    and str(m["id"]) not in used_ids
+                    and str((m.get("fallback_hours_by_day") or {}).get(day_key) or "").lower()
+                    != "closed"
+                ]
+                if dinner_cands and all(r != "dinner" for _, r in planned):
+                    planned = planned[:3] + [(dinner_cands[0], "dinner")]
+                    if selected_cats and "dining" not in selected_cats:
+                        selected_cats.append("dining")
+            else:
+                selected_cats = (
+                    []
+                    if "balanced mix" in lower or "all categories" in lower
+                    else (prompt_cats if prompt_cats else list(rew_state.get("categories") or []))
+                )
+                if "saturday" in lower or "weekend" in lower:
+                    day_key, day_label = "saturday", "Saturday"
+                elif "sunday" in lower:
+                    day_key, day_label = "sunday", "Sunday"
+                else:
+                    day_key, day_label = "weekday", "Today"
+                want_lunch_dinner = "lunch" in lower and "dinner" in lower
+                slug, city_meta, planned = _pick_itinerary_plan(
+                    target_city or str(rew_state.get("city_slug") or "manchester"),
+                    selected_cats,
+                    day_key=day_key,
+                    want_lunch_dinner=want_lunch_dinner,
+                )
             stops = [m for m, _ in planned]
             roles_by_id = {str(m["id"]): role for m, role in planned}
             rew_state["stage"] = "itinerary_shown"
             rew_state["city_slug"] = slug
             rew_state["categories"] = selected_cats
+            rew_state["planned"] = planned
+            rew_state["day_key"] = day_key
+            rew_state["day_label"] = day_label
+            day_prose = "today" if day_label == "Today" else day_label
             stop_ids = [str(m["id"]) for m in stops]
             origin_lat3 = _quantize_3dp(
                 float(loc["lat"]) if use_browser_origin else float(city_meta["center_lat"])
@@ -754,7 +803,7 @@ class FakeBidiUpstream:
                     "distance_meters": 210 + idx * 140,
                     "duration_minutes": 3 + idx * 2,
                     "distance_status": "live",
-                    "hours_text": f"Open Saturday {m['fallback_hours_by_day']['saturday']}",
+                    "hours_text": f"Open {day_prose} {m['fallback_hours_by_day'][day_key]}",
                     "hours_status": "verified",
                     "maps_uri": uri,
                     "itinerary_role": roles_by_id[str(m["id"])],
@@ -854,7 +903,7 @@ class FakeBidiUpstream:
                     "rain_chance_pct": 55,
                     "precip_type": "rain",
                     "is_daily_high": True,
-                    "date_label": "Saturday",
+                    "date_label": day_label,
                     "indoor_hint": "All stops are indoors.",
                 },
                 "maps_sources": sources,
@@ -877,7 +926,7 @@ class FakeBidiUpstream:
                     if idx > 0 and idx - 1 < len(legs)
                     else f", a 3-minute walk from {area_label}"
                 )
-                spoken_hrs = _format_12h_hours(str(m["fallback_hours_by_day"]["saturday"]))
+                spoken_hrs = _format_12h_hours(str(m["fallback_hours_by_day"][day_key]))
                 role_label = _ITINERARY_ROLE_LABELS.get(roles_by_id[str(m["id"])], "")
                 stop_prefix = f"- Stop {idx + 1} ({role_label})" if role_label else f"- Stop {idx + 1}"
                 itinerary_lines.append(
@@ -896,7 +945,7 @@ class FakeBidiUpstream:
                             "turnIndex": turn_idx,
                             "turnCompleted": True,
                             "text": (
-                                f"Here is your local high street walking plan for Saturday in {city_meta['display_name']}:\n"
+                                f"Here is your local high street walking plan for {day_prose} in {city_meta['display_name']}:\n"
                                 f"{itinerary_body}\n\n"
                                 f"This uses Google Maps data; source links are in the Rewards panel.{upsell_tail}"
                             ),

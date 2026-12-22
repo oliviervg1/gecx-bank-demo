@@ -2,6 +2,17 @@
 
 All notable changes to the Cloudbank Multi-Product Retail Banking Reference Application are documented in this file. Entries follow Why / Fix / Test / Docs so engineers and reviewers can trace both intent and verification.
 
+## [Unreleased] - 2026-12-22
+
+### Today-Default Walking Itineraries & Additive Follow-Up Day-Parts
+
+- **Why:** Fix two live QA findings on Local Rewards itineraries: (1) itineraries defaulted to Saturday even when callers asked for a walking plan on a weekday, and the UI tab was still labelled **Weekend Itinerary** with Saturday-only manual previews and CTA prompts; (2) asking a follow-up such as *"what about dinner?"* on an active itinerary replaced all existing stops with a 1-stop Dinner plan instead of keeping the active stops and appending Dinner.
+- **Fix:**
+  - **Today Default & Additive Day-Part Merging (`assist_rewards` & `rewards_agent`):** Simplified `_resolve_target_day` so itineraries default to today (`Europe/London`) and switch to Saturday or Sunday only when explicitly requested (`day_preference` is `"saturday"`, `"sunday"`, or `"weekend"`). Persisted `last_itinerary_roles` and `last_itinerary_stop_ids` (cleared cleanly via `_clear_last_itinerary`) so follow-up `day_parts` turns omitting `query_type` merge the new meal or time of day onto the active itinerary, inherit the active day and travel mode, prioritise existing stops, auto-add an open qualifying category via `_auto_add_day_part_categories` when needed, and state honestly when no venue is open for dinner on that day, while explicit `query_type="weekend_itinerary"` continues to replace the plan cleanly. Fixed `"closed today"` grammar and tightened `rewards_agent/instruction.txt` (adding an additive `"What about dinner?"` turn on Example 1) plus manifest descriptions.
+  - **Walking Itinerary UI & Today-Aware Manual Previews (`cloudbank/web`):** Renamed the **Weekend Itinerary** tab to **Walking Itinerary** across `RewardsPage.tsx`, `RewardsItineraryView.tsx`, and `BankingViewStateProvider.tsx`, updated manual CTA prompts to `"Build a walking itinerary for ..."`, added `getTodayRewardsDayKey` in `rewardsCatalog.ts` so manual Nearby Offers and Walking Itinerary previews and typical hours reflect today's day key in `Europe/London`, updated `HomePage.tsx` copy, and updated `cloudbank/web/e2e/fake_bidi_server.py` for today-default itineraries and additive `"What about dinner?"` follow-ups.
+- **Test:** Added controller regression tests in `cloudbank/tests/test_rewards_controller.py` covering weekday/Saturday/Sunday today defaults, explicit weekend override, 3-stop and 4-stop additive dinner merging, explicit single-meal replacement, day-/hours-aware category auto-add and honest dinner-unavailable notes, afternoon upsell pending-slot isolation, and `"closed today"` grammar; updated Vitest (`rewardsCatalog.test.ts`, `RewardsPage.test.tsx`, `BankingViewStateProvider.test.tsx`) and Playwright E2E (`cloudbank.spec.ts`); verified full `make check && make e2e`.
+- **Docs:** Updated `docs/tools/assist_rewards.md`, `docs/architecture/{banking_flows,bidi_ui_sync_and_session_runtime,end_to_end_walkthrough}.md`, `docs/guides/qa_tester_guide.md`, and `CHANGELOG.md`.
+
 ## [Unreleased] - 2026-12-21
 
 ### Activity-Aware Shortest-Path Itineraries, Meal-Part Briefing & Between-Meal Upsell

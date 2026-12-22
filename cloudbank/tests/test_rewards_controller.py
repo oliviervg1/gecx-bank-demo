@@ -3107,3 +3107,476 @@ def test_lunch_dinner_briefing_between_meal_upsell_and_logical_pacing(
         "london", ["dining"], "weekday", origin_lat=float("nan"), origin_lng=float("inf")
     )
     assert len(nan_plan) == 2
+
+    # 12. Itineraries default to today (Mon->today, Sat->Saturday, Sun->Sunday) unless weekend/Saturday/Sunday is requested
+    for cur_d, exp_key, exp_lbl in (
+        ("2026-12-21", "weekday", "today"),
+        ("2026-12-26", "saturday", "Saturday"),
+        ("2026-12-27", "sunday", "Sunday"),
+    ):
+        st_today = make_seeded_state("tom", struct_fixtures, current_date=cur_d)
+        ns_today = _load_synthetic_rewards_ns(st_today, catalog=meal_catalog)
+        today_res = ns_today["assist_rewards"](
+            query_type="weekend_itinerary",
+            categories="all",
+            location_override="London",
+        )
+        today_txt = _assert_rewards_envelope(today_res, st_today, ui_view_state_schema)
+        assert f"local high street walking plan for {exp_lbl} in London:" in today_txt
+        assert st_today["rewards_state"]["confirmed_day_key"] == exp_key
+        weather_ui = st_today["ui_view_state"].get("rewards_weather") or {}
+        assert weather_ui["date_label"] == ("Today" if exp_lbl == "today" else exp_lbl)
+
+    # Explicit day_preference='weekend' on Monday still targets Saturday
+    st_wk = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_wk = _load_synthetic_rewards_ns(st_wk, catalog=meal_catalog)
+    wk_res = ns_wk["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="London",
+        day_preference="weekend",
+    )
+    wk_txt = _assert_rewards_envelope(wk_res, st_wk, ui_view_state_schema)
+    assert "local high street walking plan for Saturday in London:" in wk_txt
+
+    # 13. Follow-up "what about dinner?" adds Dinner onto active itinerary (omitting query_type);
+    # explicit query_type='weekend_itinerary' replaces cleanly (F1, F3).
+    london_full_catalog = json.loads(json.dumps(meal_catalog))
+    london_full_catalog["merchants"].append(
+        {
+            "id": "london-soho-books",
+            "name": "Soho Independent Books",
+            "city": "london",
+            "neighbourhood": "Soho",
+            "address": "18 Berwick Street, London",
+            "postcode": "W1F 0PU",
+            "lat": 51.5142,
+            "lng": -0.1355,
+            "category": "shops",
+            "reward_type": "percentage_off",
+            "discount_pct": 15,
+            "offer_title": "independent books",
+            "typical_spend_pence": 2200,
+            "fallback_hours_by_day": {
+                "weekday": "10:00-18:00",
+                "saturday": "10:00-18:00",
+                "sunday": "11:00-17:00",
+            },
+            "indoor": True,
+            "short_blurb": "Independent Soho bookshop.",
+            "itinerary_slot": "late_morning",
+        }
+    )
+    base_all_fake = _load_fake_maps_with_catalog(london_full_catalog)
+
+    def _close_algerian(op: str, inp: dict[str, Any]) -> Any:
+        res = base_all_fake(op, inp)
+        assert res is not None
+        if op == "search_places" and "Algerian" in str(inp.get("textQuery") or ""):
+            res["text_output"][0]["summary"] = (
+                "Algerian Coffee Stores (52 Old Compton Street, W1D 4QE) [0]. Monday: Closed [0]."
+            )
+        return res
+
+    # 13a: 3-stop Late morning / Lunch / Afternoon (closed today grammar: "closed today", not "closed on today") + day_parts='dinner' -> 4 stops keeping prior 3!
+    st_add = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_add = _load_synthetic_rewards_ns(
+        st_add, maps_handler=_close_algerian, catalog=london_full_catalog
+    )
+    first_3 = ns_add["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="London",
+    )
+    first_3_txt = _assert_rewards_envelope(first_3, st_add, ui_view_state_schema)
+    assert "closed today." in first_3_txt
+    assert "closed on today" not in first_3_txt
+    first_ids = list(st_add["ui_view_state"]["rewards_merchant_ids"])
+    assert len(first_ids) == 3
+    assert st_add["rewards_state"]["last_itinerary_roles"] == ["late_morning", "lunch", "afternoon"]
+
+    add_res = ns_add["assist_rewards"](day_parts="dinner")
+    add_txt = _assert_rewards_envelope(add_res, st_add, ui_view_state_schema)
+    add_ids = st_add["ui_view_state"]["rewards_merchant_ids"]
+    add_items = st_add["ui_view_state"]["rewards_items"]
+    assert [add_items[mid]["itinerary_role"] for mid in add_ids] == [
+        "late_morning",
+        "lunch",
+        "afternoon",
+        "dinner",
+    ]
+    for prior_id in first_ids:
+        assert prior_id in add_ids
+    assert "Stop 4 (Dinner):" in add_txt
+    assert "Only 1 matching stop" not in add_txt
+
+    # 13b: 4-stop Saturday driving plan + omitted-query day_parts='dinner' preserves Saturday + driving and caps 5->4;
+    # explicit query_type='weekend_itinerary', day_parts='dinner' replaces cleanly with 1-stop Dinner (F3)!
+    st_add4 = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_add4 = _load_synthetic_rewards_ns(st_add4, catalog=london_full_catalog)
+    ns_add4["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="London",
+        day_preference="saturday",
+        travel_mode="driving",
+    )
+    assert st_add4["rewards_state"]["last_itinerary_roles"] == [
+        "morning",
+        "late_morning",
+        "lunch",
+        "afternoon",
+    ]
+    add4_res = ns_add4["assist_rewards"](day_parts="dinner")
+    add4_txt = _assert_rewards_envelope(add4_res, st_add4, ui_view_state_schema)
+    add4_ids = st_add4["ui_view_state"]["rewards_merchant_ids"]
+    add4_items = st_add4["ui_view_state"]["rewards_items"]
+    assert "for Saturday in London:" in add4_txt
+    assert "drive from Soho, London" in add4_txt
+    assert [add4_items[mid]["itinerary_role"] for mid in add4_ids] == [
+        "morning",
+        "lunch",
+        "afternoon",
+        "dinner",
+    ]
+    single_rep = ns_add4["assist_rewards"](query_type="weekend_itinerary", day_parts="dinner")
+    _assert_rewards_envelope(single_rep, st_add4, ui_view_state_schema)
+    single_ids = st_add4["ui_view_state"]["rewards_merchant_ids"]
+    assert [st_add4["ui_view_state"]["rewards_items"][mid]["itinerary_role"] for mid in single_ids] == [
+        "dinner"
+    ]
+
+    # 13c: Non-food late-opening itinerary (activities, 12:00+) + day_parts='morning' auto-adds coffee_and_bakery (F8),
+    # and + day_parts='dinner' auto-adds dining cleanly!
+    st_nf = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_nf = _load_synthetic_rewards_ns(st_nf, catalog=london_full_catalog)
+    ns_nf["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="activities",
+        location_override="London",
+    )
+    nf_morn = ns_nf["assist_rewards"](day_parts="morning")
+    _assert_rewards_envelope(nf_morn, st_nf, ui_view_state_schema)
+    morn_ids = st_nf["ui_view_state"]["rewards_merchant_ids"]
+    assert [st_nf["ui_view_state"]["rewards_items"][mid]["itinerary_role"] for mid in morn_ids] == [
+        "morning",
+        "afternoon",
+    ]
+    assert set(st_nf["ui_view_state"]["rewards_categories"]) == {"coffee_and_bakery", "activities"}
+
+    nf_add = ns_nf["assist_rewards"](day_parts="dinner")
+    _assert_rewards_envelope(nf_add, st_nf, ui_view_state_schema)
+    nf_ids = st_nf["ui_view_state"]["rewards_merchant_ids"]
+    nf_items = st_nf["ui_view_state"]["rewards_items"]
+    assert [nf_items[mid]["itinerary_role"] for mid in nf_ids] == [
+        "morning",
+        "afternoon",
+        "dinner",
+    ]
+    assert set(st_nf["ui_view_state"]["rewards_categories"]) == {
+        "coffee_and_bakery",
+        "dining",
+        "activities",
+    }
+
+    # 13d: F5, R2-F2, R2-F3 — day-aware dinner auto-add speaks honestly even with an unrelated live-closed stop,
+    # never mutates selected_categories when no dinner venue qualifies, and still adds daytime dining for lunch!
+    no_dinner_catalog = json.loads(json.dumps(london_full_catalog))
+    for m in no_dinner_catalog["merchants"]:
+        if m["city"] == "london" and m["category"] == "dining":
+            m["fallback_hours_by_day"]["sunday"] = "12:00-15:00"
+    st_f5_nd = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_f5_nd = _load_synthetic_rewards_ns(st_f5_nd, catalog=no_dinner_catalog)
+    ns_f5_nd["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="activities",
+        location_override="London",
+        day_preference="sunday",
+    )
+    nd_res = ns_f5_nd["assist_rewards"](day_parts="dinner")
+    nd_txt = _assert_rewards_envelope(nd_res, st_f5_nd, ui_view_state_schema)
+    assert "No matching venues are open for dinner in London for Sunday" in nd_txt
+    assert st_f5_nd["rewards_state"]["selected_categories"] == ["activities"]
+
+    # R2-F3: lunch,dinner on Sunday when dining is daytime-only still auto-adds dining for Lunch + states no dinner venue!
+    nd_ld = ns_f5_nd["assist_rewards"](day_parts="lunch,dinner")
+    nd_ld_txt = _assert_rewards_envelope(nd_ld, st_f5_nd, ui_view_state_schema)
+    assert "No matching venues are open for dinner in London for Sunday" in nd_ld_txt
+    assert set(st_f5_nd["ui_view_state"]["rewards_categories"]) == {"dining", "activities"}
+    assert [
+        st_f5_nd["ui_view_state"]["rewards_items"][mid]["itinerary_role"]
+        for mid in st_f5_nd["ui_view_state"]["rewards_merchant_ids"]
+    ] == ["lunch", "afternoon"]
+
+    # food_markets fallback for Sunday dinner when dining is closed but an evening deli/market is open
+    market_dinner_catalog = json.loads(json.dumps(no_dinner_catalog))
+    for m in market_dinner_catalog["merchants"]:
+        if m["city"] == "london" and m["category"] == "dining":
+            m["fallback_hours_by_day"]["sunday"] = "Closed"
+    market_dinner_catalog["merchants"].append(
+        {
+            "id": "london-soho-night-deli",
+            "name": "Soho Night Deli",
+            "city": "london",
+            "neighbourhood": "Soho",
+            "address": "18 Brewer Street, London",
+            "postcode": "W1F 0SH",
+            "lat": 51.5122,
+            "lng": -0.1342,
+            "category": "food_markets",
+            "reward_type": "percentage_off",
+            "discount_pct": 10,
+            "offer_title": "evening Italian deli platters",
+            "typical_spend_pence": 2400,
+            "fallback_hours_by_day": {
+                "weekday": "10:00-21:30",
+                "saturday": "10:00-21:30",
+                "sunday": "11:00-21:30",
+            },
+            "indoor": True,
+            "short_blurb": "Late-opening Soho Italian deli.",
+            "itinerary_slot": "lunch",
+        }
+    )
+    st_fm = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_fm = _load_synthetic_rewards_ns(st_fm, catalog=market_dinner_catalog)
+    ns_fm["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="activities",
+        location_override="London",
+        day_preference="sunday",
+    )
+    fm_res = ns_fm["assist_rewards"](day_parts="dinner")
+    fm_txt = _assert_rewards_envelope(fm_res, st_fm, ui_view_state_schema)
+    assert "Stop 2 (Dinner): Soho Night Deli" in fm_txt
+    assert set(st_fm["ui_view_state"]["rewards_categories"]) == {"food_markets", "activities"}
+
+    # R2-F2: unrelated live-closed morning cafe does NOT suppress dinner_unavailable_note!
+    base_nd_fake = _load_fake_maps_with_catalog(no_dinner_catalog)
+
+    def _close_algerian_sun(op: str, inp: dict[str, Any]) -> Any:
+        res = base_nd_fake(op, inp)
+        assert res is not None
+        if op == "search_places" and "Algerian" in str(inp.get("textQuery") or ""):
+            res["text_output"][0]["summary"] = (
+                "Algerian Coffee Stores (52 Old Compton Street, W1D 4QE) [0]. Sunday: Closed [0]."
+            )
+        return res
+
+    st_r2f2 = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_r2f2 = _load_synthetic_rewards_ns(
+        st_r2f2, maps_handler=_close_algerian_sun, catalog=no_dinner_catalog
+    )
+    r2f2_res = ns_r2f2["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="coffee_and_bakery,activities",
+        location_override="London",
+        day_preference="sunday",
+        day_parts="morning,afternoon,dinner",
+    )
+    r2f2_txt = _assert_rewards_envelope(r2f2_res, st_r2f2, ui_view_state_schema)
+    assert "skipped Algerian Coffee Stores" in r2f2_txt
+    assert "No matching venues are open for dinner in London for Sunday" in r2f2_txt
+
+    # 13e: F1, F2 & R2-F1 — explicit query_type='weekend_itinerary', day_parts='afternoon' does NOT stack 3 restaurants;
+    # early-return afternoon prompt persists pending_day/mode for accept AND never leaks after decline, direct pivot, or other day_parts!
+    st_f1 = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_f1 = _load_synthetic_rewards_ns(st_f1, catalog=london_full_catalog)
+    ns_f1["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="dining",
+        location_override="London",
+        day_parts="lunch,dinner",
+    )
+    f1_res = ns_f1["assist_rewards"](query_type="weekend_itinerary", day_parts="afternoon")
+    _assert_rewards_envelope(f1_res, st_f1, ui_view_state_schema)
+    assert len(st_f1["ui_view_state"]["rewards_merchant_ids"]) == 1
+
+    # F2 accept flow: Saturday afternoon prompt keeps stop IDs and applies Saturday on next-turn categories='activities'
+    st_f2 = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_f2 = _load_synthetic_rewards_ns(st_f2, catalog=london_full_catalog)
+    ns_f2["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="dining",
+        location_override="London",
+        day_parts="lunch,dinner",
+    )
+    orig_stops = list(st_f2["rewards_state"]["last_itinerary_stop_ids"])
+    assert len(orig_stops) == 2
+    sat_aft = ns_f2["assist_rewards"](
+        day_parts="afternoon", day_preference="saturday", travel_mode="driving"
+    )
+    assert "which category would you like to add between lunch and dinner" in sat_aft["agent_action"].lower()
+    assert st_f2["rewards_state"]["last_itinerary_stop_ids"] == orig_stops
+    assert st_f2["rewards_state"]["pending_day"] == "saturday"
+    assert st_f2["rewards_state"]["pending_travel_mode"] == "driving"
+    sat_act = ns_f2["assist_rewards"](categories="activities")
+    sat_act_txt = _assert_rewards_envelope(sat_act, st_f2, ui_view_state_schema)
+    assert "for Saturday in London:" in sat_act_txt
+    assert "drive from Soho, London" in sat_act_txt
+    assert [
+        st_f2["ui_view_state"]["rewards_items"][mid]["itinerary_role"]
+        for mid in st_f2["ui_view_state"]["rewards_merchant_ids"]
+    ] == ["lunch", "afternoon", "dinner"]
+
+    # R2-F1 decline + direct pivot + other day_parts NEVER leak Saturday/driving from aborted extend prompt!
+    for mode in ("decline", "pivot", "other_day_part"):
+        st_leak = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+        ns_leak = _load_synthetic_rewards_ns(st_leak, catalog=london_full_catalog)
+        ns_leak["assist_rewards"](
+            query_type="weekend_itinerary",
+            categories="dining",
+            location_override="London",
+            day_parts="lunch,dinner",
+        )
+        ns_leak["assist_rewards"](
+            day_parts="afternoon", day_preference="saturday", travel_mode="driving"
+        )
+        if mode == "decline":
+            ns_leak["assist_rewards"](location_confirmed="no")
+            assert st_leak["rewards_state"]["pending_day"] == ""
+            assert st_leak["rewards_state"]["pending_travel_mode"] == ""
+            nxt = ns_leak["assist_rewards"](
+                query_type="nearby_offers", categories="coffee_and_bakery"
+            )
+            nxt_txt = _assert_rewards_envelope(nxt, st_leak, ui_view_state_schema)
+            assert "for today:" in nxt_txt
+            assert st_leak["ui_view_state"]["rewards_travel_mode"] == "WALK"
+        elif mode == "pivot":
+            nxt = ns_leak["assist_rewards"](
+                query_type="nearby_offers", categories="coffee_and_bakery"
+            )
+            nxt_txt = _assert_rewards_envelope(nxt, st_leak, ui_view_state_schema)
+            assert "for today:" in nxt_txt
+            assert st_leak["ui_view_state"]["rewards_travel_mode"] == "WALK"
+        else:
+            nxt = ns_leak["assist_rewards"](day_parts="morning")
+            nxt_txt = _assert_rewards_envelope(nxt, st_leak, ui_view_state_schema)
+            assert "for today in London:" in nxt_txt
+            assert st_leak["ui_view_state"]["rewards_travel_mode"] == "WALK"
+
+    # R3-F2: out-of-area location_override + categories after Saturday extend prompt clears stale pending_day/mode
+    st_r3 = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_r3 = _load_synthetic_rewards_ns(st_r3, catalog=london_full_catalog)
+    ns_r3["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="dining",
+        location_override="London",
+        day_parts="lunch,dinner",
+    )
+    ns_r3["assist_rewards"](
+        day_parts="afternoon", day_preference="saturday", travel_mode="driving"
+    )
+    ns_r3["assist_rewards"](location_override="Edinburgh", categories="activities")
+    assert st_r3["rewards_state"]["stage"] == "awaiting_proposed_city"
+    assert st_r3["rewards_state"]["pending_day"] == ""
+    assert st_r3["rewards_state"]["pending_travel_mode"] == ""
+
+    # 13f: F4 — active itinerary stop IDs are NOT diluted by a closer unchosen venue in earlier overview_ids
+    st_f4_prio = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns_f4_prio = _load_synthetic_rewards_ns(st_f4_prio, catalog=london_full_catalog)
+    ns_f4_prio["assist_rewards"](
+        query_type="nearby_offers",
+        categories="dining",
+        location_override="London",
+    )
+    # Seed an active itinerary holding Dishoom (farther) + Prince Charles Cinema while Koya (closer) is in overview_ids
+    st_f4_prio["rewards_state"]["stage"] = "itinerary_shown"
+    st_f4_prio["rewards_state"]["selected_categories"] = ["dining", "activities"]
+    st_f4_prio["rewards_state"]["last_itinerary_roles"] = ["lunch", "afternoon"]
+    st_f4_prio["rewards_state"]["last_itinerary_stop_ids"] = [
+        "london-dishoom-carnaby",
+        "london-prince-charles-cinema",
+    ]
+    ns_f4_prio["assist_rewards"](day_parts="dinner")
+    assert "london-dishoom-carnaby" in st_f4_prio["ui_view_state"]["rewards_merchant_ids"]
+    assert "london-prince-charles-cinema" in st_f4_prio["ui_view_state"]["rewards_merchant_ids"]
+
+    # 13g: F7 & F9 — mixed decline, cross-day day_preference, origin change, and browser revocation never leak prior roles!
+    st_f7_dec = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_f7_dec = _load_synthetic_rewards_ns(st_f7_dec, catalog=london_full_catalog)
+    ns_f7_dec["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="London",
+    )
+    dec_dyn = ns_f7_dec["assist_rewards"](location_confirmed="no", day_parts="dinner")
+    _assert_rewards_envelope(dec_dyn, st_f7_dec, ui_view_state_schema)
+    assert [
+        st_f7_dec["ui_view_state"]["rewards_items"][mid]["itinerary_role"]
+        for mid in st_f7_dec["ui_view_state"]["rewards_merchant_ids"]
+    ] == ["dinner"]
+
+    # Cross-day day_preference='sunday' with day_parts='dinner' treats it as fresh Sunday Dinner (not merging weekday roles)
+    st_f7_cd = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_f7_cd = _load_synthetic_rewards_ns(st_f7_cd, catalog=london_full_catalog)
+    ns_f7_cd["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="London",
+    )
+    cd_res = ns_f7_cd["assist_rewards"](day_parts="dinner", day_preference="sunday")
+    cd_txt = _assert_rewards_envelope(cd_res, st_f7_cd, ui_view_state_schema)
+    assert "for Sunday in London:" in cd_txt
+    assert [
+        st_f7_cd["ui_view_state"]["rewards_items"][mid]["itinerary_role"]
+        for mid in st_f7_cd["ui_view_state"]["rewards_merchant_ids"]
+    ] == ["dinner"]
+
+    # Origin change clears last_itinerary_roles so day_parts='dinner' in Manchester does not merge London roles
+    ns_f7_cd["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="London",
+    )
+    org_res = ns_f7_cd["assist_rewards"](location_override="Manchester", day_parts="dinner")
+    org_txt = _assert_rewards_envelope(org_res, st_f7_cd, ui_view_state_schema)
+    assert "in Manchester:" in org_txt
+    assert [
+        st_f7_cd["ui_view_state"]["rewards_items"][mid]["itinerary_role"]
+        for mid in st_f7_cd["ui_view_state"]["rewards_merchant_ids"]
+    ] == ["dinner"]
+
+    # Browser revocation clears last_itinerary_roles so subsequent day_parts='dinner' returns to Stage 1 location prompt
+    st_rev = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    st_rev["customer_location"] = {
+        "lat": 51.5128,
+        "lng": -0.1322,
+        "source": "browser",
+        "grant_id": 1,
+    }
+    ns_rev = _load_synthetic_rewards_ns(st_rev, catalog=london_full_catalog)
+    ns_rev["assist_rewards"](query_type="weekend_itinerary", categories="all")
+    assert st_rev["rewards_state"]["last_itinerary_roles"]
+    st_rev["customer_location"] = {}
+    rev_out = ns_rev["assist_rewards"](day_parts="dinner")
+    assert st_rev["rewards_state"]["stage"] == "awaiting_location"
+    assert st_rev["rewards_state"]["last_itinerary_roles"] == []
+    assert "Are you around" in rev_out["agent_action"]
+
+    # Multi-slot add (day_parts='morning' + categories='coffee_and_bakery') merges cleanly onto dining itinerary
+    st_ms = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_ms = _load_synthetic_rewards_ns(st_ms, catalog=london_full_catalog)
+    ns_ms["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="dining",
+        location_override="London",
+        day_parts="lunch,dinner",
+    )
+    ns_ms["assist_rewards"](day_parts="morning", categories="coffee_and_bakery")
+    assert set(st_ms["ui_view_state"]["rewards_categories"]) == {"coffee_and_bakery", "dining"}
+    assert "morning" in [
+        st_ms["ui_view_state"]["rewards_items"][mid]["itinerary_role"]
+        for mid in st_ms["ui_view_state"]["rewards_merchant_ids"]
+    ]
+
+    # Explicit multi-part replacement ('lunch,dinner') replaces prior 4-stop itinerary cleanly
+    rep_res = ns_add4["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="dining",
+        day_parts="lunch,dinner",
+    )
+    _assert_rewards_envelope(rep_res, st_add4, ui_view_state_schema)
+    rep_ids = st_add4["ui_view_state"]["rewards_merchant_ids"]
+    rep_items = st_add4["ui_view_state"]["rewards_items"]
+    assert [rep_items[mid]["itinerary_role"] for mid in rep_ids] == ["lunch", "dinner"]

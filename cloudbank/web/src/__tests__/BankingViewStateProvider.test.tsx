@@ -182,6 +182,7 @@ describe('BankingViewStateProvider & unified ui_view_state sync', () => {
     expect(captured?.confirmedSpokenArea).toBe('BS8 4AA, Bristol')
     expect(captured?.confirmedSpokenCity).toBe('Bristol')
     expect(captured?.rewardsHasLiveAgentData).toBe(true)
+    expect(captured?.navigationAnnouncement).toBe('Showing Rewards: Walking Itinerary')
 
     // Manual category toggle clears dependent live agent data (arrival/origin/legs/items)
     // while PRESERVING confirmedSpokenArea + confirmedSpokenCity!

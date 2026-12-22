@@ -10,7 +10,7 @@ Imagine walking into a Cloudbank branch:
 2. The Everyday Banking Desk: looks through your last three months of card spending, spots unusual price jumps (like a subscription that suddenly doubled), checks official UK help pages on how to cancel a subscription, and offers to see what saving that monthly money could achieve.
 3. The Savings Desk: reviews your savings pot, interest rate, and monthly contributions, and shows how many months sooner you hit your goal if you add extra each month.
 4. The Mortgages Desk: checks your remaining mortgage balance, annual fee-free overpayment allowance, interest saved from overpaying, fixed-rate renewal options, or (if you currently rent) how much you could borrow toward your first home.
-5. The Local Rewards Desk: helps you find participating independent local shops, cafes, florists, and activities nearby, or plan a weekend high street day out with live walking times, opening hours, and weather powered by Google Maps.
+5. The Local Rewards Desk: helps you find participating independent local shops, cafes, florists, and activities nearby, or plan a walking high street day out with live walking times, opening hours, and weather powered by Google Maps.
 
 To the customer, it feels like one calm, continuous conversation in the right-hand **Cloudbank Concierge** panel while the left-hand banking app automatically flips to the matching screen and highlights the exact figures or local venues being discussed.
 

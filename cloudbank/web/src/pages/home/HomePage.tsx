@@ -260,7 +260,7 @@ export function HomePage() {
             </div>
             <div className="mt-2 text-[0.8125rem] text-brand-muted">
               Local offers at independent cafes, dining, shops, florists, wellness studios, and
-              weekend spots.
+              arts venues.
             </div>
           </button>
         </li>

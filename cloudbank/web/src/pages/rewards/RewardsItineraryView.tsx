@@ -14,6 +14,7 @@ import {
   formatUkDistance,
   resolveDisplayedHours,
   resolveMerchantMapsLink,
+  type RewardsDayKey,
   type RewardsMerchant,
 } from '../../data/rewardsCatalog'
 import { formatGBPFromPence } from '../../util/currency'
@@ -22,6 +23,7 @@ interface RewardsItineraryViewProps {
   stops: readonly RewardsMerchant[]
   itemsById: Record<string, RewardsItemState>
   plannedRoles?: Record<string, RewardsItineraryRole>
+  manualDayKey?: RewardsDayKey
   arrivalLeg: RewardsArrivalLegState | null
   showArrivalInfo: boolean
   legs: readonly RewardsItineraryLegState[]
@@ -37,6 +39,7 @@ export function RewardsItineraryView({
   stops,
   itemsById,
   plannedRoles,
+  manualDayKey,
   arrivalLeg,
   showArrivalInfo,
   legs,
@@ -81,7 +84,7 @@ export function RewardsItineraryView({
       {onBuildLiveItinerary && stops.length > 0 && (
         <div className="pb-3 mb-3 border-b border-brand-divider flex flex-wrap items-center justify-between gap-2">
           <p className="text-[0.8125rem] text-brand-muted leading-snug">
-            Previewing Saturday-open stops. Ask the concierge to plot a live walking route with
+            Previewing today&apos;s open stops. Ask the concierge to plot a live walking route with
             opening hours and weather.
           </p>
           <button
@@ -96,7 +99,7 @@ export function RewardsItineraryView({
         </div>
       )}
 
-      {/* Weekend weather row: rendered strictly when live forecast is present, never invented. */}
+      {/* Weather row: rendered strictly when live forecast is present, never invented. */}
       {weather && (
         <div
           data-testid="rewards-weather-strip"
@@ -147,13 +150,13 @@ export function RewardsItineraryView({
 
       {stops.length === 0 ? (
         <div className="py-6 text-[0.875rem] text-brand-muted">
-          No weekend itinerary stops are listed in {cityDisplayName} right now. Choose another city
+          No walking itinerary stops are listed in {cityDisplayName} right now. Choose another city
           above or ask the concierge.
         </div>
       ) : (
         <>
           <ol
-            aria-label="Weekend local high street itinerary"
+            aria-label="Local high street walking itinerary"
             className="list-none m-0 p-0 divide-y divide-brand-divider border-b border-brand-divider"
           >
             {stops.map((stop, idx) => {
@@ -163,7 +166,7 @@ export function RewardsItineraryView({
               const legToNext = nextStop ? legByPair.get(`${stop.id}->${nextStop.id}`) : undefined
               // Itinerary stops always use walking directions for inter-stop navigation.
               const mapsLink = resolveMerchantMapsLink(stop, live, 'WALK')
-              const hoursLine = resolveDisplayedHours(stop, live, 'itinerary')
+              const hoursLine = resolveDisplayedHours(stop, live, manualDayKey)
               const stopRole = live?.itinerary_role ?? plannedRoles?.[stop.id] ?? stop.itinerary_slot
 
               return (

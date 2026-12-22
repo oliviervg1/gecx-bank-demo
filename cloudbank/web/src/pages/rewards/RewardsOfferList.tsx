@@ -11,12 +11,14 @@ import {
   getRewardsCategoryLabel,
   resolveDisplayedHours,
   resolveMerchantMapsLink,
+  type RewardsDayKey,
   type RewardsMerchant,
 } from '../../data/rewardsCatalog'
 
 interface RewardsOfferListProps {
   merchants: readonly RewardsMerchant[]
   itemsById: Record<string, RewardsItemState>
+  manualDayKey?: RewardsDayKey
   availableCategories: readonly RewardsCanonicalCategoryId[]
   selectedCategories: readonly RewardsCanonicalCategoryId[]
   onToggleCategory: (category: RewardsCanonicalCategoryId | 'all') => void
@@ -29,6 +31,7 @@ interface RewardsOfferListProps {
 export function RewardsOfferList({
   merchants,
   itemsById,
+  manualDayKey,
   availableCategories,
   selectedCategories,
   onToggleCategory,
@@ -97,7 +100,7 @@ export function RewardsOfferList({
             const selected = merchant.id === selectedMerchantId
             const approx = live?.distance_status === 'approximate'
             const mapsLink = resolveMerchantMapsLink(merchant, live, travelMode)
-            const hoursLine = resolveDisplayedHours(merchant, live, 'nearby')
+            const hoursLine = resolveDisplayedHours(merchant, live, manualDayKey)
 
             return (
               <li

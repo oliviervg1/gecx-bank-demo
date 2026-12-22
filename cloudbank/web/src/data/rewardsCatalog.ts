@@ -744,7 +744,7 @@ function scoreItineraryCandidate(
 export function selectItineraryPlan(
   citySlug: string,
   selectedCategories: readonly RewardsCanonicalCategoryId[],
-  dayKey: RewardsDayKey = 'saturday',
+  dayKey: RewardsDayKey = 'weekday',
   prioritizedIds: readonly string[] = [],
   merchants: readonly RewardsMerchant[] = REWARDS_CATALOG.merchants,
   includeClosedFallback: boolean = false,
@@ -873,7 +873,7 @@ export function selectItineraryPlan(
 export function selectItineraryStops(
   citySlug: string,
   selectedCategories: readonly RewardsCanonicalCategoryId[],
-  dayKey: RewardsDayKey = 'saturday',
+  dayKey: RewardsDayKey = 'weekday',
   prioritizedIds: readonly string[] = [],
   merchants: readonly RewardsMerchant[] = REWARDS_CATALOG.merchants,
   includeClosedFallback: boolean = false,
@@ -894,16 +894,46 @@ export function selectItineraryStops(
   ).map((item) => item.merchant)
 }
 
+let londonWeekdayFormatter: Intl.DateTimeFormat | null | undefined
+
+export function getTodayRewardsDayKey(now: Date = new Date()): RewardsDayKey {
+  if (londonWeekdayFormatter === undefined) {
+    try {
+      londonWeekdayFormatter = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Europe/London',
+        weekday: 'short',
+      })
+    } catch {
+      londonWeekdayFormatter = null
+    }
+  }
+  if (londonWeekdayFormatter !== null) {
+    try {
+      const weekday = londonWeekdayFormatter.format(now)
+      if (weekday === 'Sat') return 'saturday'
+      if (weekday === 'Sun') return 'sunday'
+      return 'weekday'
+    } catch {
+      // Fall through to local Date.prototype.getDay()
+    }
+  }
+  const day = now.getDay()
+  if (day === 6) return 'saturday'
+  if (day === 0) return 'sunday'
+  return 'weekday'
+}
+
 export function buildManualItineraryPlan(
   citySlug: string,
   selectedCategories: readonly RewardsCanonicalCategoryId[] = [],
   catalog: RewardsCatalog = REWARDS_CATALOG,
+  dayKey: RewardsDayKey = 'weekday',
 ): PlannedItineraryStop[] {
   const cityMeta = catalog.cities[citySlug]
   return selectItineraryPlan(
     citySlug,
     selectedCategories,
-    'saturday',
+    dayKey,
     [],
     catalog.merchants,
     false,
@@ -917,8 +947,9 @@ export function buildManualItinerary(
   citySlug: string,
   selectedCategories: readonly RewardsCanonicalCategoryId[] = [],
   catalog: RewardsCatalog = REWARDS_CATALOG,
+  dayKey: RewardsDayKey = 'weekday',
 ): RewardsMerchant[] {
-  return buildManualItineraryPlan(citySlug, selectedCategories, catalog).map(
+  return buildManualItineraryPlan(citySlug, selectedCategories, catalog, dayKey).map(
     (item) => item.merchant,
   )
 }
@@ -1245,27 +1276,28 @@ export function estimateCombinedSavingsPence(
 
 export function formatTypicalHours(
   merchant: RewardsMerchant,
-  mode: 'nearby' | 'itinerary',
+  dayKey: RewardsDayKey = 'weekday',
 ): string {
-  const raw =
-    mode === 'itinerary'
-      ? merchant.fallback_hours_by_day.saturday
-      : merchant.fallback_hours_by_day.weekday
+  const raw = merchant.fallback_hours_by_day[dayKey]
+  const label =
+    dayKey === 'saturday'
+      ? 'Typical Saturday hours'
+      : dayKey === 'sunday'
+        ? 'Typical Sunday hours'
+        : 'Typical Mon–Fri hours'
   if (raw.toLowerCase() === 'closed') {
-    return mode === 'itinerary' ? 'Typical Saturday hours: Closed' : 'Typical Mon–Fri hours: Closed'
+    return `${label}: Closed`
   }
-  return mode === 'itinerary'
-    ? `Typical Saturday hours: ${raw}`
-    : `Typical Mon–Fri hours: ${raw}`
+  return `${label}: ${raw}`
 }
 
 export function resolveDisplayedHours(
   merchant: RewardsMerchant,
   live: RewardsItemState | undefined,
-  mode: 'nearby' | 'itinerary',
+  dayKey: RewardsDayKey = 'weekday',
 ): string {
   if (!live) {
-    return formatTypicalHours(merchant, mode)
+    return formatTypicalHours(merchant, dayKey)
   }
   if (live.hours_status === 'verified' || live.hours_status === 'closed') {
     return live.hours_text

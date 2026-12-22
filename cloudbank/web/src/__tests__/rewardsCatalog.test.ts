@@ -15,6 +15,7 @@ import {
   getAvailableCategoriesForCity,
   getDefaultCitySlugForPersona,
   getMerchantsForCity,
+  getTodayRewardsDayKey,
   quantizeCoord3dp,
   resolveDisplayedHours,
   resolveMerchantMapsLink,
@@ -237,7 +238,17 @@ describe('rewardsCatalog helpers', () => {
     expect(decodeGooglePolyline('a'.repeat(1801))).toEqual([])
   })
 
-  it('builds 4-slot manual itineraries without skipping lunch and excludes Saturday-closed venues', () => {
+  it('maps Europe/London dates to weekday, saturday, and sunday day keys cleanly including BST midnight boundaries', () => {
+    // 2026-12-21 is Monday, 2026-12-26 is Saturday, 2026-12-27 is Sunday in Europe/London (GMT)
+    expect(getTodayRewardsDayKey(new Date('2026-12-21T12:00:00Z'))).toBe('weekday')
+    expect(getTodayRewardsDayKey(new Date('2026-12-26T12:00:00Z'))).toBe('saturday')
+    expect(getTodayRewardsDayKey(new Date('2026-12-27T12:00:00Z'))).toBe('sunday')
+    // Summer BST (UTC+1): Friday 23:30 UTC -> Saturday 00:30 London; Sunday 23:30 UTC -> Monday 00:30 London
+    expect(getTodayRewardsDayKey(new Date('2026-06-26T23:30:00Z'))).toBe('saturday')
+    expect(getTodayRewardsDayKey(new Date('2026-06-28T23:30:00Z'))).toBe('weekday')
+  })
+
+  it('builds 4-slot manual itineraries without skipping lunch and excludes closed venues for the requested day', () => {
     const fourSlotCatalog: RewardsCatalog = {
       catalog_mode: 'sample_demo',
       cities: {
@@ -289,7 +300,8 @@ describe('rewardsCatalog helpers', () => {
       ],
     }
 
-    const stops = buildManualItinerary('york', [], fourSlotCatalog)
+    // Explicitly testing Saturday excludes the Saturday-closed florist while keeping lunch
+    const stops = buildManualItinerary('york', [], fourSlotCatalog, 'saturday')
     expect(stops.map((s) => s.itinerary_slot)).toEqual([
       'morning',
       'late_morning',
@@ -299,7 +311,7 @@ describe('rewardsCatalog helpers', () => {
     expect(stops.map((s) => s.id)).not.toContain('york-late-closed')
     expect(stops.map((s) => s.id)).toContain('york-lunch-bistro')
 
-    // Competing Saturday-open stops: avoids stacking back-to-back food (picks Alpha Books over Zeta Bakery)
+    // Competing open stops: avoids stacking back-to-back food (picks Alpha Books over Zeta Bakery)
     // and breaks exact equal-distance same-category ties deterministically by catalogue order.
     const competingSlotCatalog: RewardsCatalog = {
       catalog_mode: 'partner_pilot',
@@ -377,7 +389,7 @@ describe('rewardsCatalog helpers', () => {
     ])
 
     if (REWARDS_CATALOG.catalog_mode === 'sample_demo') {
-      // Real Manchester Saturday 'All' itinerary never stacks back-to-back food or schedules post-lunch wellness.
+      // Real Manchester weekday 'All' itinerary never stacks back-to-back food or schedules post-lunch wellness.
       const mcrPlan = buildManualItineraryPlan('manchester', [], REWARDS_CATALOG)
       expect(mcrPlan).toHaveLength(4)
       const foodCats = new Set(['coffee_and_bakery', 'dining', 'food_markets'])
@@ -420,16 +432,20 @@ describe('rewardsCatalog helpers', () => {
         },
       ],
     }
-    expect(buildManualItinerary('closedtown', [], allClosedCatalog)).toEqual([])
+    expect(buildManualItinerary('closedtown', [], allClosedCatalog, 'saturday')).toEqual([])
+    expect(buildManualItinerary('closedtown', [], allClosedCatalog, 'weekday')).toHaveLength(1)
   })
 
   it('preserves day-specific unverified hours and labels place vs directions Google Maps links accurately', () => {
     const venue = PILOT_CATALOG.merchants[0]!
-    expect(resolveDisplayedHours(venue, undefined, 'nearby')).toBe(
+    expect(resolveDisplayedHours(venue, undefined, 'weekday')).toBe(
       'Typical Mon–Fri hours: 08:00-17:00',
     )
-    expect(resolveDisplayedHours(venue, undefined, 'itinerary')).toBe(
+    expect(resolveDisplayedHours(venue, undefined, 'saturday')).toBe(
       'Typical Saturday hours: 09:00-17:00',
+    )
+    expect(resolveDisplayedHours(venue, undefined, 'sunday')).toBe(
+      'Typical Sunday hours: 09:30-16:00',
     )
     expect(
       resolveDisplayedHours(
@@ -442,7 +458,7 @@ describe('rewardsCatalog helpers', () => {
           hours_status: 'unverified',
           maps_uri: 'https://maps.google.com/?cid=101',
         },
-        'itinerary',
+        'sunday',
       ),
     ).toBe('Typical hours (unconfirmed): Sunday 09:30-16:00')
 

@@ -19,10 +19,12 @@ import {
   getMerchantsForCity,
   getRewardsCategoryLabel,
   getRewardsCityList,
+  getTodayRewardsDayKey,
   haversineMeters,
   joinNaturalList,
   resolveCitySlug,
   type RewardsCatalog,
+  type RewardsDayKey,
   type RewardsItineraryRole,
   type RewardsMerchant,
 } from '../../data/rewardsCatalog'
@@ -33,7 +35,7 @@ import { RewardsOfferList } from './RewardsOfferList'
 
 const REWARDS_TABS: ReadonlyArray<SegmentedTabItem<RewardsViewId>> = [
   { id: 'nearby', label: 'Nearby Offers' },
-  { id: 'itinerary', label: 'Weekend Itinerary' },
+  { id: 'itinerary', label: 'Walking Itinerary' },
 ]
 
 // Matches POST /api/maps/static-url 6-marker ceiling so map pins and list rows stay 1:1 aligned.
@@ -62,14 +64,15 @@ export function buildManualItineraryPrompt(opts: {
     locationClause = `in ${opts.cityDisplayName}`
   }
 
-  return `Build a Saturday walking itinerary for ${categoriesClause} ${locationClause}.`
+  return `Build a walking itinerary for ${categoriesClause} ${locationClause}.`
 }
 
 interface RewardsPageProps {
   catalog?: RewardsCatalog
+  manualDayKey?: RewardsDayKey
 }
 
-export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}) {
+export function RewardsPage({ catalog = REWARDS_CATALOG, manualDayKey }: RewardsPageProps = {}) {
   const { persona } = usePersona()
   const agent = use(AgentContext)
   const {
@@ -127,12 +130,26 @@ export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}
     activeCityMeta?.area_label ||
     cityDisplayName
 
+  const effectiveManualDayKey = manualDayKey ?? getTodayRewardsDayKey()
+
   const manualItineraryPlan = useMemo(
     () =>
       !rewardsHasLiveAgentData && rewardsView === 'itinerary'
-        ? buildManualItineraryPlan(activeCitySlug, rewardsCategories, catalog)
+        ? buildManualItineraryPlan(
+            activeCitySlug,
+            rewardsCategories,
+            catalog,
+            effectiveManualDayKey,
+          )
         : [],
-    [rewardsHasLiveAgentData, rewardsView, activeCitySlug, rewardsCategories, catalog],
+    [
+      rewardsHasLiveAgentData,
+      rewardsView,
+      activeCitySlug,
+      rewardsCategories,
+      catalog,
+      effectiveManualDayKey,
+    ],
   )
 
   const manualPlannedRoles = useMemo<Record<string, RewardsItineraryRole>>(() => {
@@ -425,7 +442,7 @@ export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}
           </div>
         )}
 
-        {/* Segmented toggle: Nearby Offers vs Weekend Itinerary */}
+        {/* Segmented toggle: Nearby Offers vs Walking Itinerary */}
         <SegmentedTabs
           idPrefix="rewards"
           ariaLabel="Local rewards view"
@@ -472,6 +489,7 @@ export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}
               stops={visibleMerchants}
               itemsById={rewardsItems}
               plannedRoles={rewardsHasLiveAgentData ? undefined : manualPlannedRoles}
+              manualDayKey={effectiveManualDayKey}
               arrivalLeg={mapArrivalLeg}
               showArrivalInfo={isConfirmedNonBrowserItinerary || showBrowserOriginPin}
               legs={rewardsItineraryLegs}
@@ -486,6 +504,7 @@ export function RewardsPage({ catalog = REWARDS_CATALOG }: RewardsPageProps = {}
             <RewardsOfferList
               merchants={visibleMerchants}
               itemsById={rewardsItems}
+              manualDayKey={effectiveManualDayKey}
               availableCategories={availableCityCategories}
               selectedCategories={rewardsCategories}
               onToggleCategory={toggleRewardsCategory}

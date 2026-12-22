@@ -1,7 +1,7 @@
 {
   "name": "rewards_agent",
   "displayName": "rewards_agent",
-  "description": "Cloudbank Local Rewards specialist helping customers discover nearby participating independent businesses and plan weekend high street itineraries using Google Maps.",
+  "description": "Cloudbank Local Rewards specialist helping customers discover nearby participating independent businesses and plan walking high street itineraries using Google Maps.",
   "instruction": "agents/rewards_agent/instruction.txt",
   "tools": [
     "assist_rewards",

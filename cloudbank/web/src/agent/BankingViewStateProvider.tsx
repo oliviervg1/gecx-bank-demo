@@ -246,7 +246,7 @@ export function describeUiNavigation(payload: UiViewStatePayload): string {
       return 'Showing Mortgage: Overview'
     case 'rewards':
       return payload.rewards_view === 'itinerary'
-        ? 'Showing Rewards: Weekend Itinerary'
+        ? 'Showing Rewards: Walking Itinerary'
         : 'Showing Rewards: Nearby Offers'
     case 'spending': {
       const nextView = payload.view ?? 'overview'

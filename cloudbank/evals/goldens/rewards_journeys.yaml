@@ -166,7 +166,7 @@ conversations:
           - action: assist_rewards
             args:
               query_type: "source_info"
-        agent: "These Cloudbank local rewards across Manchester, Leeds, Bristol, and London (up to 15% off, cashback, and local perks) are demo sample partner offers built for this preview. Live walking and driving times, opening hours, and weekend weather come from Google Maps, and you can review the source links in the Rewards panel."
+        agent: "These Cloudbank local rewards across Manchester, Leeds, Bristol, and London (up to 15% off, cashback, and local perks) are demo sample partner offers built for this preview. Live walking and driving times, opening hours, and local weather come from Google Maps, and you can review the source links in the Rewards panel."
 
       - user: "Thanks, goodbye!"
         tool_calls:

@@ -8,7 +8,7 @@ import {
   BankingViewStateProvider,
   useBankingViewState,
 } from '../agent/BankingViewStateProvider'
-import type { RewardsCatalog, RewardsMerchant } from '../data/rewardsCatalog'
+import type { RewardsCatalog, RewardsDayKey, RewardsMerchant } from '../data/rewardsCatalog'
 
 const origFetch = globalThis.fetch
 
@@ -171,6 +171,7 @@ function makeStubAgent(overrides: Partial<AgentContextValue> = {}): AgentContext
 function renderRewards(
   agentOverrides: Partial<AgentContextValue> = {},
   catalog: RewardsCatalog = SYNTHETIC_CATALOG,
+  manualDayKey?: RewardsDayKey,
 ) {
   viewCtx = null
   const agentVal = makeStubAgent(agentOverrides)
@@ -182,7 +183,7 @@ function renderRewards(
           <BankingViewStateProvider>
             <AgentContext.Provider value={agentVal}>
               <StateHandle />
-              <RewardsPage catalog={catalog} />
+              <RewardsPage catalog={catalog} manualDayKey={manualDayKey} />
             </AgentContext.Provider>
           </BankingViewStateProvider>
         </PageProvider>
@@ -281,7 +282,7 @@ describe('RewardsPage', () => {
         isOriginRelevantToViewedArea: true,
       }),
     ).toBe(
-      'Build a Saturday walking itinerary for a balanced mix of all categories near BA1 2AB, Bath.',
+      'Build a walking itinerary for a balanced mix of all categories near BA1 2AB, Bath.',
     )
 
     expect(
@@ -294,7 +295,7 @@ describe('RewardsPage', () => {
         isOriginRelevantToViewedArea: true,
       }),
     ).toBe(
-      'Build a Saturday walking itinerary for Cafes & Bakeries and Independent Shops near my shared location.',
+      'Build a walking itinerary for Cafes & Bakeries and Independent Shops near my shared location.',
     )
 
     expect(
@@ -306,9 +307,9 @@ describe('RewardsPage', () => {
         confirmedSpokenCitySlug: '',
         isOriginRelevantToViewedArea: false,
       }),
-    ).toBe('Build a Saturday walking itinerary for a balanced mix of all categories in Exeter.')
+    ).toBe('Build a walking itinerary for a balanced mix of all categories in Exeter.')
 
-    // Interactive test 1: Confirmed spoken area -> switch to manual Weekend Itinerary tab -> CTA preserves spoken area even with active browser grant!
+    // Interactive test 1: Confirmed spoken area -> switch to manual Walking Itinerary tab -> CTA preserves spoken area even with active browser grant!
     const submitSpy = vi.fn()
     renderRewards({
       submitText: submitSpy,
@@ -330,18 +331,18 @@ describe('RewardsPage', () => {
         rewards_merchant_ids: ['bath-1', 'bath-4'],
       })
     })
-    fireEvent.click(screen.getByRole('tab', { name: 'Weekend Itinerary' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Walking Itinerary' }))
     const ctaBtn = screen.getByTestId('build-live-itinerary-cta')
     fireEvent.click(ctaBtn)
     expect(submitSpy).toHaveBeenLastCalledWith(
-      'Build a Saturday walking itinerary for Cafes & Bakeries and Independent Shops near BA1 2AB, Bath.',
+      'Build a walking itinerary for Cafes & Bakeries and Independent Shops near BA1 2AB, Bath.',
     )
 
     // Interactive test 2: Switch manually to Exeter while Bath browser grant is active -> CTA explicitly names "in Exeter" (not shared location!)
     fireEvent.click(screen.getByRole('button', { name: 'Exeter' }))
     fireEvent.click(screen.getByTestId('build-live-itinerary-cta'))
     expect(submitSpy).toHaveBeenLastCalledWith(
-      'Build a Saturday walking itinerary for a balanced mix of all categories in Exeter.',
+      'Build a walking itinerary for a balanced mix of all categories in Exeter.',
     )
     expect(String(submitSpy.mock.calls[1]![0])).not.toMatch(/51\.38|-2\.35/)
 
@@ -358,10 +359,10 @@ describe('RewardsPage', () => {
         rewards_merchant_ids: [],
       })
     })
-    fireEvent.click(screen.getByRole('tab', { name: 'Weekend Itinerary' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Walking Itinerary' }))
     fireEvent.click(screen.getByTestId('build-live-itinerary-cta'))
     expect(submitSpy).toHaveBeenLastCalledWith(
-      'Build a Saturday walking itinerary for a balanced mix of all categories near my shared location.',
+      'Build a walking itinerary for a balanced mix of all categories near my shared location.',
     )
     await act(async () => {
       await Promise.resolve()
@@ -570,8 +571,8 @@ describe('RewardsPage', () => {
     expect(screen.getByTestId('rewards-arrival-leg')).toHaveTextContent(/BA1 1AA, Bath/)
   })
 
-  it('renders empty itinerary guidance with no map or savings when all venues in a city are closed on Saturday', async () => {
-    const allClosedCatalog: RewardsCatalog = {
+  it('renders empty itinerary guidance with no map or savings when all venues are closed on the active day, while showing open weekday venues on weekdays', async () => {
+    const weekdayOnlyCatalog: RewardsCatalog = {
       catalog_mode: 'partner_pilot',
       cities: {
         quietville: {
@@ -589,14 +590,24 @@ describe('RewardsPage', () => {
       ],
     }
 
-    renderRewards({}, allClosedCatalog)
+    renderRewards({}, weekdayOnlyCatalog, 'saturday')
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
-    fireEvent.click(screen.getByRole('tab', { name: 'Weekend Itinerary' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Walking Itinerary' }))
     expect(screen.getByTestId('rewards-itinerary-panel')).toHaveTextContent(
-      /No weekend itinerary stops are listed in Quietville right now/i,
+      /No walking itinerary stops are listed in Quietville right now/i,
     )
     expect(screen.queryByTestId('rewards-map-section')).toBeNull()
     expect(screen.queryByTestId('rewards-itinerary-summary')).toBeNull()
+
+    cleanup()
+    renderRewards({}, weekdayOnlyCatalog, 'weekday')
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole('tab', { name: 'Walking Itinerary' }))
+    expect(screen.getByTestId('rewards-itinerary-panel')).toHaveTextContent(
+      /Previewing today's open stops/i,
+    )
+    expect(screen.getByText('Weekday Bakery')).toBeInTheDocument()
+    expect(screen.getByText('Typical Mon–Fri hours: 08:00-16:00')).toBeInTheDocument()
     await act(async () => {
       await Promise.resolve()
     })
@@ -762,7 +773,7 @@ describe('RewardsPage', () => {
 
     // Manual dining-only itinerary assigns Lunch + Dinner roles via buildManualItineraryPlan
     fireEvent.click(screen.getByRole('button', { name: 'Restaurants & Pubs' }))
-    fireEvent.click(screen.getByRole('tab', { name: 'Weekend Itinerary' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Walking Itinerary' }))
     const manualRoles = screen
       .getAllByTestId('rewards-itinerary-stop-role')
       .map((el) => el.textContent?.trim())

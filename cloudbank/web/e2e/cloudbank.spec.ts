@@ -383,18 +383,19 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     const requestsBeforeItin = staticUrlRequests.length
     await input.fill('Turn them into a walking itinerary.')
     await page.getByRole('button', { name: 'Send message' }).click()
-    await expect(page.getByRole('tab', { name: 'Weekend Itinerary' })).toHaveAttribute(
+    await expect(page.getByRole('tab', { name: 'Walking Itinerary' })).toHaveAttribute(
       'aria-selected',
       'true',
     )
     await expect(page.getByTestId('rewards-arrival-leg')).toBeVisible()
-    await expect(page.getByTestId('rewards-weather-strip')).toBeVisible()
+    await expect(page.getByTestId('rewards-weather-strip')).toContainText('Today forecast:')
     await expect(page.getByTestId('rewards-walking-beta-notice')).toBeVisible()
     const visibleStopNames = await page.getByTestId('rewards-itinerary-stop-name').allTextContents()
     expect(visibleStopNames).toHaveLength(3)
     const visibleStopRoles = await page.getByTestId('rewards-itinerary-stop-role').allTextContents()
     expect(visibleStopRoles.map((r) => r.trim())).toEqual(['Morning', 'Late morning', 'Afternoon'])
     const itineraryFormatted = page.getByTestId('assistant-formatted-content').last()
+    await expect(itineraryFormatted).toContainText('for today in Manchester:')
     await expect(itineraryFormatted.getByRole('listitem')).toHaveCount(visibleStopNames.length)
     for (const stopName of visibleStopNames) {
       await expect(itineraryFormatted).toContainText(stopName)
@@ -459,8 +460,25 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     expect(Math.hypot(segmentMetrics.polys[2]!.first!.x - segmentMetrics.pins[1]!.x, segmentMetrics.polys[2]!.first!.y - segmentMetrics.pins[1]!.y)).toBeLessThanOrEqual(2)
     expect(Math.hypot(segmentMetrics.polys[2]!.last!.x - segmentMetrics.pins[2]!.x, segmentMetrics.polys[2]!.last!.y - segmentMetrics.pins[2]!.y)).toBeLessThanOrEqual(2)
 
-    await expectNoDesktopDocumentOverflow(page, 'Split Workbench - Rewards Weekend Itinerary (Live)')
-    await expectZeroAxeViolations(page, 'Split Workbench - Rewards Weekend Itinerary (Live)')
+    await expectNoDesktopDocumentOverflow(page, 'Split Workbench - Rewards Walking Itinerary (Live)')
+    await expectZeroAxeViolations(page, 'Split Workbench - Rewards Walking Itinerary (Live)')
+
+    // 1a. Additive follow-up ("What about dinner?") keeps the 3 existing stops and appends Stop 4 (Dinner)
+    await input.fill('What about dinner?')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await expect(page.getByTestId('rewards-itinerary-stop-role')).toHaveCount(4)
+    const afterDinnerRoles = await page.getByTestId('rewards-itinerary-stop-role').allTextContents()
+    expect(afterDinnerRoles.map((r) => r.trim())).toEqual([
+      'Morning',
+      'Late morning',
+      'Afternoon',
+      'Dinner',
+    ])
+    const afterDinnerNames = await page.getByTestId('rewards-itinerary-stop-name').allTextContents()
+    for (const stopName of visibleStopNames) {
+      expect(afterDinnerNames).toContain(stopName)
+    }
+    await expect(page.getByTestId('rewards-svg-polyline')).toHaveCount(4)
 
     // 1b. Meal-part itinerary briefing ("lunch and dinner" in London Restaurants) -> Lunch + Dinner roles + upsell
     await input.fill('Build a walking itinerary for restaurants in London for lunch and dinner.')
@@ -472,7 +490,7 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
       /between lunch and dinner/i,
     )
 
-    // 2. Manual multi-category toggle + Weekend Itinerary CTA -> triggers live route for selected city & categories
+    // 2. Manual multi-category toggle + Walking Itinerary CTA -> triggers live route for selected city & categories
     await page.getByRole('button', { name: 'Bristol', exact: true }).click()
     await page.getByRole('tab', { name: 'Nearby Offers' }).click()
     await page.getByRole('button', { name: 'Cafes & Bakeries', exact: true }).click()
@@ -483,11 +501,11 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     await expect(
       page.getByRole('button', { name: 'Independent Shops', exact: true }),
     ).toHaveAttribute('aria-pressed', 'true')
-    await page.getByRole('tab', { name: 'Weekend Itinerary' }).click()
+    await page.getByRole('tab', { name: 'Walking Itinerary' }).click()
     await expect(page.getByTestId('build-live-itinerary-cta')).toBeVisible()
     await page.getByTestId('build-live-itinerary-cta').click()
     await expect(page.getByTestId('conversation-stream')).toContainText(
-      'Build a Saturday walking itinerary for Cafes & Bakeries and Independent Shops in Bristol.',
+      'Build a walking itinerary for Cafes & Bakeries and Independent Shops in Bristol.',
     )
     await expect(page.getByTestId('rewards-svg-polyline').first()).toBeVisible()
 
@@ -629,15 +647,15 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     await expect(page.getByTestId('renter-readiness-view')).toBeVisible()
     await expectZeroAxeViolations(page, 'Split Workbench - Mortgage Renter Readiness (Tom)')
 
-    // 5. Rewards (Nearby Offers + Weekend Itinerary)
+    // 5. Rewards (Nearby Offers + Walking Itinerary)
     await primaryNav.getByRole('button', { name: 'Rewards' }).click()
     await expect(page.getByRole('heading', { name: 'Local Rewards' })).toBeVisible()
     await expectNoDesktopDocumentOverflow(page, 'Split Workbench - Rewards Nearby Offers')
     await expectZeroAxeViolations(page, 'Split Workbench - Rewards Nearby Offers')
-    await page.getByRole('tab', { name: 'Weekend Itinerary' }).click()
+    await page.getByRole('tab', { name: 'Walking Itinerary' }).click()
     await expect(page.getByTestId('rewards-itinerary-panel')).toBeVisible()
-    await expectNoDesktopDocumentOverflow(page, 'Split Workbench - Rewards Weekend Itinerary')
-    await expectZeroAxeViolations(page, 'Split Workbench - Rewards Weekend Itinerary')
+    await expectNoDesktopDocumentOverflow(page, 'Split Workbench - Rewards Walking Itinerary')
+    await expectZeroAxeViolations(page, 'Split Workbench - Rewards Walking Itinerary')
 
     // 6. Profile (including live Toast)
     await primaryNav.getByRole('button', { name: 'Profile' }).click()
