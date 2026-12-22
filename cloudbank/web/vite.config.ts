@@ -39,10 +39,17 @@ export function tightenProductionCspPlugin(): Plugin {
   }
 }
 
-const wsProxy = {
+const httpProxyTarget = proxyTarget.replace(/^ws:/i, 'http:').replace(/^wss:/i, 'https:')
+
+const devProxy = {
   '/ws/agent': {
     target: proxyTarget,
     ws: true,
+    changeOrigin: true,
+    headers: proxyAuthToken ? { 'x-proxy-token': proxyAuthToken } : undefined,
+  },
+  '/api/maps': {
+    target: httpProxyTarget,
     changeOrigin: true,
     headers: proxyAuthToken ? { 'x-proxy-token': proxyAuthToken } : undefined,
   },
@@ -56,14 +63,14 @@ export default defineConfig({
     fs: {
       allow: [cloudbankRoot],
     },
-    // Forward /ws/agent through this dev server so the browser uses a same-origin
-    // WebSocket URL (including behind Cloud Shell or Codespaces port forwarding).
-    proxy: wsProxy,
+    // Forward /ws/agent and /api/maps through this dev server so the browser uses
+    // same-origin requests (including behind Cloud Shell or Codespaces port forwarding).
+    proxy: devProxy,
   },
   preview: {
     port: 4173,
     strictPort: true,
-    proxy: wsProxy,
+    proxy: devProxy,
   },
   build: {
     rolldownOptions: {

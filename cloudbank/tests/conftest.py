@@ -27,12 +27,14 @@ AGENT_NAMES = (
     "everyday_banking_agent",
     "savings_agent",
     "mortgage_agent",
+    "rewards_agent",
 )
 CONTROLLER_NAMES = (
     "route_banking_intent",
     "assist_everyday_banking",
     "assist_savings",
     "assist_mortgages",
+    "assist_rewards",
 )
 
 _CALLBACK_SANDBOX_GLOBALS: dict[str, Any] = {
@@ -89,23 +91,75 @@ def load_fake_search_help() -> Callable[[dict[str, Any]], dict[str, Any] | None]
     return _call
 
 
+def load_fake_google_maps() -> Callable[[str, dict[str, Any]], dict[str, Any] | None]:
+    """Load the bundle's real google_maps toolFakeConfig code block."""
+    fake_path = (
+        BUNDLE_DIR
+        / "toolsets"
+        / "google_maps"
+        / "tool_fake_config"
+        / "code_block"
+        / "python_code.py"
+    )
+    namespace: dict[str, Any] = {
+        "CallbackContext": callback_libs.CallbackContext,
+        "Tool": callback_libs.Tool,
+    }
+    exec(compile(fake_path.read_text(encoding="utf-8"), str(fake_path), "exec"), namespace)
+    fake_fn = namespace["fake_tool_call"]
+
+    def _call(op_name: str, inp: dict[str, Any]) -> dict[str, Any] | None:
+        tool_meta = callback_libs.Tool(
+            name=f"google_maps_{op_name}",
+            description="Google Maps MCP",
+        )
+        cb_ctx = callback_libs.CallbackContext()
+        return fake_fn(tool_meta, inp, cb_ctx)
+
+    return _call
+
+
 def load_controller_namespace(
     tool_name: str,
     state: dict[str, Any],
     search_handler: Callable[[dict[str, Any]], Any] | None = None,
+    maps_handler: Callable[[str, dict[str, Any]], Any] | None = None,
 ) -> dict[str, Any]:
-    """Execute a controller Python file with sandbox globals context and tools."""
+    """Execute a controller Python file with sandbox globals context, tools, and async_tools."""
     code_path = (
         BUNDLE_DIR / "tools" / tool_name / "python_function" / "python_code.py"
     )
     tool_ctx = callback_libs.ToolContext()
     tool_ctx.state = state
     active_search = search_handler if search_handler is not None else load_fake_search_help()
-    tools_ns = types.SimpleNamespace(search_help=active_search)
+    active_maps = maps_handler if maps_handler is not None else load_fake_google_maps()
+    def _make_async_maps_op(op_name: str) -> Callable[[dict[str, Any]], Callable[[], Any]]:
+        def _launch(inp: dict[str, Any]) -> Callable[[], Any]:
+            # Invoke maps_handler at launch time so tests can verify launch-before-wait concurrency.
+            result = active_maps(op_name, inp)
+            if callable(result):
+                return result
+            return lambda: result
+
+        return _launch
+
+    tools_ns = types.SimpleNamespace(
+        search_help=active_search,
+        google_maps_search_places=lambda inp: active_maps("search_places", inp),
+        google_maps_compute_routes=lambda inp: active_maps("compute_routes", inp),
+        google_maps_lookup_weather=lambda inp: active_maps("lookup_weather", inp),
+    )
+    async_tools_ns = types.SimpleNamespace(
+        search_help=lambda inp: (lambda: active_search(inp)),
+        google_maps_search_places=_make_async_maps_op("search_places"),
+        google_maps_compute_routes=_make_async_maps_op("compute_routes"),
+        google_maps_lookup_weather=_make_async_maps_op("lookup_weather"),
+    )
     namespace: dict[str, Any] = {
         "__name__": f"cxas_tool_{tool_name}",
         "context": tool_ctx,
         "tools": tools_ns,
+        "async_tools": async_tools_ns,
     }
     exec(compile(code_path.read_text(encoding="utf-8"), str(code_path), "exec"), namespace)
     return namespace
@@ -138,17 +192,21 @@ def make_seeded_state(
     struct_fixtures: dict[str, dict[str, Any]],
     demo_date: str = "2026-11-24",
     time_of_day: str = "afternoon",
+    current_date: str = "",
 ) -> dict[str, Any]:
     """Build initial BidiRunSession state with Struct-coerced float snapshot."""
     snap = roundtrip_protobuf_struct(struct_fixtures[persona_id])
     first_name = str(snap["user"]["first_name"])
-    return {
+    state: dict[str, Any] = {
         "persona_id": persona_id,
         "first_name": first_name,
         "demo_date": demo_date,
         "time_of_day": time_of_day,
         "customer_snapshot": snap,
     }
+    if current_date:
+        state["current_date"] = current_date
+    return state
 
 
 @pytest.fixture(scope="session")

@@ -10,6 +10,7 @@ import http
 import json
 import logging
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 from typing import Any
@@ -30,7 +31,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from conftest import DEFAULT_ORIGIN
 from proxy import __main__ as cli_entry
-from proxy import iap, main
+from proxy import iap, main, maps_static_url
 from proxy.main import app, build_session_variables, validate_persona_snapshot
 from proxy.protocol import MAX_CLIENT_FRAME_BYTES, ClientStart
 
@@ -442,7 +443,14 @@ def test_rejects_invalid_demo_date_without_leaking_schema_internals(
 ) -> None:
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
         ws.send_text(
-            json.dumps({"type": "start", "persona": "chloe", "demoDate": bad_date})
+            json.dumps(
+                {
+                    "type": "start",
+                    "persona": "chloe",
+                    "demoDate": bad_date,
+                    "clientVersion": 2,
+                }
+            )
         )
         err = _recv_error_payload(ws)
     assert err == {"type": "error", "message": "invalid demoDate", "field": "demoDate"}
@@ -547,7 +555,14 @@ def test_session_binding_resume_and_persona_swap_rejection(
             "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
         ) as ws:
             ws.send_text(
-                json.dumps({"type": "start", "persona": "chloe", "sessionId": hostile})
+                json.dumps(
+                    {
+                        "type": "start",
+                        "persona": "chloe",
+                        "sessionId": hostile,
+                        "clientVersion": 2,
+                    }
+                )
             )
             err = _recv_error_payload(ws)
         assert err == {
@@ -560,7 +575,7 @@ def test_session_binding_resume_and_persona_swap_rejection(
     # 2. Fresh session seeds server-owned variables, binds sessionId -> chloe, and omits project ID in INFO logs
     with caplog.at_level(logging.INFO, logger="proxy"):
         with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
-            ws.send_text(json.dumps({"type": "start", "persona": "chloe"}))
+            ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
             ready = json.loads(ws.receive_text())
     assert "cloudbank-demo-01" not in caplog.text
     sid = ready["sessionId"]
@@ -577,7 +592,7 @@ def test_session_binding_resume_and_persona_swap_rejection(
     captured_upstream_frames.clear()
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
         ws.send_text(
-            json.dumps({"type": "start", "persona": "david", "sessionId": sid})
+            json.dumps({"type": "start", "persona": "david", "sessionId": sid, "clientVersion": 2})
         )
         swap_err = _recv_error_payload(ws)
     assert swap_err == {
@@ -626,6 +641,7 @@ def test_session_binding_resume_and_persona_swap_rejection(
                     "persona": "chloe",
                     "sessionId": sid.upper(),
                     "lastUiSeq": 3,
+                    "clientVersion": 2,
                 }
             )
         )
@@ -661,6 +677,7 @@ def test_session_binding_resume_and_persona_swap_rejection(
                     "persona": "chloe",
                     "sessionId": stale_browser_sid,
                     "lastUiSeq": 9,
+                    "clientVersion": 2,
                 }
             )
         )
@@ -740,7 +757,7 @@ def test_session_persona_lru_cap_bounds_memory_and_protects_active_sessions(
     )
     main._session_personas.clear()
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
-        ws.send_text(json.dumps({"type": "start", "persona": "chloe"}))
+        ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
         assert _recv_error_payload(ws)["message"] == "could not reach upstream"
     assert len(main._session_personas) == 0
 
@@ -791,7 +808,7 @@ def test_binary_frames_close_with_1003_and_oversized_utf8_rejected(
     monkeypatch.setattr(main.websockets, "connect", lambda *_a, **_kw: HoldingUpstream())
 
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
-        ws.send_text(json.dumps({"type": "start", "persona": "chloe"}))
+        ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
         assert json.loads(ws.receive_text())["type"] == "ready"
         ws.send_bytes(b"\xff\xfe\xfd\xfc")
         mid_err = _recv_error_payload(ws)
@@ -1061,7 +1078,7 @@ def test_real_loopback_websockets_server_handshake_and_sanitized_errors(
         with client.websocket_connect(
             "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
         ) as ws:
-            ws.send_text(json.dumps({"type": "start", "persona": "chloe"}))
+            ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
             assert json.loads(ws.receive_text())["type"] == "ready"
             ws.send_text(json.dumps({"type": "text", "text": "Check balance"}))
             reply_text = json.loads(ws.receive_text())
@@ -1093,7 +1110,7 @@ def test_real_loopback_websockets_server_handshake_and_sanitized_errors(
         with client.websocket_connect(
             "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
         ) as ws:
-            ws.send_text(json.dumps({"type": "start", "persona": "chloe"}))
+            ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
             err_403 = _recv_error_payload(ws)
             with pytest.raises(WebSocketDisconnect) as close_exc:
                 ws.receive_text()
@@ -1124,7 +1141,7 @@ def test_real_loopback_websockets_server_handshake_and_sanitized_errors(
         with client.websocket_connect(
             "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
         ) as ws:
-            ws.send_text(json.dumps({"type": "start", "persona": "chloe"}))
+            ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
             ready_first = json.loads(ws.receive_text())
             assert ready_first["type"] == "ready"
             err_closed = _recv_error_payload(ws)
@@ -1152,7 +1169,7 @@ def _async_return(value: str) -> Any:
 def test_config_auth_network_and_farewell_drop_errors_reported_safely(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    valid_start = json.dumps({"type": "start", "persona": "chloe"})
+    valid_start = json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2})
 
     def missing_cfg() -> tuple[str, str]:
         raise FileNotFoundError("/home/secret/gecx-config.json")
@@ -1981,7 +1998,7 @@ async def test_iap_session_sub_binding_per_user_cap_and_log_privacy(
                 "x-goog-iap-jwt-assertion": alice_tok,
             },
         ) as ws:
-            ws.send_text(json.dumps({"type": "start", "persona": "chloe"}))
+            ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
             alice_ready = json.loads(ws.receive_text())
     alice_sid = alice_ready["sessionId"]
     assert main._session_personas[alice_sid] == ("chloe", "accounts.google.com:alice-111")
@@ -2001,7 +2018,7 @@ async def test_iap_session_sub_binding_per_user_cap_and_log_privacy(
         },
     ) as ws:
         ws.send_text(
-            json.dumps({"type": "start", "persona": "david", "sessionId": alice_sid})
+            json.dumps({"type": "start", "persona": "david", "sessionId": alice_sid, "clientVersion": 2})
         )
         bob_ready = json.loads(ws.receive_text())
     bob_sid = bob_ready["sessionId"]
@@ -2021,7 +2038,7 @@ async def test_iap_session_sub_binding_per_user_cap_and_log_privacy(
         },
     ) as ws:
         ws.send_text(
-            json.dumps({"type": "start", "persona": "chloe", "sessionId": alice_sid})
+            json.dumps({"type": "start", "persona": "chloe", "sessionId": alice_sid, "clientVersion": 2})
         )
         alice_resumed = json.loads(ws.receive_text())
     assert alice_resumed == {"type": "ready", "sessionId": alice_sid}
@@ -2139,7 +2156,7 @@ def test_static_spa_serving_methods_mime_traversal_and_csp_startup_guards(
             )
             assert (
                 r_root.headers["permissions-policy"]
-                == "microphone=(self), camera=(), geolocation=()"
+                == "microphone=(self), camera=(), geolocation=(self)"
             )
             assert r_root.headers["x-content-type-options"] == "nosniff"
             assert (
@@ -2192,13 +2209,39 @@ def test_static_spa_serving_methods_mime_traversal_and_csp_startup_guards(
             assert r_404.status_code == 404, must_404
             assert '<div id="root"></div>' not in r_404.text
 
-    # 4. Startup CSP validation fails closed on missing meta, dev unsafe-inline, or ws:/wss:/VITE_PROXY_URL
+    # 4. Static index.html with Google Maps Static API in img-src is accepted
+    maps_dist = tmp_path / "maps_dist"
+    (maps_dist / "assets").mkdir(parents=True)
+    maps_html = _PRODUCTION_INDEX_HTML.replace(
+        "img-src 'self' data:",
+        "img-src 'self' data: https://maps.googleapis.com",
+    )
+    (maps_dist / "index.html").write_text(maps_html, encoding="utf-8")
+    monkeypatch.setenv("PROXY_STATIC_DIR", str(maps_dist))
+    main.validate_runtime_security_config()
+    with TestClient(main.create_app()) as maps_client:
+        r_maps_root = maps_client.get("/")
+        assert r_maps_root.status_code == 200
+        assert "img-src 'self' data: https://maps.googleapis.com" in r_maps_root.headers[
+            "content-security-policy"
+        ]
+
+    # 5. Startup CSP validation fails closed on missing meta, dev unsafe-inline, ws:/wss:, or bad img-src
     bad_html_cases = [
         "<!doctype html><html><head><title>No CSP</title></head><body></body></html>",
         _PRODUCTION_INDEX_HTML.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'"),
         _PRODUCTION_INDEX_HTML.replace("connect-src 'self'", "connect-src 'self' ws: wss:"),
         _PRODUCTION_INDEX_HTML.replace(
             "connect-src 'self'", "connect-src 'self' wss://other.example.com"
+        ),
+        _PRODUCTION_INDEX_HTML.replace("img-src 'self' data:;", ""),
+        _PRODUCTION_INDEX_HTML.replace("img-src 'self' data:", "img-src 'self' data: *"),
+        _PRODUCTION_INDEX_HTML.replace("img-src 'self' data:", "img-src 'self' https:"),
+        _PRODUCTION_INDEX_HTML.replace(
+            "img-src 'self' data:", "img-src 'self' http://maps.googleapis.com"
+        ),
+        _PRODUCTION_INDEX_HTML.replace(
+            "img-src 'self' data:", "img-src 'self' https://evil.example"
         ),
     ]
     for idx, bad_html in enumerate(bad_html_cases):
@@ -2211,3 +2254,812 @@ def test_static_spa_serving_methods_mime_traversal_and_csp_startup_guards(
         with pytest.raises(RuntimeError):
             with TestClient(main.create_app()):
                 pass
+
+
+# -- Maps Static URL endpoint, session reset persistence, and log hygiene --
+
+_ISOLATED_MAPS_CATALOG: dict[str, Any] = {
+    "catalog_mode": "partner_pilot",
+    "cities": {
+        "edinburgh": {
+            "display_name": "Edinburgh",
+            "area_label": "Old Town",
+            "center_lat": 55.9502,
+            "center_lng": -3.1883,
+            "default_for_personas": ["chloe", "david", "tom", "sarah"],
+        }
+    },
+    "merchants": [
+        {
+            "id": "pilot-roasters",
+            "name": "Cairn Roasters",
+            "city": "edinburgh",
+            "neighbourhood": "Old Town",
+            "address": "14 Victoria Street, Edinburgh",
+            "postcode": "EH1 2HG",
+            "lat": 55.9486,
+            "lng": -3.1932,
+            "category": "coffee_and_bakery",
+            "offer_title": "coffee and pastries",
+            "discount_pct": 15,
+            "typical_spend_pence": 1200,
+            "fallback_hours_by_day": {
+                "weekday": "08:00-17:00",
+                "saturday": "09:00-17:00",
+                "sunday": "09:30-16:00",
+            },
+            "indoor": True,
+            "short_blurb": "Independent Old Town coffee roastery.",
+            "itinerary_slot": "morning",
+        },
+        {
+            "id": "pilot-bookshop",
+            "name": "Thistle Bookshop",
+            "city": "edinburgh",
+            "neighbourhood": "Grassmarket",
+            "address": "8 West Bow, Edinburgh",
+            "postcode": "EH1 2HH",
+            "lat": 55.9481,
+            "lng": -3.1945,
+            "category": "shops",
+            "offer_title": "independent books",
+            "discount_pct": 20,
+            "typical_spend_pence": 2000,
+            "fallback_hours_by_day": {
+                "weekday": "10:00-18:00",
+                "saturday": "10:00-18:00",
+                "sunday": "11:00-17:00",
+            },
+            "indoor": True,
+            "short_blurb": "Independent Scottish bookshop off the Grassmarket.",
+            "itinerary_slot": "afternoon",
+        },
+    ],
+}
+
+_MAPS_VALID_HEADERS = {
+    "origin": DEFAULT_ORIGIN,
+    "content-type": "application/json",
+}
+
+
+def _install_isolated_maps_catalog(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> dict[str, Any]:
+    """Patch rewards_merchants.json to an isolated fixture and clear env/caches."""
+    for var in (
+        "PROXY_MAPS_STATIC_API_KEY",
+        "PROXY_MAPS_STATIC_SIGNING_SECRET",
+        "PROXY_AUTH_TOKEN",
+        "PROXY_IAP_AUDIENCE",
+        "PROXY_ALLOW_REMOTE",
+        "PROXY_STATIC_DIR",
+        "PROXY_ALLOWED_HOSTS",
+        "PROXY_ALLOWED_ORIGINS",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    catalog_path = tmp_path / "isolated_rewards_merchants.json"
+    catalog_path.write_text(json.dumps(_ISOLATED_MAPS_CATALOG), encoding="utf-8")
+    monkeypatch.setattr(maps_static_url, "_MERCHANTS_PATH", catalog_path)
+    maps_static_url.load_rewards_merchants.cache_clear()
+    return {
+        "merchantIds": ["pilot-roasters", "pilot-bookshop"],
+        "mode": "nearby",
+        "showOriginPin": False,
+        "origin": {"lat": 55.950299, "lng": -3.188388},
+    }
+
+
+def test_maps_static_url_active_catalogue_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catalogue-independent check against the live shared/rewards_merchants.json."""
+    monkeypatch.delenv("PROXY_MAPS_STATIC_SIGNING_SECRET", raising=False)
+    monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", "AIzaSyActiveCatalogKey1234")
+    maps_static_url.load_rewards_merchants.cache_clear()
+
+    active_catalog = json.loads(
+        maps_static_url._MERCHANTS_PATH.read_text(encoding="utf-8")
+    )
+    first_merchant = active_catalog["merchants"][0]
+    r_ok = client.post(
+        "/api/maps/static-url",
+        headers=_MAPS_VALID_HEADERS,
+        json={"merchantIds": [first_merchant["id"]], "mode": "nearby"},
+    )
+    assert r_ok.status_code == 200
+    assert r_ok.headers["cache-control"] == "no-store"
+    url = r_ok.json()["url"]
+    assert url.startswith("https://maps.googleapis.com/maps/api/staticmap?")
+    assert (
+        f"label:1|{first_merchant['lat']:.6f},{first_merchant['lng']:.6f}"
+        in urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["markers"][0]
+    )
+
+    r_unknown = client.post(
+        "/api/maps/static-url",
+        headers=_MAPS_VALID_HEADERS,
+        json={"merchantIds": ["nonexistent-partner-xyz"], "mode": "nearby"},
+    )
+    assert r_unknown.status_code == 400
+
+
+def test_maps_static_url_unconfigured_and_coordinate_building(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    valid_body = _install_isolated_maps_catalog(monkeypatch, tmp_path)
+
+    # 1. Unconfigured API key returns 200 {"url": null} with no-store; unknown ID still 400
+    r_null = client.post(
+        "/api/maps/static-url", headers=_MAPS_VALID_HEADERS, json=valid_body
+    )
+    assert r_null.status_code == 200
+    assert r_null.json() == {"url": None}
+    assert r_null.headers["cache-control"] == "no-store"
+    assert r_null.headers["x-content-type-options"] == "nosniff"
+
+    r_unknown = client.post(
+        "/api/maps/static-url",
+        headers=_MAPS_VALID_HEADERS,
+        json={"merchantIds": ["not-in-pilot"], "mode": "nearby"},
+    )
+    assert r_unknown.status_code == 400
+    assert r_unknown.headers["cache-control"] == "no-store"
+
+    # 2. Configured key emits server-owned merchant coords only; showOriginPin=False omits origin
+    test_api_key = "AIzaSyTestOnlyMapsKey123456"
+    monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", test_api_key)
+
+    r_no_origin = client.post(
+        "/api/maps/static-url", headers=_MAPS_VALID_HEADERS, json=valid_body
+    )
+    assert r_no_origin.status_code == 200
+    url_no_origin = r_no_origin.json()["url"]
+    qs_no_origin = urllib.parse.parse_qs(urllib.parse.urlsplit(url_no_origin).query)
+    assert qs_no_origin["key"] == [test_api_key]
+    assert qs_no_origin["size"] == ["640x320"]
+    assert qs_no_origin["scale"] == ["2"]
+    assert len(qs_no_origin["markers"]) == 2
+    assert "55.950" not in url_no_origin
+    assert "label:1|55.948600,-3.193200" in qs_no_origin["markers"][0]
+    assert "label:2|55.948100,-3.194500" in qs_no_origin["markers"][1]
+
+    # 3. showOriginPin=True rounds origin to 3 decimal places (~110 m)
+    r_with_origin = client.post(
+        "/api/maps/static-url",
+        headers=_MAPS_VALID_HEADERS,
+        json={**valid_body, "showOriginPin": True},
+    )
+    assert r_with_origin.status_code == 200
+    qs_origin = urllib.parse.parse_qs(
+        urllib.parse.urlsplit(r_with_origin.json()["url"]).query
+    )
+    assert len(qs_origin["markers"]) == 3
+    assert qs_origin["markers"][0] == "color:0x141413|size:mid|55.950,-3.188"
+    assert "55.950299" not in r_with_origin.json()["url"]
+
+
+def test_maps_static_url_itinerary_polylines_and_length_cap(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _install_isolated_maps_catalog(monkeypatch, tmp_path)
+    test_api_key = "AIzaSyTestPolyMapsKey123456"
+    monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", test_api_key)
+
+    pipe_poly = "_p~iF|ps\\U_ulLnnqC"
+    r_itin = client.post(
+        "/api/maps/static-url",
+        headers=_MAPS_VALID_HEADERS,
+        json={
+            "merchantIds": ["pilot-roasters", "pilot-bookshop"],
+            "mode": "itinerary",
+            "encodedPolylines": [pipe_poly],
+        },
+    )
+    assert r_itin.status_code == 200
+    itin_url = r_itin.json()["url"]
+    assert len(itin_url) <= maps_static_url.MAX_STATIC_MAP_URL_LEN
+    qs_itin = urllib.parse.parse_qs(urllib.parse.urlsplit(itin_url).query)
+    assert qs_itin["path"] == [f"color:0x0A4D35FF|weight:5|enc:{pipe_poly}"]
+    assert qs_itin["key"] == [test_api_key]
+
+    # 5 huge polylines whose URL-encoded length exceeds 8,192 chars -> drop ALL path params cleanly
+    huge_poly = "|" * 1200
+    r_oversize_poly = client.post(
+        "/api/maps/static-url",
+        headers=_MAPS_VALID_HEADERS,
+        json={
+            "merchantIds": ["pilot-roasters", "pilot-bookshop"],
+            "mode": "itinerary",
+            "encodedPolylines": [huge_poly] * 5,
+        },
+    )
+    assert r_oversize_poly.status_code == 200
+    fallback_url = r_oversize_poly.json()["url"]
+    assert len(fallback_url) <= maps_static_url.MAX_STATIC_MAP_URL_LEN
+    qs_fb = urllib.parse.parse_qs(urllib.parse.urlsplit(fallback_url).query)
+    assert "path" not in qs_fb
+    assert len(qs_fb["markers"]) == 2
+
+
+def test_maps_static_url_hmac_signing_and_config_guards(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    valid_body = _install_isolated_maps_catalog(monkeypatch, tmp_path)
+    test_api_key = "AIzaSyTestSignMapsKey123456"
+    raw_secret_bytes = b"0123456789abcdef01234567"
+    signing_secret_b64 = base64.urlsafe_b64encode(raw_secret_bytes).decode("ascii")
+
+    monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", test_api_key)
+    monkeypatch.setenv("PROXY_MAPS_STATIC_SIGNING_SECRET", signing_secret_b64)
+    main.validate_runtime_security_config()
+
+    r_signed = client.post(
+        "/api/maps/static-url", headers=_MAPS_VALID_HEADERS, json=valid_body
+    )
+    assert r_signed.status_code == 200
+    signed_url = r_signed.json()["url"]
+    assert signing_secret_b64 not in signed_url
+    unsigned_part, sig_val = signed_url.rsplit("&signature=", 1)
+    path_and_query = unsigned_part.removeprefix("https://maps.googleapis.com")
+    expected_sig = base64.urlsafe_b64encode(
+        hmac.new(raw_secret_bytes, path_and_query.encode("ascii"), hashlib.sha1).digest()
+    ).decode("ascii")
+    assert sig_val == expected_sig
+
+    # Malformed API key rejected at startup
+    monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", "bad&key=inject")
+    with pytest.raises(maps_static_url.MapsStaticConfigError):
+        main.validate_runtime_security_config()
+
+    # Signing secret without API key rejected at startup
+    monkeypatch.delenv("PROXY_MAPS_STATIC_API_KEY", raising=False)
+    with pytest.raises(maps_static_url.MapsStaticConfigError):
+        main.validate_runtime_security_config()
+
+    # Identical API key and signing secret rejected at startup and request time without leaking secret
+    duplicate_val = signing_secret_b64.rstrip("=")
+    monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", duplicate_val)
+    monkeypatch.setenv("PROXY_MAPS_STATIC_SIGNING_SECRET", duplicate_val)
+    with pytest.raises(maps_static_url.MapsStaticConfigError) as dup_exc:
+        main.validate_runtime_security_config()
+    assert duplicate_val not in str(dup_exc.value)
+    r_dup = client.post(
+        "/api/maps/static-url", headers=_MAPS_VALID_HEADERS, json=valid_body
+    )
+    assert r_dup.status_code == 500
+    assert duplicate_val not in r_dup.text
+
+
+@pytest.mark.asyncio
+async def test_maps_static_url_http_security_gates_and_streaming_body_cap(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    valid_body = _install_isolated_maps_catalog(monkeypatch, tmp_path)
+    monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", "AIzaSyTestGateMapsKey123456")
+
+    # Host, Origin, method, Content-Type
+    assert (
+        client.post(
+            "/api/maps/static-url",
+            headers={**_MAPS_VALID_HEADERS, "host": "evil.example"},
+            json=valid_body,
+        ).status_code
+        == 400
+    )
+    assert client.post("/api/maps/static-url", json=valid_body).status_code == 403
+    assert (
+        client.post(
+            "/api/maps/static-url",
+            headers={**_MAPS_VALID_HEADERS, "origin": "https://evil.example"},
+            json=valid_body,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.get("/api/maps/static-url", headers={"origin": DEFAULT_ORIGIN}).status_code
+        == 405
+    )
+    assert (
+        client.post(
+            "/api/maps/static-url",
+            headers={"origin": DEFAULT_ORIGIN, "content-type": "text/plain"},
+            content=json.dumps(valid_body),
+        ).status_code
+        == 415
+    )
+
+    # Non-loopback peer WITHOUT IAP is denied (403) even when PROXY_ALLOW_REMOTE=1 + PROXY_AUTH_TOKEN!
+    monkeypatch.setenv("PROXY_ALLOW_REMOTE", "1")
+    monkeypatch.setenv("PROXY_AUTH_TOKEN", "remote-token-no-iap")
+    remote_sent: list[dict[str, Any]] = []
+    remote_body = json.dumps(valid_body).encode("utf-8")
+    remote_sent_flag = [False]
+
+    async def recv_remote() -> Message:
+        if not remote_sent_flag[0]:
+            remote_sent_flag[0] = True
+            return {"type": "http.request", "body": remote_body, "more_body": False}
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def snd_remote(msg: Message) -> None:
+        remote_sent.append(dict(msg))
+
+    remote_scope: dict[str, Any] = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/api/maps/static-url",
+        "raw_path": b"/api/maps/static-url",
+        "query_string": b"",
+        "headers": [
+            (b"host", b"localhost"),
+            (b"origin", DEFAULT_ORIGIN.encode("ascii")),
+            (b"content-type", b"application/json"),
+            (b"authorization", b"Bearer remote-token-no-iap"),
+        ],
+        "client": ("203.0.113.10", 54321),
+    }
+    await app(remote_scope, recv_remote, snd_remote)
+    assert remote_sent[0]["status"] == 403
+    monkeypatch.delenv("PROXY_ALLOW_REMOTE", raising=False)
+
+    # Loopback with PROXY_AUTH_TOKEN configured still requires valid token
+    assert (
+        client.post(
+            "/api/maps/static-url", headers=_MAPS_VALID_HEADERS, json=valid_body
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            "/api/maps/static-url",
+            headers={**_MAPS_VALID_HEADERS, "authorization": "Bearer remote-token-no-iap"},
+            json=valid_body,
+        ).status_code
+        == 200
+    )
+    monkeypatch.delenv("PROXY_AUTH_TOKEN", raising=False)
+
+    # >16 KiB with Content-Length -> 413
+    oversize_payload = json.dumps(
+        {"merchantIds": ["pilot-roasters"], "mode": "nearby", "pad": "a" * 17000}
+    ).encode("utf-8")
+    assert (
+        client.post(
+            "/api/maps/static-url", headers=_MAPS_VALID_HEADERS, content=oversize_payload
+        ).status_code
+        == 413
+    )
+
+    # >16 KiB streamed WITHOUT Content-Length -> 413 via streaming cap
+    sent_chunked: list[dict[str, Any]] = []
+    chunks = [b"{" + b" " * 9000, b" " * 9000 + b"}"]
+
+    async def recv_chunked() -> Message:
+        if chunks:
+            return {"type": "http.request", "body": chunks.pop(0), "more_body": bool(chunks)}
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def snd_chunked(msg: Message) -> None:
+        sent_chunked.append(dict(msg))
+
+    chunked_scope: dict[str, Any] = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/api/maps/static-url",
+        "raw_path": b"/api/maps/static-url",
+        "query_string": b"",
+        "headers": [
+            (b"host", b"localhost"),
+            (b"origin", DEFAULT_ORIGIN.encode("ascii")),
+            (b"content-type", b"application/json"),
+        ],
+        "client": ("127.0.0.1", 55555),
+    }
+    await app(chunked_scope, recv_chunked, snd_chunked)
+    assert sent_chunked[0]["status"] == 413
+
+    # Huge JSON integers (10**400) in origin must return safe 400 no-store (never OverflowError/500)
+    huge_int = 10**400
+    for huge_raw in (
+        f'{{"merchantIds":["pilot-roasters"],"mode":"nearby","showOriginPin":true,"origin":{{"lat":{huge_int},"lng":-3.19}}}}',
+        f'{{"merchantIds":["pilot-roasters"],"mode":"nearby","showOriginPin":true,"origin":{{"lat":55.95,"lng":-{huge_int}}}}}',
+    ):
+        r_huge = client.post(
+            "/api/maps/static-url", headers=_MAPS_VALID_HEADERS, content=huge_raw
+        )
+        assert r_huge.status_code == 400
+        assert r_huge.headers["cache-control"] == "no-store"
+
+    # Validation rejections (empty, duplicate, nearby polylines, invalid polyline char, extra field)
+    for bad_json in (
+        {"merchantIds": [], "mode": "nearby"},
+        {"merchantIds": ["pilot-roasters", "pilot-roasters"], "mode": "nearby"},
+        {"merchantIds": ["pilot-roasters"], "mode": "nearby", "encodedPolylines": ["_p~iF"]},
+        {"merchantIds": ["pilot-roasters"], "mode": "itinerary", "encodedPolylines": ["bad space"]},
+        {"merchantIds": ["pilot-roasters"], "mode": "nearby", "extra": 1},
+    ):
+        r_bad = client.post(
+            "/api/maps/static-url", headers=_MAPS_VALID_HEADERS, json=bad_json
+        )
+        assert r_bad.status_code == 400, bad_json
+
+
+def test_maps_static_url_iap_enforcement(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    valid_body = _install_isolated_maps_catalog(monkeypatch, tmp_path)
+    monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", "AIzaSyTestIapMapsKey123456")
+
+    priv_ec, pem_ec = _generate_p256_keypair()
+
+    async def ok_certs() -> dict[str, str]:
+        return {"kid-1": pem_ec}
+
+    monkeypatch.setattr(main, "_iap_verifier", iap.IapVerifier(cert_fetcher=ok_certs))
+    _set_valid_iap_env(monkeypatch)
+    monkeypatch.setenv("PROXY_ALLOW_REMOTE", "1")
+    iap_tok = _sign_es256_jwt(priv_ec)
+
+    iap_headers = {
+        "host": _TEST_IAP_HOST,
+        "origin": _TEST_IAP_ORIGIN,
+        "content-type": "application/json",
+    }
+    assert (
+        client.post("/api/maps/static-url", headers=iap_headers, json=valid_body).status_code
+        == 401
+    )
+    r_iap_ok = client.post(
+        "/api/maps/static-url",
+        headers={**iap_headers, "x-goog-iap-jwt-assertion": iap_tok},
+        json=valid_body,
+    )
+    assert r_iap_ok.status_code == 200
+    assert r_iap_ok.json()["url"].startswith("https://maps.googleapis.com/maps/api/staticmap?")
+
+    # Dual IAP + PROXY_AUTH_TOKEN enforces both
+    monkeypatch.setenv("PROXY_AUTH_TOKEN", "dual-iap-token")
+    assert (
+        client.post(
+            "/api/maps/static-url",
+            headers={**iap_headers, "x-goog-iap-jwt-assertion": iap_tok},
+            json=valid_body,
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            "/api/maps/static-url",
+            headers={
+                **iap_headers,
+                "x-goog-iap-jwt-assertion": iap_tok,
+                "authorization": "Bearer dual-iap-token",
+            },
+            json=valid_body,
+        ).status_code
+        == 200
+    )
+
+
+def test_maps_static_url_zero_secret_and_coordinate_logging(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    valid_body = _install_isolated_maps_catalog(monkeypatch, tmp_path)
+    test_api_key = "AIzaSyZeroLeakKey987654321"
+    signing_secret_b64 = base64.urlsafe_b64encode(b"secret-bytes-zero-leak-99").decode("ascii")
+    monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", test_api_key)
+    monkeypatch.setenv("PROXY_MAPS_STATIC_SIGNING_SECRET", signing_secret_b64)
+
+    caplog.set_level(logging.DEBUG)
+
+    # Success with origin pin, validation error, malformed key, and identical-secret error
+    assert (
+        client.post(
+            "/api/maps/static-url",
+            headers=_MAPS_VALID_HEADERS,
+            json={**valid_body, "showOriginPin": True},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/maps/static-url",
+            headers=_MAPS_VALID_HEADERS,
+            json={"merchantIds": ["unknown-id"], "mode": "nearby", "origin": valid_body["origin"]},
+        ).status_code
+        == 400
+    )
+    monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", "bad&leak=secret999")
+    assert (
+        client.post(
+            "/api/maps/static-url", headers=_MAPS_VALID_HEADERS, json=valid_body
+        ).status_code
+        == 500
+    )
+    dup_val = signing_secret_b64.rstrip("=")
+    monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", dup_val)
+    monkeypatch.setenv("PROXY_MAPS_STATIC_SIGNING_SECRET", dup_val)
+    assert (
+        client.post(
+            "/api/maps/static-url", headers=_MAPS_VALID_HEADERS, json=valid_body
+        ).status_code
+        == 500
+    )
+
+    full_logs = "\n".join(record.getMessage() for record in caplog.records)
+    for sensitive in (
+        test_api_key,
+        signing_secret_b64,
+        dup_val,
+        "bad&leak=secret999",
+        "55.950299",
+        "-3.188388",
+        "55.950,-3.188",
+        "maps.googleapis.com/maps/api/staticmap",
+    ):
+        assert sensitive not in full_logs
+
+
+def test_session_binding_retains_clear_override_id_across_resume_and_clears_on_revoke_and_eviction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verified resume retains opaque clear_override_id without reseeding customer_snapshot; revoke/eviction/new session clears it."""
+    _set_valid_gcp_env(monkeypatch)
+    monkeypatch.setattr(main._tokens, "get_token", _async_return("tok-resume-clear"))
+
+    received_by_conn: list[list[dict[str, Any]]] = []
+
+    class _FakeUpstreamCtx:
+        def __init__(self, frames: list[dict[str, Any]]) -> None:
+            self._frames = frames
+
+        async def __aenter__(self) -> _FakeUpstreamCtx:
+            return self
+
+        async def __aexit__(self, *_exc: Any) -> None:
+            pass
+
+        async def send(self, raw: str) -> None:
+            self._frames.append(json.loads(raw))
+
+        def __aiter__(self) -> _FakeUpstreamCtx:
+            return self
+
+        async def __anext__(self) -> str:
+            await asyncio.sleep(30.0)
+            raise StopAsyncIteration
+
+        async def close(self) -> None:
+            pass
+
+    def _fake_connect(*_args: Any, **_kwargs: Any) -> _FakeUpstreamCtx:
+        frames: list[dict[str, Any]] = []
+        received_by_conn.append(frames)
+        return _FakeUpstreamCtx(frames)
+
+    monkeypatch.setattr(main.websockets, "connect", _fake_connect)
+
+    # 1. Session 1: passive replay followed immediately by deliberate click (throttled) then immediate
+    #    disconnect BEFORE flush still persists the freshly minted opaque clear_override_id!
+    with client.websocket_connect(
+        "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
+    ) as ws1:
+        ws1.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
+        ready1 = json.loads(ws1.receive_text())
+        assert ready1["type"] == "ready"
+        sid = ready1["sessionId"]
+        ws1.send_text(
+            json.dumps(
+                {
+                    "type": "location",
+                    "lat": 53.4824,
+                    "lng": -2.2356,
+                    "resetOverride": False,
+                }
+            )
+        )
+        ws1.send_text(
+            json.dumps(
+                {
+                    "type": "location",
+                    "lat": 53.4900,
+                    "lng": -2.2400,
+                    "resetOverride": True,
+                }
+            )
+        )
+        ws1.send_text(json.dumps({"type": "stop"}))
+
+    # Even though the second click disconnected before its 2s flush, the reset UUID is persisted!
+    assert sid in main._session_clear_override_ids
+    minted_id = main._session_clear_override_ids[sid]
+    uuid.UUID(minted_id)
+
+    # 2. Verified resume BEFORE next Rewards turn -> skips customer_snapshot reseed AND replays same clear_override_id!
+    with client.websocket_connect(
+        "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
+    ) as ws2:
+        ws2.send_text(
+            json.dumps({"type": "start", "persona": "chloe", "sessionId": sid, "clientVersion": 2})
+        )
+        ready2 = json.loads(ws2.receive_text())
+        assert ready2["sessionId"] == sid
+        ws2.send_text(
+            json.dumps(
+                {
+                    "type": "location",
+                    "lat": 53.4824,
+                    "lng": -2.2356,
+                    "resetOverride": False,
+                }
+            )
+        )
+        ws2.send_text(json.dumps({"type": "stop"}))
+
+    assert not any(
+        "customer_snapshot" in f.get("realtimeInput", {}).get("variables", {})
+        for f in received_by_conn[1]
+    )
+    conn2_locs = [
+        f["realtimeInput"]["variables"]["customer_location"]
+        for f in received_by_conn[1]
+        if "realtimeInput" in f and "customer_location" in f["realtimeInput"].get("variables", {})
+    ]
+    assert conn2_locs[0]["clear_override_id"] == minted_id
+
+    # 3. Revocation clears the stored clear_override_id cleanly
+    with client.websocket_connect(
+        "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
+    ) as ws3:
+        ws3.send_text(
+            json.dumps({"type": "start", "persona": "chloe", "sessionId": sid, "clientVersion": 2})
+        )
+        assert json.loads(ws3.receive_text())["sessionId"] == sid
+        ws3.send_text(json.dumps({"type": "location", "lat": None, "lng": None}))
+        ws3.send_text(json.dumps({"type": "stop"}))
+    assert sid not in main._session_clear_override_ids
+
+    # 4. Fresh new session (no sessionId) starts clean with no inherited clear_override_id
+    with client.websocket_connect(
+        "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
+    ) as ws_new:
+        ws_new.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
+        ready_new = json.loads(ws_new.receive_text())
+        assert ready_new["sessionId"] != sid
+        ws_new.send_text(
+            json.dumps(
+                {
+                    "type": "location",
+                    "lat": 53.4824,
+                    "lng": -2.2356,
+                    "resetOverride": False,
+                }
+            )
+        )
+        ws_new.send_text(json.dumps({"type": "stop"}))
+    new_locs = [
+        f["realtimeInput"]["variables"]["customer_location"]
+        for f in received_by_conn[3]
+        if "realtimeInput" in f and "customer_location" in f["realtimeInput"].get("variables", {})
+    ]
+    assert "clear_override_id" not in new_locs[0]
+
+    # 5. Eviction / TTL expiry also removes stored clear_override_id
+    main._session_clear_override_ids[sid] = minted_id
+    main._prune_expired_session_bindings(
+        main._session_persona_timestamps[sid] + main.SESSION_BINDING_TTL_SECONDS + 1.0
+    )
+    assert sid not in main._session_clear_override_ids
+
+
+def test_abnormal_upstream_close_omits_untrusted_reason_from_logs(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _set_valid_gcp_env(monkeypatch)
+    monkeypatch.setattr(main._tokens, "get_token", _async_return("tok-close-hygiene"))
+
+    class _AbruptUpstreamCtx:
+        async def __aenter__(self) -> _AbruptUpstreamCtx:
+            return self
+
+        async def __aexit__(self, *_exc: Any) -> None:
+            pass
+
+        async def send(self, _raw: str) -> None:
+            pass
+
+        def __aiter__(self) -> _AbruptUpstreamCtx:
+            return self
+
+        async def __anext__(self) -> str:
+            from websockets.frames import Close
+
+            raise websockets.exceptions.ConnectionClosedError(
+                Close(1011, "leak lat=53.482491 secret=AIzaSySecretReason"),
+                None,
+            )
+
+        async def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(main.websockets, "connect", lambda *_a, **_kw: _AbruptUpstreamCtx())
+    caplog.set_level(logging.DEBUG)
+
+    with client.websocket_connect(
+        "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
+    ) as ws:
+        ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
+        assert json.loads(ws.receive_text())["type"] == "ready"
+        err = _recv_error_payload(ws)
+        assert err["message"] == "upstream connection closed unexpectedly"
+
+    full_logs = "\n".join(record.getMessage() for record in caplog.records)
+    assert "code=1011" in full_logs
+    assert "53.482491" not in full_logs
+    assert "AIzaSySecretReason" not in full_logs
+
+
+def test_ws_start_rejects_stale_v1_clients_fresh_and_resumed_before_upstream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stale v1 tabs (clientVersion omitted or < 2) get immediate ServerSessionExpired without opening upstream."""
+    _set_valid_gcp_env(monkeypatch)
+    monkeypatch.setattr(main._tokens, "get_token", _async_return("tok-v1-gate"))
+    connect_calls = 0
+
+    def _fail_connect(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal connect_calls
+        connect_calls += 1
+        raise AssertionError("upstream must never open for outdated v1 clients")
+
+    monkeypatch.setattr(main.websockets, "connect", _fail_connect)
+
+    stale_sid = str(uuid.uuid4())
+    main._record_session_binding(stale_sid, "chloe")
+
+    for start_payload in (
+        {"type": "start", "persona": "chloe"},
+        {"type": "start", "persona": "chloe", "clientVersion": 1},
+        {
+            "type": "start",
+            "persona": "chloe",
+            "sessionId": stale_sid,
+            "lastUiSeq": 2,
+        },
+        {
+            "type": "start",
+            "persona": "chloe",
+            "sessionId": stale_sid,
+            "lastUiSeq": 2,
+            "clientVersion": 1,
+        },
+    ):
+        with client.websocket_connect(
+            "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
+        ) as ws:
+            ws.send_text(json.dumps(start_payload))
+            resp = json.loads(ws.receive_text())
+            assert resp == {
+                "type": "session_expired",
+                "message": "A newer version of Cloudbank is available. Reload the page to continue.",
+            }
+            with pytest.raises(WebSocketDisconnect) as close_exc:
+                ws.receive_text()
+            assert close_exc.value.code == 1008
+
+    assert connect_calls == 0

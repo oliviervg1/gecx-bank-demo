@@ -116,4 +116,31 @@ describe('streamSanitizer', () => {
       'Absolutely happy to check your really large pot.',
     )
   })
+
+  it('preserves intentional line breaks, bullet lists, and bounded edge newlines independent of merchant names', () => {
+    const raw =
+      '<warm> Here are your local rewards:\n-  Northern Roasters (Old Town):   15% off coffee.\n-  Corner Florist:  10% off bouquets.\n\n\nWould you like an itinerary? '
+    expect(sanitizeAgentProse(raw)).toBe(
+      'Here are your local rewards:\n- Northern Roasters (Old Town): 15% off coffee.\n- Corner Florist: 10% off bouquets.\n\nWould you like an itinerary?',
+    )
+
+    expect(
+      sanitizeAgentProse('\n\n\n-  Northern Roasters: 15% off.\n\n\n', undefined, {
+        preserveEdgeNewlines: true,
+      }),
+    ).toBe('\n\n- Northern Roasters: 15% off.\n\n')
+    expect(
+      sanitizeAgentProse('\n\n\n', undefined, { preserveEdgeNewlines: true }),
+    ).toBe('\n\n')
+  })
+
+  it('preserves uppercase venue brands from an injected synthetic rewards catalogue without hardcoding demo venues', () => {
+    const syntheticMerchants = [{ name: 'CAIRN' }, { name: 'KOVA Coffee' }]
+    const out = sanitizeAgentProse(
+      '- CAIRN (Old Town): 15% off books.\n- KOVA Coffee: 10% off espresso.',
+      undefined,
+      { rewardsMerchants: syntheticMerchants },
+    )
+    expect(out).toBe('- CAIRN (Old Town): 15% off books.\n- KOVA Coffee: 10% off espresso.')
+  })
 })

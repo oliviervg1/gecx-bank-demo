@@ -4,6 +4,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
+import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +30,8 @@ from proxy.relay import (
     SILENCE_100MS_16KHZ_BYTES,
     Relay,
     is_allowed_citation_url,
+    is_allowed_maps_attribution_url,
+    is_allowed_maps_link_url,
     sanitize_server_text,
 )
 
@@ -40,6 +45,7 @@ class FakeBrowser:
         self.closed = False
         self.close_code: int | None = None
         self._inbox: asyncio.Queue[str | None] = asyncio.Queue()
+        self._sent_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
 
     async def receive_text(self) -> str:
         item = await self._inbox.get()
@@ -49,9 +55,19 @@ class FakeBrowser:
 
     async def send_text(self, raw: str) -> None:
         self.outbox.append(raw)
+        await self._sent_queue.put(json.loads(raw))
 
     async def push(self, raw: str) -> None:
         await self._inbox.put(raw)
+
+    async def wait_for_message(
+        self, msg_type: str, *, timeout: float = 1.0
+    ) -> dict[str, Any]:
+        async with asyncio.timeout(timeout):
+            while True:
+                item = await self._sent_queue.get()
+                if item.get("type") == msg_type:
+                    return item
 
     async def close(self, code: int = 1000) -> None:
         self.closed = True
@@ -78,7 +94,7 @@ async def test_relays_config_variables_ready_audio_text_and_transcript(
         persona_variables={"persona_id": "chloe", "first_name": "Chloe"},
     )
     task = asyncio.create_task(
-        relay.run(start=ClientStart(type="start", persona="chloe"))
+        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
     )
     try:
         cfg = await fake_upstream.recv_from_proxy()
@@ -162,7 +178,7 @@ async def test_five_malformed_client_frames_disconnect_with_1008(
         session_id="sess-strikes",
     )
     task = asyncio.create_task(
-        relay.run(start=ClientStart(type="start", persona="chloe"))
+        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
     )
     await fake_upstream.recv_from_proxy()
 
@@ -201,6 +217,7 @@ async def test_session_resume_skips_variable_reseeding_and_honors_last_ui_seq(
                 persona="chloe",
                 sessionId=sid,
                 lastUiSeq=4,
+                clientVersion=2,
             )
         )
     )
@@ -287,7 +304,7 @@ async def test_idle_watchdog_ignores_ambient_audio_and_empty_transcripts_and_enf
         max_idle_seconds=0.16,
     )
     task = asyncio.create_task(
-        relay.run(start=ClientStart(type="start", persona="chloe"))
+        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
     )
     cfg = await fake_upstream.recv_from_proxy()
     assert "config" in cfg
@@ -323,7 +340,7 @@ async def test_idle_watchdog_ignores_ambient_audio_and_empty_transcripts_and_enf
         max_session_seconds=0.14,
     )
     life_task = asyncio.create_task(
-        relay_life.run(start=ClientStart(type="start", persona="chloe"))
+        relay_life.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
     )
     await upstream_life.recv_from_proxy()
     for _ in range(3):
@@ -424,6 +441,12 @@ def test_official_citation_allowlist_and_outbound_text_sanitizer(
     )
     assert sanitize_server_text("x<y and a < b and c > d") == "x<y and a < b and c > d"
     assert (
+        sanitize_server_text(
+            "<warm> Here are your rewards:\n-  Venue A:   10% off.\n-  Venue B:  10% off.\n\n\nFollow-up? "
+        )
+        == "Here are your rewards:\n- Venue A: 10% off.\n- Venue B: 10% off.\n\nFollow-up?"
+    )
+    assert (
         sanitize_server_text("<warm><positive><negative> [Diagnosis context: silent]")
         == ""
     )
@@ -461,7 +484,7 @@ async def test_three_tier_ui_state_extraction_float_seq_coercion_and_session_res
         session_id="sess-a",
     )
     task = asyncio.create_task(
-        relay.run(start=ClientStart(type="start", persona="chloe"))
+        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
     )
     try:
         # Tier 1 partial payload (seq=1) -> emitted once with tier=1
@@ -639,7 +662,7 @@ async def test_three_tier_ui_state_extraction_float_seq_coercion_and_session_res
         session_id="sess-b",
     )
     task_b = asyncio.create_task(
-        relay_b.run(start=ClientStart(type="start", persona="david"))
+        relay_b.run(start=ClientStart(type="start", persona="david", clientVersion=2))
     )
     try:
         await upstream_b.inject(
@@ -666,7 +689,7 @@ async def test_forwards_filtered_search_suggestions_and_drains_farewell_audio_be
         session_id="sess-farewell",
     )
     task = asyncio.create_task(
-        relay.run(start=ClientStart(type="start", persona="chloe"))
+        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
     )
     try:
         await fake_upstream.inject(
@@ -792,7 +815,7 @@ async def test_held_end_session_flushed_when_upstream_drops_with_connection_clos
         session_id="sess-drop",
     )
     with pytest.raises(websockets.exceptions.ConnectionClosedError):
-        await relay.run(start=ClientStart(type="start", persona="chloe"))
+        await relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
 
     assert relay.ended_cleanly is True
     msgs = browser.parsed_messages()
@@ -815,7 +838,7 @@ async def test_emits_server_end_from_diagnostic_tool_call_or_released_variable(
         session_id="sess-diag-tc",
     )
     task_tc = asyncio.create_task(
-        relay_tc.run(start=ClientStart(type="start", persona="chloe"))
+        relay_tc.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
     )
     try:
         await fake_upstream.inject({"sessionOutput": {"audio": chunk, "turnIndex": 1}})
@@ -865,7 +888,7 @@ async def test_emits_server_end_from_diagnostic_tool_call_or_released_variable(
         session_id="sess-diag-var",
     )
     task_var = asyncio.create_task(
-        relay_var.run(start=ClientStart(type="start", persona="chloe"))
+        relay_var.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
     )
     try:
         await upstream_var.inject({"sessionOutput": {"audio": chunk, "turnIndex": 1}})
@@ -914,7 +937,7 @@ async def test_relay_task_group_propagates_external_cancellation_cleanly(
         session_id="sess-cancel",
     )
     task = asyncio.create_task(
-        relay.run(start=ClientStart(type="start", persona="chloe"))
+        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
     )
     await fake_upstream.recv_from_proxy()
     task.cancel()
@@ -933,11 +956,11 @@ async def test_relay_task_group_propagates_external_cancellation_cleanly(
         session_id="sess-cancel-active",
     )
     active_task = asyncio.create_task(
-        active_relay.run(start=ClientStart(type="start", persona="chloe"))
+        active_relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
     )
     await active_upstream.recv_from_proxy()
     await asyncio.sleep(0.01)
-    assert len(active_relay._tasks) == 4
+    assert len(active_relay._tasks) == 5
     active_task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await active_task
@@ -967,9 +990,1044 @@ async def test_relay_child_failure_preserves_zero_caller_cancelling_count() -> N
     assert caller.cancelling() == 0
 
     with pytest.raises(BinaryFrameError):
-        await relay.run(start=ClientStart(type="start", persona="chloe"))
+        await relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
 
     assert caller.cancelling() == 0
     assert upstream.closed is True
-    assert len(relay._tasks) == 4
+    assert len(relay._tasks) == 5
     assert all(t.done() for t in relay._tasks)
+
+
+@pytest.mark.asyncio
+async def test_client_location_unified_audio_text_ordering_throttle_interval_and_zero_coord_logs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Active location updates enforce >= throttle interval while preserving strict FIFO ordering for both AudioFrame and ClientText."""
+    sent_timestamps: list[tuple[float, dict[str, Any]]] = []
+
+    class TimestampedUpstream(FakeUpstream):
+        async def send(self, raw: str) -> None:
+            sent_timestamps.append((time.monotonic(), json.loads(raw)))
+            await super().send(raw)
+
+    upstream = TimestampedUpstream()
+    observed_clear_ids: list[str | None] = []
+    browser = FakeBrowser()
+    throttle_s = 0.08
+    relay = Relay(
+        browser=browser,
+        upstream=upstream,
+        app_resource="apps/x",
+        session_id="sess-loc",
+        location_throttle_seconds=throttle_s,
+        on_clear_override_id_change=observed_clear_ids.append,
+    )
+    caplog.set_level(logging.DEBUG)
+    task = asyncio.create_task(
+        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
+    )
+    try:
+        await upstream.recv_from_proxy()  # initial config
+        await browser.wait_for_message("ready")
+        initial_activity_ts = relay._last_activity_monotonic
+
+        # 1. Passive replay quantizes directly to exact 3dp (~110 m, Decimal half-up) and omits clear_override_id
+        await browser.push(
+            json.dumps(
+                {
+                    "type": "location",
+                    "lat": 53.4805,
+                    "lng": -2.0035,
+                    "resetOverride": False,
+                }
+            )
+        )
+        loc_frame_1 = await upstream.recv_from_proxy()
+        assert loc_frame_1 == {
+            "realtimeInput": {
+                "variables": {
+                    "customer_location": {
+                        "lat": 53.481,
+                        "lng": -2.004,
+                        "source": "browser",
+                    }
+                }
+            }
+        }
+        assert relay._last_activity_monotonic == initial_activity_ts
+
+        # 2. Immediate deliberate click within throttle -> followed by BOTH AudioFrame and ClientText:
+        #    reset ID is persisted immediately, active interval stays >= throttle_s, and BOTH audio
+        #    and text arrive strictly AFTER the coalesced location update in FIFO order!
+        await browser.push(
+            json.dumps(
+                {
+                    "type": "location",
+                    "lat": 53.796812,
+                    "lng": -1.544249,
+                    "resetOverride": True,
+                }
+            )
+        )
+        await browser.push(AudioFrame(data=PCM_CHUNK_A).model_dump_json())
+        await browser.push(
+            json.dumps({"type": "text", "text": "Where can I use my offers?"})
+        )
+
+        loc_frame_2 = await upstream.recv_from_proxy(timeout=1.0)
+        audio_frame = await upstream.recv_from_proxy(timeout=1.0)
+        text_frame = await upstream.recv_from_proxy(timeout=1.0)
+
+        loc_vars = loc_frame_2["realtimeInput"]["variables"]["customer_location"]
+        assert loc_vars["lat"] == 53.797
+        assert loc_vars["lng"] == -1.544
+        assert loc_vars["source"] == "browser"
+        clear_id = loc_vars["clear_override_id"]
+        uuid.UUID(clear_id)
+        assert observed_clear_ids == [clear_id]
+        assert audio_frame == {"realtimeInput": {"audio": PCM_CHUNK_A}}
+        assert text_frame == {"realtimeInput": {"text": "Where can I use my offers?"}}
+
+        # Verify actual wall-clock gap between consecutive active updates >= throttle_s
+        loc_ts = [
+            ts
+            for ts, frame in sent_timestamps
+            if "customer_location" in frame.get("realtimeInput", {}).get("variables", {})
+        ]
+        assert len(loc_ts) == 2
+        assert (loc_ts[1] - loc_ts[0]) >= throttle_s - 0.005
+
+        # 3. Rapid throttled update + AudioFrame followed by immediate revoke:
+        #    revoke bypasses throttle, cancels coalesced location, clears clear_override_id,
+        #    and drains queued AudioFrame right after {}!
+        await browser.push(
+            json.dumps(
+                {
+                    "type": "location",
+                    "lat": 51.512811,
+                    "lng": -0.132211,
+                    "resetOverride": True,
+                }
+            )
+        )
+        await browser.push(AudioFrame(data=PCM_CHUNK_B).model_dump_json())
+        await browser.push(json.dumps({"type": "location", "lat": None, "lng": None}))
+
+        revoke_frame = await upstream.recv_from_proxy(timeout=1.0)
+        drained_audio = await upstream.recv_from_proxy(timeout=1.0)
+        assert revoke_frame == {
+            "realtimeInput": {"variables": {"customer_location": {}}}
+        }
+        assert drained_audio == {"realtimeInput": {"audio": PCM_CHUNK_B}}
+        assert observed_clear_ids[-1] is None
+
+        # Confirm cancelled coalesced update never fires after throttle window
+        with pytest.raises(TimeoutError):
+            await upstream.recv_from_proxy(timeout=throttle_s + 0.06)
+
+        # 4. Malformed location emits deterministic sanitized ServerError without logging coordinates
+        await browser.push(
+            json.dumps({"type": "location", "lat": 99.123456, "lng": -2.235643})
+        )
+        err_msg = await browser.wait_for_message("error")
+        assert err_msg == {
+            "type": "error",
+            "message": "invalid lat",
+            "field": "lat",
+        }
+    finally:
+        await browser.push(ClientStop(type="stop").model_dump_json())
+        await task
+
+    full_logs = "\n".join(record.getMessage() for record in caplog.records)
+    for sensitive in ("53.482", "53.796", "51.512", "-2.235", "-1.544", "99.123456"):
+        assert sensitive not in full_logs
+
+
+@pytest.mark.asyncio
+async def test_client_location_persists_reset_id_on_disconnect_before_flush_and_passive_at_expiry(
+    fake_upstream: FakeUpstream,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Explicit click persists clear_override_id immediately (surviving disconnect-before-flush & passive arrival at expiry)."""
+    # 1. Disconnect before throttle flush still persists freshly minted clear_override_id for verified resume
+    persisted_id: list[str | None] = []
+    browser1 = FakeBrowser()
+    relay1 = Relay(
+        browser=browser1,
+        upstream=fake_upstream,
+        app_resource="apps/x",
+        session_id="sess-pre-flush",
+        location_throttle_seconds=10.0,
+        on_clear_override_id_change=persisted_id.append,
+    )
+    t1 = asyncio.create_task(
+        relay1.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
+    )
+    await fake_upstream.recv_from_proxy()
+    await browser1.wait_for_message("ready")
+
+    await browser1.push(
+        json.dumps({"type": "location", "lat": 53.48, "lng": -2.23, "resetOverride": False})
+    )
+    await fake_upstream.recv_from_proxy()
+
+    # Deliberate click arrives inside 10s throttle window, then disconnect immediately BEFORE flush!
+    await browser1.push(
+        json.dumps({"type": "location", "lat": 53.49, "lng": -2.24, "resetOverride": True})
+    )
+    await browser1.push(ClientStop(type="stop").model_dump_json())
+    await t1
+
+    assert len(persisted_id) == 1 and persisted_id[0] is not None
+    minted_id = persisted_id[0]
+    uuid.UUID(minted_id)
+
+    # Verified resume replays the persisted clear_override_id WITHOUT reseeding customer_snapshot
+    upstream2 = FakeUpstream()
+    browser2 = FakeBrowser()
+    relay2 = Relay(
+        browser=browser2,
+        upstream=upstream2,
+        app_resource="apps/x",
+        session_id="sess-pre-flush",
+        persona_variables={"persona_id": "chloe", "customer_snapshot": {"secret": 1}},
+        is_resume=True,
+        initial_clear_override_id=minted_id,
+    )
+    t2 = asyncio.create_task(
+        relay2.run(
+            start=ClientStart(
+                type="start",
+                persona="chloe",
+                sessionId="sess-pre-flush",
+                clientVersion=2,
+            )
+        )
+    )
+    try:
+        assert "config" in await upstream2.recv_from_proxy()
+        await browser2.wait_for_message("ready")
+        await browser2.push(
+            json.dumps({"type": "location", "lat": 53.49, "lng": -2.24, "resetOverride": False})
+        )
+        replayed = await upstream2.recv_from_proxy()
+        assert replayed == {
+            "realtimeInput": {
+                "variables": {
+                    "customer_location": {
+                        "lat": 53.49,
+                        "lng": -2.24,
+                        "source": "browser",
+                        "clear_override_id": minted_id,
+                    }
+                }
+            }
+        }
+    finally:
+        await browser2.push(ClientStop(type="stop").model_dump_json())
+        await t2
+
+    # 2. Passive arrival just after throttle expiry (before timer fires) retains the minted reset ID
+    #    and never remints a new ID!
+    fake_clock = [100.0]
+    monkeypatch.setattr(relay_mod, "_location_monotonic", lambda: fake_clock[0])
+    upstream3 = FakeUpstream()
+    browser3 = FakeBrowser()
+    seen_ids_3: list[str | None] = []
+    persisted_evt = asyncio.Event()
+
+    def _on_clear_id_3(cid: str | None) -> None:
+        seen_ids_3.append(cid)
+        if cid is not None:
+            persisted_evt.set()
+
+    relay3 = Relay(
+        browser=browser3,
+        upstream=upstream3,
+        app_resource="apps/x",
+        session_id="sess-expiry-race",
+        location_throttle_seconds=10.0,
+        on_clear_override_id_change=_on_clear_id_3,
+    )
+    t3 = asyncio.create_task(
+        relay3.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
+    )
+    try:
+        await upstream3.recv_from_proxy()
+        await browser3.wait_for_message("ready")
+        await browser3.push(
+            json.dumps({"type": "location", "lat": 53.48, "lng": -2.23, "resetOverride": False})
+        )
+        await upstream3.recv_from_proxy()
+
+        fake_clock[0] = 100.5
+        await browser3.push(
+            json.dumps({"type": "location", "lat": 53.49, "lng": -2.24, "resetOverride": True})
+        )
+        await asyncio.wait_for(persisted_evt.wait(), timeout=1.0)
+        # Let _location_flush_loop read fake_clock=100.5 and park inside its 9.5s timeout before advancing clock.
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert len(seen_ids_3) == 1 and seen_ids_3[0] is not None
+        expected_id = seen_ids_3[0]
+
+        fake_clock[0] = 112.5
+        await browser3.push(
+            json.dumps({"type": "location", "lat": 53.50, "lng": -2.25, "resetOverride": False})
+        )
+        sent_at_expiry = await upstream3.recv_from_proxy()
+        assert sent_at_expiry["realtimeInput"]["variables"]["customer_location"] == {
+            "lat": 53.5,
+            "lng": -2.25,
+            "source": "browser",
+            "clear_override_id": expected_id,
+        }
+        assert seen_ids_3 == [expected_id]  # passive arrival never reminted!
+    finally:
+        await browser3.push(ClientStop(type="stop").model_dump_json())
+        await t3
+
+
+@pytest.mark.asyncio
+async def test_location_flush_task_cancels_cleanly_on_blocked_send_and_propagates_errors() -> None:
+    """TaskGroup owns _location_flush_loop: blocked in-flight flush cancels cleanly and send errors propagate."""
+    # 1. Blocked in-flight flush cancels cleanly when relay task is cancelled
+    flush_entered = asyncio.Event()
+    release_send = asyncio.Event()
+
+    class BlockedFlushUpstream(FakeUpstream):
+        def __init__(self) -> None:
+            super().__init__()
+            self._loc_sends = 0
+
+        async def send(self, raw: str) -> None:
+            parsed = json.loads(raw)
+            if "customer_location" in parsed.get("realtimeInput", {}).get("variables", {}):
+                self._loc_sends += 1
+                if self._loc_sends == 2:
+                    flush_entered.set()
+                    await release_send.wait()
+            await super().send(raw)
+
+    upstream_blk = BlockedFlushUpstream()
+    browser_blk = FakeBrowser()
+    relay_blk = Relay(
+        browser=browser_blk,
+        upstream=upstream_blk,
+        app_resource="apps/x",
+        session_id="sess-blk",
+        location_throttle_seconds=0.03,
+    )
+    blk_task = asyncio.create_task(
+        relay_blk.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
+    )
+    await upstream_blk.recv_from_proxy()
+    await browser_blk.wait_for_message("ready")
+
+    await browser_blk.push(
+        json.dumps({"type": "location", "lat": 53.48, "lng": -2.23, "resetOverride": False})
+    )
+    await upstream_blk.recv_from_proxy()
+    await browser_blk.push(
+        json.dumps({"type": "location", "lat": 53.49, "lng": -2.24, "resetOverride": True})
+    )
+    await asyncio.wait_for(flush_entered.wait(), timeout=1.0)
+
+    blk_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await blk_task
+    assert upstream_blk.closed is True
+    assert all(t.done() for t in relay_blk._tasks)
+
+    # 2. Send error during coalesced flush propagates out of Relay.run()
+    class FailingFlushUpstream(FakeUpstream):
+        def __init__(self) -> None:
+            super().__init__()
+            self._loc_sends = 0
+
+        async def send(self, raw: str) -> None:
+            parsed = json.loads(raw)
+            if "customer_location" in parsed.get("realtimeInput", {}).get("variables", {}):
+                self._loc_sends += 1
+                if self._loc_sends == 2:
+                    raise websockets.exceptions.ConnectionClosedError(None, None)
+            await super().send(raw)
+
+    upstream_err = FailingFlushUpstream()
+    browser_err = FakeBrowser()
+    relay_err = Relay(
+        browser=browser_err,
+        upstream=upstream_err,
+        app_resource="apps/x",
+        session_id="sess-err",
+        location_throttle_seconds=0.03,
+    )
+    err_task = asyncio.create_task(
+        relay_err.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
+    )
+    await upstream_err.recv_from_proxy()
+    await browser_err.wait_for_message("ready")
+    await browser_err.push(
+        json.dumps({"type": "location", "lat": 53.48, "lng": -2.23, "resetOverride": False})
+    )
+    await upstream_err.recv_from_proxy()
+    await browser_err.push(
+        json.dumps({"type": "location", "lat": 53.49, "lng": -2.24, "resetOverride": True})
+    )
+
+    with pytest.raises(websockets.exceptions.ConnectionClosedError):
+        await asyncio.wait_for(err_task, timeout=1.0)
+    assert upstream_err.closed is True
+    assert all(t.done() for t in relay_err._tasks)
+
+
+@pytest.mark.asyncio
+async def test_pending_turn_queue_emits_explicit_error_when_text_capacity_is_full(
+    fake_upstream: FakeUpstream,
+) -> None:
+    """When all 64 pending slots hold text during a location throttle window, overflow returns explicit ServerError instead of dropping earlier text."""
+    browser = FakeBrowser()
+    relay = Relay(
+        browser=browser,
+        upstream=fake_upstream,
+        app_resource="apps/x",
+        session_id="sess-qcap",
+        location_throttle_seconds=10.0,
+    )
+    task = asyncio.create_task(
+        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
+    )
+    try:
+        await fake_upstream.recv_from_proxy()
+        await browser.wait_for_message("ready")
+
+        await browser.push(
+            json.dumps({"type": "location", "lat": 53.48, "lng": -2.23, "resetOverride": False})
+        )
+        await fake_upstream.recv_from_proxy()
+        await browser.push(
+            json.dumps({"type": "location", "lat": 53.49, "lng": -2.24, "resetOverride": True})
+        )
+
+        # Fill all 64 pending slots with ClientText, then send a 65th
+        for idx in range(relay_mod._MAX_PENDING_TURN_FRAMES):
+            await browser.push(json.dumps({"type": "text", "text": f"msg-{idx}"}))
+        await browser.push(json.dumps({"type": "text", "text": "msg-overflow"}))
+
+        err_msg = await browser.wait_for_message("error")
+        assert err_msg == {
+            "type": "error",
+            "message": "too many queued messages",
+            "field": "text",
+        }
+        assert browser.closed is False
+
+        # Revoking drains all 64 original text turns in FIFO order (msg-0..msg-63), never silently evicted!
+        await browser.push(json.dumps({"type": "location", "lat": None, "lng": None}))
+        assert (await fake_upstream.recv_from_proxy()) == {
+            "realtimeInput": {"variables": {"customer_location": {}}}
+        }
+        drained = [
+            (await fake_upstream.recv_from_proxy())["realtimeInput"]["text"]
+            for _ in range(relay_mod._MAX_PENDING_TURN_FRAMES)
+        ]
+        assert drained[0] == "msg-0"
+        assert drained[-1] == f"msg-{relay_mod._MAX_PENDING_TURN_FRAMES - 1}"
+    finally:
+        await browser.push(ClientStop(type="stop").model_dump_json())
+        await task
+
+
+@pytest.mark.asyncio
+async def test_rewards_ui_state_nested_struct_coercion_and_separate_maps_url_allowlists(
+    fake_upstream: FakeUpstream,
+) -> None:
+    # 1. Dedicated Maps attribution vs Maps deep link vs vendor help citation separation
+    for ok_link in (
+        "https://maps.google.com/?cid=1234567890",
+        "https://maps.google.com/maps/place/?q=place_id:ChIJ123",
+        "https://www.google.com/maps/dir/?api=1&destination=53.48,-2.23",
+        "https://maps.app.goo.gl/abcDEF123456",
+    ):
+        assert is_allowed_maps_link_url(ok_link) is True, ok_link
+        assert is_allowed_maps_attribution_url(ok_link) is True, ok_link
+        assert is_allowed_citation_url(ok_link) is False, ok_link
+
+    weather_search = "https://www.google.com/search?q=weather+Manchester+UK"
+    assert is_allowed_maps_attribution_url(weather_search) is True
+    assert is_allowed_maps_link_url(weather_search) is False
+    assert is_allowed_citation_url(weather_search) is False
+
+    assert is_allowed_citation_url("https://help.netflix.com/en/node/407") is True
+    assert is_allowed_maps_attribution_url("https://help.netflix.com/en/node/407") is False
+    assert is_allowed_maps_link_url("https://help.netflix.com/en/node/407") is False
+
+    for bad_maps_url in (
+        "http://maps.google.com/?cid=1234567890",
+        "https://maps.google.com:443/?cid=1234567890",
+        "https://user:pass@maps.google.com/?cid=1234567890",
+        "https://maps.google.com#frag1234567890",
+        "https://www.google.com/maps#frag1234567890",
+        "https://www.google.com/search#frag1234567890",
+        "https://www.google.com/accounts/login?foo=bar",
+        "https://www.google.com/maps/../search?q=x",
+        "https://www.google.com/maps/%2e%2e/search?q=x",
+        "https://maps.app.goo.gl?foo=bar1234567890",
+        "https://evil.example/maps/?cid=1234567890",
+    ):
+        assert is_allowed_maps_attribution_url(bad_maps_url) is False, bad_maps_url
+
+    # 2. Protobuf Struct float coercion inside nested rewards_items, legs, and weather
+    browser = FakeBrowser()
+    relay = Relay(
+        browser=browser,
+        upstream=fake_upstream,
+        app_resource="apps/x",
+        session_id="sess-rewards-ui",
+    )
+    task = asyncio.create_task(
+        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
+    )
+    try:
+        await fake_upstream.inject(
+            {
+                "sessionOutput": {
+                    "payload": {
+                        "seq": 1.0,
+                        "page": "rewards",
+                        "rewards_view": "itinerary",
+                        "rewards_city": "Manchester",
+                        "rewards_area_label": "Northern Quarter, Manchester",
+                        "rewards_location_source": "persona",
+                        "rewards_travel_mode": "WALK",
+                        "rewards_sample_offers": True,
+                        "rewards_merchant_ids": ["manchester-chapter-one-books"],
+                        "rewards_items": {
+                            "manchester-chapter-one-books": {
+                                "distance_meters": 220.0,
+                                "duration_minutes": 3.0,
+                                "distance_status": "live",
+                                "hours_text": "Open Saturday 09:00-19:00",
+                                "hours_status": "verified",
+                                "maps_uri": "https://maps.google.com/?cid=1234567890",
+                            }
+                        },
+                        "rewards_itinerary_legs": [
+                            {
+                                "from_id": "manchester-chapter-one-books",
+                                "to_id": "manchester-frog-flowers",
+                                "distance_meters": 310.0,
+                                "duration_minutes": 4.0,
+                                "distance_status": "live",
+                                "encoded_polyline": "_p~iF~ps|U_ulLnnqC",
+                            }
+                        ],
+                        "rewards_weather": {
+                            "summary": "Light snow",
+                            "temp_c": -2.0,
+                            "rain_chance_pct": 15.0,
+                            "precip_type": "snow",
+                            "is_daily_high": True,
+                            "date_label": "Saturday",
+                            "indoor_hint": "All stops are indoors.",
+                        },
+                        "maps_sources": [
+                            {
+                                "title": "Chapter One Books on Google Maps",
+                                "uri": "https://maps.google.com/?cid=1234567890",
+                                "kind": "place",
+                            },
+                            {
+                                "title": "Weather on Google Search",
+                                "uri": weather_search,
+                                "kind": "weather",
+                            },
+                        ],
+                    }
+                }
+            }
+        )
+        # Fractional float in nested int field must be dropped
+        await fake_upstream.inject(
+            {
+                "sessionOutput": {
+                    "payload": {
+                        "seq": 2.0,
+                        "page": "rewards",
+                        "rewards_weather": {
+                            "summary": "Cloudy",
+                            "temp_c": 11.5,
+                            "rain_chance_pct": 20.0,
+                            "date_label": "Saturday",
+                            "indoor_hint": "Indoor stops.",
+                        },
+                    }
+                }
+            }
+        )
+        # Disallowed maps_uri (search URL) on rewards_items must be dropped
+        await fake_upstream.inject(
+            {
+                "sessionOutput": {
+                    "payload": {
+                        "seq": 3.0,
+                        "page": "rewards",
+                        "rewards_items": {
+                            "manchester-chapter-one-books": {
+                                "distance_meters": 220,
+                                "duration_minutes": 3,
+                                "distance_status": "live",
+                                "hours_text": "Open 09:00-19:00",
+                                "hours_status": "verified",
+                                "maps_uri": weather_search,
+                            }
+                        },
+                    }
+                }
+            }
+        )
+        # Disallowed maps_sources URI must be dropped
+        await fake_upstream.inject(
+            {
+                "sessionOutput": {
+                    "payload": {
+                        "seq": 4.0,
+                        "page": "rewards",
+                        "maps_sources": [
+                            {
+                                "title": "Evil",
+                                "uri": "https://evil.example/maps/?cid=1234567890",
+                                "kind": "place",
+                            }
+                        ],
+                    }
+                }
+            }
+        )
+        # Sentinel turn_complete frame lets us await deterministically instead of sleeping
+        await fake_upstream.inject({"sessionOutput": {"turnCompleted": True, "turnIndex": 9}})
+        await browser.wait_for_message("turn_complete")
+
+        ui_msgs = [m for m in browser.parsed_messages() if m["type"] == "ui_state"]
+        assert len(ui_msgs) == 1
+        st = ui_msgs[0]["state"]
+        assert st["seq"] == 1
+        item = st["rewards_items"]["manchester-chapter-one-books"]
+        assert type(item["distance_meters"]) is int and item["distance_meters"] == 220
+        assert type(item["duration_minutes"]) is int and item["duration_minutes"] == 3
+        leg = st["rewards_itinerary_legs"][0]
+        assert type(leg["distance_meters"]) is int and leg["distance_meters"] == 310
+        assert type(leg["duration_minutes"]) is int and leg["duration_minutes"] == 4
+        assert type(st["rewards_weather"]["temp_c"]) is int and st["rewards_weather"]["temp_c"] == -2
+        assert (
+            type(st["rewards_weather"]["rain_chance_pct"]) is int
+            and st["rewards_weather"]["rain_chance_pct"] == 15
+        )
+        assert st["rewards_weather"]["precip_type"] == "snow"
+        assert st["rewards_weather"]["is_daily_high"] is True
+    finally:
+        await browser.close()
+        await fake_upstream.close()
+        await task
+
+
+@pytest.mark.asyncio
+async def test_relay_preserves_streaming_newlines_across_split_frames_and_same_id_resume(
+    fake_upstream: FakeUpstream,
+) -> None:
+    """Verify stateless bounded edge-newline passthrough across split deltas, cumulative frames, numeric deltas, and same-ID GoAway resume."""
+    browser = FakeBrowser()
+    relay = Relay(
+        browser=browser,
+        upstream=fake_upstream,
+        app_resource="apps/x",
+        session_id="s-stream-nl",
+    )
+    task = asyncio.create_task(
+        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
+    )
+    try:
+        await fake_upstream.recv_from_proxy()
+
+        # Turn 1: incremental split deltas + standalone newline-only break delta (bounded to \n\n)
+        await fake_upstream.inject(
+            {"sessionOutput": {"text": "Offers:", "turnCompleted": False}}
+        )
+        await fake_upstream.inject(
+            {"sessionOutput": {"text": "\n- Venue A: 10% off.", "turnCompleted": False}}
+        )
+        await fake_upstream.inject(
+            {"sessionOutput": {"text": "\n- Venue B: 10% off.", "turnCompleted": False}}
+        )
+        await fake_upstream.inject({"sessionOutput": {"text": "\n\n\n", "turnCompleted": False}})
+        await fake_upstream.inject(
+            {"sessionOutput": {"text": "Next?\n\n", "turnCompleted": True, "turnIndex": 1}}
+        )
+        await browser.wait_for_message("turn_complete")
+
+        # Turn 2: cumulative partial frames + numeric delta pass through untouched.
+        await fake_upstream.inject(
+            {"sessionOutput": {"text": "Summary:\n", "turnCompleted": False}}
+        )
+        await fake_upstream.inject(
+            {"sessionOutput": {"text": "Summary:\n- Stop 1.", "turnCompleted": False}}
+        )
+        await fake_upstream.inject(
+            {
+                "sessionOutput": {
+                    "text": "Summary:\n- Stop 1.\n- Stop 2.",
+                    "turnCompleted": True,
+                    "turnIndex": 2,
+                }
+            }
+        )
+        await browser.wait_for_message("turn_complete")
+
+        await fake_upstream.inject(
+            {"sessionOutput": {"text": "Total £12", "turnCompleted": False}}
+        )
+        await fake_upstream.inject(
+            {"sessionOutput": {"text": ".50", "turnCompleted": True, "turnIndex": 3}}
+        )
+        await browser.wait_for_message("turn_complete")
+
+        # Turn 3: split list interrupted by GoAway mid-turn.
+        await fake_upstream.inject(
+            {"sessionOutput": {"text": "Offers:\n- A.\n", "turnCompleted": False}}
+        )
+        await fake_upstream.inject({"goAway": {}})
+        await browser.wait_for_message("go_away")
+
+        first_leg_msgs = [m for m in browser.parsed_messages() if m["type"] == "text"]
+        assert [(m["text"], m["partial"]) for m in first_leg_msgs] == [
+            ("Offers:", True),
+            ("\n- Venue A: 10% off.", True),
+            ("\n- Venue B: 10% off.", True),
+            ("\n\n", True),
+            ("Next?", False),
+            ("Summary:\n", True),
+            ("Summary:\n- Stop 1.", True),
+            ("Summary:\n- Stop 1.\n- Stop 2.", False),
+            ("Total £12", True),
+            (".50", False),
+            ("Offers:\n- A.\n", True),
+        ]
+    finally:
+        await browser.close()
+        await fake_upstream.close()
+        await task
+
+    # Verified same-ID resume creates a brand-new Relay instance; leading newline on the
+    # resumed delta MUST be preserved so the browser reducer merges "- A." and "- B." cleanly.
+    resumed_browser = FakeBrowser()
+    resumed_upstream = FakeUpstream()
+    resumed_relay = Relay(
+        browser=resumed_browser,
+        upstream=resumed_upstream,
+        app_resource="apps/x",
+        session_id="s-stream-nl",
+        is_resume=True,
+    )
+    resumed_task = asyncio.create_task(
+        resumed_relay.run(
+            start=ClientStart(
+                type="start",
+                persona="chloe",
+                sessionId="s-stream-nl",
+                clientVersion=2,
+            )
+        )
+    )
+    try:
+        await resumed_upstream.recv_from_proxy()
+        await resumed_upstream.inject(
+            {"sessionOutput": {"text": "\n- B.", "turnCompleted": True, "turnIndex": 3}}
+        )
+        await resumed_browser.wait_for_message("turn_complete")
+        resumed_text_msgs = [
+            m for m in resumed_browser.parsed_messages() if m["type"] == "text"
+        ]
+        assert [(m["text"], m["partial"]) for m in resumed_text_msgs] == [
+            ("\n- B.", False),
+        ]
+    finally:
+        await resumed_browser.close()
+        await resumed_upstream.close()
+        await resumed_task
+
+
+@pytest.mark.asyncio
+async def test_relay_rejects_outdated_v1_clients_before_upstream_traffic(
+    fake_upstream: FakeUpstream,
+) -> None:
+    """Direct Relay.run rejects omitted or v1 clientVersion on both fresh and resumed starts."""
+    for start_msg in (
+        ClientStart(type="start", persona="chloe"),
+        ClientStart(type="start", persona="chloe", clientVersion=1),
+        ClientStart(
+            type="start",
+            persona="chloe",
+            sessionId="3f1c8a2e-9b47-4d6a-8e21-5c7b0d9f4a13",
+            clientVersion=1,
+        ),
+    ):
+        upstream = FakeUpstream()
+        browser = FakeBrowser()
+        relay = Relay(
+            browser=browser,
+            upstream=upstream,
+            app_resource="apps/x",
+            session_id="3f1c8a2e-9b47-4d6a-8e21-5c7b0d9f4a13",
+        )
+        await relay.run(start=start_msg)
+        assert relay.ended_cleanly is True
+        assert browser.closed is True
+        assert browser.close_code == 1008
+        assert upstream.closed is True
+        assert upstream._from_proxy.empty()
+        assert browser.parsed_messages() == [
+            {
+                "type": "session_expired",
+                "message": relay_mod.OUTDATED_CLIENT_MESSAGE,
+            }
+        ]
+
+
+@pytest.mark.asyncio
+async def test_relay_atomic_grant_id_throttling_and_v2_ui_state_privacy_normalization(
+    fake_upstream: FakeUpstream,
+) -> None:
+    """Verify atomic (lat, lng, grant_id) throttling, exact integral Struct coercion, legacy category adapter, and privacy gates."""
+    browser = FakeBrowser()
+    relay = Relay(
+        browser=browser,
+        upstream=fake_upstream,
+        app_resource="apps/x",
+        session_id="sess-v2-grants",
+        location_throttle_seconds=0.05,
+    )
+    task = asyncio.create_task(
+        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
+    )
+    try:
+        await fake_upstream.recv_from_proxy()
+        await browser.wait_for_message("ready")
+
+        # 1. Immediate send carries grant_id alongside source + coords
+        await browser.push(
+            json.dumps(
+                {
+                    "type": "location",
+                    "lat": 53.48246,
+                    "lng": -2.23564,
+                    "resetOverride": True,
+                    "grantId": 1,
+                }
+            )
+        )
+        first_loc = (await fake_upstream.recv_from_proxy())["realtimeInput"]["variables"][
+            "customer_location"
+        ]
+        # Exact 3dp half-up quantization directly on raw input (53.48246 -> 53.482, never double-rounded via 53.4825 -> 53.483)
+        assert first_loc["lat"] == 53.482
+        assert first_loc["lng"] == -2.236
+        assert first_loc["source"] == "browser"
+        assert first_loc["grant_id"] == 1
+        assert "clear_override_id" in first_loc
+
+        # 2. Two rapid updates within throttle coalesce atomically so grantId=3 pairs ONLY with coords 3
+        await browser.push(
+            json.dumps(
+                {
+                    "type": "location",
+                    "lat": 53.79681,
+                    "lng": -1.54421,
+                    "resetOverride": True,
+                    "grantId": 2,
+                }
+            )
+        )
+        await browser.push(
+            json.dumps(
+                {
+                    "type": "location",
+                    "lat": 51.51281,
+                    "lng": -0.13221,
+                    "resetOverride": True,
+                    "grantId": 3,
+                }
+            )
+        )
+        coalesced_loc = (await fake_upstream.recv_from_proxy(timeout=1.0))["realtimeInput"][
+            "variables"
+        ]["customer_location"]
+        assert coalesced_loc["lat"] == 51.513
+        assert coalesced_loc["lng"] == -0.132
+        assert coalesced_loc["grant_id"] == 3
+
+        # 3. Valid browser ui_state with integral float grant_id=3.0 + legacy food_and_drink adapter
+        await fake_upstream.inject(
+            {
+                "sessionOutput": {
+                    "payload": {
+                        "seq": 1.0,
+                        "page": "rewards",
+                        "rewards_view": "itinerary",
+                        "rewards_category": "food_and_drink",
+                        "rewards_location_source": "browser",
+                        "rewards_location_grant_id": 3.0,
+                        "rewards_arrival_leg": {
+                            "to_id": "london-koya-soho",
+                            "distance_meters": 150.0,
+                            "duration_minutes": 2.0,
+                            "distance_status": "live",
+                            "encoded_polyline": "_p~iF~ps|U_ulLnnqC",
+                        },
+                    }
+                }
+            }
+        )
+        # 4. Valid spoken ui_state with coarse rewards_origin_coords, itinerary_role + legacy "all" -> []
+        await fake_upstream.inject(
+            {
+                "sessionOutput": {
+                    "payload": {
+                        "seq": 2.0,
+                        "page": "rewards",
+                        "rewards_view": "itinerary",
+                        "rewards_category": "all",
+                        "rewards_location_source": "spoken",
+                        "rewards_origin_coords": {"lat": 51.513, "lng": -0.132},
+                        "rewards_items": {
+                            "london-barrafina-soho": {
+                                "distance_meters": 150.0,
+                                "duration_minutes": 2.0,
+                                "distance_status": "live",
+                                "hours_text": "12:00-15:00, 17:00-22:30",
+                                "hours_status": "verified",
+                                "itinerary_role": "dinner",
+                            }
+                        },
+                    }
+                }
+            }
+        )
+        # 5. Rejected privacy/type/role violations
+        for seq_num, bad_payload in (
+            (
+                100,
+                {
+                    "page": "rewards",
+                    "rewards_view": "itinerary",
+                    "rewards_location_source": "spoken",
+                    "rewards_items": {
+                        "london-barrafina-soho": {
+                            "distance_meters": 150,
+                            "duration_minutes": 2,
+                            "distance_status": "live",
+                            "hours_text": "12:00-22:30",
+                            "hours_status": "verified",
+                            "itinerary_role": "midnight_snack",
+                        }
+                    },
+                },
+            ),
+            (3, {"page": "rewards", "rewards_location_source": "browser"}),
+            (
+                4,
+                {
+                    "page": "rewards",
+                    "rewards_location_source": "browser",
+                    "rewards_location_grant_id": 3,
+                    "rewards_origin_coords": {"lat": 51.513, "lng": -0.132},
+                },
+            ),
+            (
+                5,
+                {
+                    "page": "rewards",
+                    "rewards_location_source": "browser",
+                    "rewards_location_grant_id": 3.5,
+                },
+            ),
+            (
+                6,
+                {
+                    "page": "rewards",
+                    "rewards_location_source": "browser",
+                    "rewards_location_grant_id": True,
+                },
+            ),
+            (
+                7,
+                {
+                    "page": "rewards",
+                    "rewards_location_source": "spoken",
+                    "rewards_location_grant_id": 3,
+                },
+            ),
+            (
+                8,
+                {
+                    "page": "rewards",
+                    "rewards_arrival_leg": {
+                        "to_id": "london-koya-soho",
+                        "distance_meters": 150,
+                        "duration_minutes": 2,
+                        "distance_status": "live",
+                    },
+                },
+            ),
+            (
+                9,
+                {
+                    "page": "rewards",
+                    "rewards_origin_coords": {"lat": 51.513, "lng": -0.132},
+                },
+            ),
+            (
+                10,
+                {
+                    "page": "rewards",
+                    "rewards_location_source": "spoken",
+                    "rewards_origin_coords": {"lat": 10**400, "lng": -0.132},
+                },
+            ),
+        ):
+            await fake_upstream.inject(
+                {"sessionOutput": {"payload": {"seq": seq_num, **bad_payload}}}
+            )
+
+        # Follow-up valid frame proves huge-int coords dropped cleanly without terminating relay
+        await fake_upstream.inject(
+            {
+                "sessionOutput": {
+                    "payload": {"seq": 11.0, "page": "home"},
+                }
+            }
+        )
+        await fake_upstream.inject({"sessionOutput": {"turnCompleted": True, "turnIndex": 1}})
+        await browser.wait_for_message("turn_complete")
+
+        ui_msgs = [m for m in browser.parsed_messages() if m["type"] == "ui_state"]
+        assert len(ui_msgs) == 3
+        st1 = ui_msgs[0]["state"]
+        assert st1["seq"] == 1
+        assert st1["rewards_location_grant_id"] == 3
+        assert type(st1["rewards_location_grant_id"]) is int
+        assert st1["rewards_categories"] == ["coffee_and_bakery", "dining"]
+        assert st1["rewards_arrival_leg"]["distance_meters"] == 150
+        assert type(st1["rewards_arrival_leg"]["distance_meters"]) is int
+
+        st2 = ui_msgs[1]["state"]
+        assert st2["seq"] == 2
+        assert st2["rewards_categories"] == []
+        assert st2["rewards_origin_coords"] == {"lat": 51.513, "lng": -0.132}
+        assert st2["rewards_items"]["london-barrafina-soho"]["itinerary_role"] == "dinner"
+
+        st3 = ui_msgs[2]["state"]
+        assert st3 == {"seq": 11, "page": "home"}
+    finally:
+        await browser.push(ClientStop(type="stop").model_dump_json())
+        await task

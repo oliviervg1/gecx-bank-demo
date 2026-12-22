@@ -6,7 +6,7 @@
 
 ## 1. Overview & Architectural Principles
 
-`route_banking_intent` is the entry concierge controller on `root_agent`. It handles greetings, top-level screen navigation (`Home`, `Profile`), capability inquiries, session farewells, and silent routing into the three specialist product agents (`everyday_banking_agent`, `savings_agent`, `mortgage_agent`).
+`route_banking_intent` is the entry concierge controller on `root_agent`. It handles greetings, top-level screen navigation (`Home`, `Profile`), capability inquiries, session farewells, and silent routing into the four specialist product agents (`everyday_banking_agent`, `savings_agent`, `mortgage_agent`, `rewards_agent`).
 
 Core invariants:
 - Single-key return: always returns `{"agent_action": "..."}` and catches unexpected exceptions gracefully without crashing the session.
@@ -20,7 +20,7 @@ Core invariants:
 flowchart TD
     Entry["route_banking_intent(intent, topic_hint)"] --> Farewell{"intent == FAREWELL?"}
     Farewell -->|"Yes"| HFarewell["_farewell_response(): call_complete = true, escalation_reason = CALL_COMPLETED"]
-    Farewell -->|"No"| Domain{"intent in EVERYDAY_BANKING | SAVINGS | MORTGAGES?"}
+    Farewell -->|"No"| Domain{"intent in EVERYDAY_BANKING | SAVINGS | MORTGAGES | REWARDS?"}
     Domain -->|"Yes"| HStage["_stage_domain_route(): unclear_count = 0, target_agent"]
     Domain -->|"No"| Greet{"intent == GREETING?"}
     Greet -->|"Yes"| HGreet["unclear_count = 0, _emit_ui_view(home), _build_greeting()"]
@@ -41,6 +41,7 @@ def route_banking_intent(
         "EVERYDAY_BANKING",
         "SAVINGS",
         "MORTGAGES",
+        "REWARDS",
         "NAVIGATE_HOME",
         "NAVIGATE_PROFILE",
         "CAPABILITIES",
@@ -53,7 +54,7 @@ def route_banking_intent(
 
 | Parameter | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
-| `intent` | `Literal[...]` | No (default `""`) | High-level banking intent spoken by the caller (`"GREETING"`, `"EVERYDAY_BANKING"`, `"SAVINGS"`, `"MORTGAGES"`, `"NAVIGATE_HOME"`, `"NAVIGATE_PROFILE"`, `"CAPABILITIES"`, `"UNCLEAR"`, or `"FAREWELL"`). |
+| `intent` | `Literal[...]` | No (default `""`) | High-level banking intent spoken by the caller (`"GREETING"`, `"EVERYDAY_BANKING"`, `"SAVINGS"`, `"MORTGAGES"`, `"REWARDS"`, `"NAVIGATE_HOME"`, `"NAVIGATE_PROFILE"`, `"CAPABILITIES"`, `"UNCLEAR"`, or `"FAREWELL"`). |
 | `topic_hint` | `str` | No (default `""`) | Short summary of the caller's specific question or request, or `""` when none was given. |
 
 ## 4. Sub-Flow Details & Session State Reads/Writes
@@ -61,9 +62,9 @@ def route_banking_intent(
 ### Helper Index ([python_code.py](../../cloudbank/cxas_app/Cloudbank/tools/route_banking_intent/python_function/python_code.py))
 
 - `_dispatch_route`, `_shared_navigation_response()`, and `_emit_ui_view`: dispatch local hub actions, clear stale `handoff_context` on `NAVIGATE_HOME` / `NAVIGATE_PROFILE`, increment `ui_view_state.seq` monotonically (spliced from `controller_common.py`), and write the new page payload.
-- `_stage_domain_route()`: resets `unclear_count = "0"` and sets `target_agent` (`everyday_banking_agent`, `savings_agent`, or `mortgage_agent`).
-- `_build_greeting()`: composes a `time_of_day` (`morning`, `afternoon`, `evening`) and `first_name`-aware greeting introducing all three banking areas.
-- `_capabilities_message`: summarises support across everyday spending, savings goal projections, and mortgages.
+- `_stage_domain_route()`: resets `unclear_count = "0"` and sets `target_agent` (`everyday_banking_agent`, `savings_agent`, `mortgage_agent`, or `rewards_agent`).
+- `_build_greeting()`: composes a `time_of_day` (`morning`, `afternoon`, `evening`) and `first_name`-aware greeting introducing all four banking areas.
+- `_capabilities_message`: summarises support across everyday spending, savings goal projections, mortgages, and local rewards.
 - `_handle_unclear()`, `_increment_unclear()`, and `_unclear_reset_home_response()`: implement the non-terminating 2-strike unclear ladder.
 - `_farewell_response()`: sets `call_complete = "true"` and `escalation_reason = "CALL_COMPLETED"` so `release_line` appends `Part.from_end_session`.
 

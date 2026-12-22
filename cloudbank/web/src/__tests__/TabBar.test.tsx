@@ -13,13 +13,14 @@ function withPage(page: string, navigateTo = vi.fn()) {
   )
 }
 
-describe('TabBar (5 tabs)', () => {
-  it('renders all 5 tab labels (Home, Spending, Savings, Mortgage, Profile)', () => {
+describe('TabBar (6 tabs)', () => {
+  it('renders all 6 tab labels (Home, Spending, Savings, Mortgage, Rewards, Profile)', () => {
     render(withPage('home'))
     expect(screen.getByText('Home')).toBeInTheDocument()
     expect(screen.getByText('Spending')).toBeInTheDocument()
     expect(screen.getByText('Savings')).toBeInTheDocument()
     expect(screen.getByText('Mortgage')).toBeInTheDocument()
+    expect(screen.getByText('Rewards')).toBeInTheDocument()
     expect(screen.getByText('Profile')).toBeInTheDocument()
   })
 

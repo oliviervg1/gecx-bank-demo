@@ -1,7 +1,7 @@
 {
   "name": "cloudbank",
   "displayName": "Cloudbank",
-  "description": "Cloudbank multi-product retail banking assistant across everyday banking, savings goals, and mortgages.",
+  "description": "Cloudbank multi-product retail banking assistant across everyday banking, savings goals, mortgages, and local partner rewards.",
   "rootAgent": "root_agent",
   "globalInstruction": "global_instruction.txt",
   "modelSettings": {
@@ -112,6 +112,16 @@
     {
       "name": "mortgage_state",
       "description": "Private state owned by assist_mortgages.",
+      "schema": { "type": "OBJECT", "required": [] }
+    },
+    {
+      "name": "customer_location",
+      "description": "Opt-in browser geolocation payload and override reset token forwarded by the proxy over BidiRunSession.",
+      "schema": { "type": "OBJECT", "required": [] }
+    },
+    {
+      "name": "rewards_state",
+      "description": "Private state owned by assist_rewards.",
       "schema": { "type": "OBJECT", "required": [] }
     },
     {

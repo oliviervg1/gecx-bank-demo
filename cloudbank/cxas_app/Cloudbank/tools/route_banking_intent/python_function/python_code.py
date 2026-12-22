@@ -9,6 +9,7 @@ _DOMAIN_TARGETS = {
     "EVERYDAY_BANKING": ("everyday_banking_agent", "everyday banking and spending"),
     "SAVINGS": ("savings_agent", "savings pots and goal projections"),
     "MORTGAGES": ("mortgage_agent", "mortgages, overpayments, and fixed-rate options"),
+    "REWARDS": ("rewards_agent", "local partner rewards and weekend high street plans"),
 }
 
 
@@ -19,6 +20,7 @@ def route_banking_intent(
         "EVERYDAY_BANKING",
         "SAVINGS",
         "MORTGAGES",
+        "REWARDS",
         "NAVIGATE_HOME",
         "NAVIGATE_PROFILE",
         "CAPABILITIES",
@@ -35,8 +37,9 @@ def route_banking_intent(
 
     Args:
         intent: High-level banking intent spoken by the caller ("GREETING",
-            "EVERYDAY_BANKING", "SAVINGS", "MORTGAGES", "NAVIGATE_HOME",
-            "NAVIGATE_PROFILE", "CAPABILITIES", "UNCLEAR", or "FAREWELL").
+            "EVERYDAY_BANKING", "SAVINGS", "MORTGAGES", "REWARDS",
+            "NAVIGATE_HOME", "NAVIGATE_PROFILE", "CAPABILITIES", "UNCLEAR",
+            or "FAREWELL").
         topic_hint: Short summary of the caller's specific question or request,
             or "" when none was given.
 
@@ -51,7 +54,7 @@ def route_banking_intent(
     except Exception:
         logger.exception("route_banking_intent failed")
         return {
-            "agent_action": "I am sorry, I ran into a temporary issue checking that. Could you tell me again whether you would like help with everyday banking, savings, or mortgages?"
+            "agent_action": "I am sorry, I ran into a temporary issue checking that. Could you tell me again whether you would like help with everyday banking, savings, mortgages, or local rewards?"
         }
 
 
@@ -154,11 +157,12 @@ def _to_pence(raw: float | int) -> int:
 
 
 def _capabilities_message() -> str:
-    """Return the shared three-product capabilities summary."""
+    """Return the shared four-product capabilities summary."""
     return (
         "I can help with everyday banking and spending, your savings pot and goal "
-        "projections, or your mortgage payments, overpayments, and fixed-rate renewal "
-        "options. Which area would you like to explore?"
+        "projections, your mortgage payments, overpayments, and fixed-rate renewal "
+        "options, or local partner rewards and weekend high street plans. "
+        "Which area would you like to explore?"
     )
 
 
@@ -250,14 +254,15 @@ def _build_greeting() -> str:
     greeting = f"{salutation}, {first_name}." if first_name else f"{salutation}."
     return (
         f"{greeting} I can help with your everyday account and spending, "
-        "your savings goals, or your mortgage. What would you like to look at today?"
+        "your savings goals, your mortgage, or local partner rewards. "
+        "What would you like to look at today?"
     )
 
 
 def _handle_unclear() -> dict:
     """Two-strike non-terminating unclear input ladder."""
     strike_one = _increment_unclear(
-        "Sorry, I did not quite catch that. Would you like help with everyday banking, savings, or mortgages?"
+        "Sorry, I did not quite catch that. Would you like help with everyday banking, savings, mortgages, or local rewards?"
     )
     if strike_one is not None:
         return strike_one

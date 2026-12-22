@@ -1,8 +1,8 @@
-# CX Agent Studio (GECX) for Beginners: A 5-Minute Guide
+# CX Agent Studio for Beginners: A 5-Minute Guide
 
-If you have never worked with [CX Agent Studio](https://docs.cloud.google.com/gemini-enterprise-cx/cx-agent-studio) (`GECX`) before, the easiest way to picture Cloudbank is as a modern high-street bank branch paired with a live digital banking screen.
+If you have never worked with [CX Agent Studio](https://docs.cloud.google.com/gemini-enterprise-cx/cx-agent-studio) (part of Gemini for customer experience (GCX)) before, the easiest way to picture Cloudbank is as a modern high-street bank branch paired with a live digital banking screen.
 
-## 1. One Branch, Four Desks
+## 1. One Branch, Five Desks
 
 Imagine walking into a Cloudbank branch:
 
@@ -10,8 +10,9 @@ Imagine walking into a Cloudbank branch:
 2. The Everyday Banking Desk: looks through your last three months of card spending, spots unusual price jumps (like a subscription that suddenly doubled), checks official UK help pages on how to cancel a subscription, and offers to see what saving that monthly money could achieve.
 3. The Savings Desk: reviews your savings pot, interest rate, and monthly contributions, and shows how many months sooner you hit your goal if you add extra each month.
 4. The Mortgages Desk: checks your remaining mortgage balance, annual fee-free overpayment allowance, interest saved from overpaying, fixed-rate renewal options, or (if you currently rent) how much you could borrow toward your first home.
+5. The Local Rewards Desk: helps you find participating independent local shops, cafes, florists, and activities nearby, or plan a walking high street day out with live walking times, opening hours, and weather powered by Google Maps.
 
-To the customer, it feels like one calm, continuous conversation in the right-hand **Cloudbank Concierge** panel while the left-hand banking app automatically flips to the matching screen and highlights the exact figures being discussed.
+To the customer, it feels like one calm, continuous conversation in the right-hand **Cloudbank Concierge** panel while the left-hand banking app automatically flips to the matching screen and highlights the exact figures or local venues being discussed.
 
 ```mermaid
 flowchart TD
@@ -20,15 +21,18 @@ flowchart TD
     Everyday["Everyday Banking"]
     Savings["Savings Goals"]
     Mortgages["Mortgages & Home Buying"]
+    Rewards["Local Rewards (Google Maps)"]
     Screen["Left-Hand Banking Screen Updates Automatically"]
 
     Customer -->|"Voice or text turn"| Concierge
     Concierge -->|"Spending & accounts"| Everyday
     Concierge -->|"Savings pots"| Savings
     Concierge -->|"Home loans & buying"| Mortgages
+    Concierge -->|"Nearby offers & itineraries"| Rewards
     Everyday -->|"Syncs Spending / Home"| Screen
     Savings -->|"Syncs Savings"| Screen
     Mortgages -->|"Syncs Mortgage"| Screen
+    Rewards -->|"Syncs Rewards & Map"| Screen
 ```
 
 ---

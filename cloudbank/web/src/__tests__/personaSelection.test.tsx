@@ -94,6 +94,7 @@ describe.each(allFixtures())('persona selection: %s', (persona: Persona, f: Fixt
       persona,
       demoDate: '2026-11-24',
       timeOfDay: 'morning',
+      clientVersion: 2,
     })
     expect('variables' in start).toBe(false)
   })

@@ -1,7 +1,7 @@
 {
   "name": "root_agent",
   "displayName": "root_agent",
-  "description": "Cloudbank entry concierge routing everyday banking, savings, mortgage, screen navigation, capabilities, and farewell turns.",
+  "description": "Cloudbank entry concierge routing everyday banking, savings, mortgage, local partner rewards, screen navigation, capabilities, and farewell turns.",
   "instruction": "agents/root_agent/instruction.txt",
   "tools": [
     "route_banking_intent",
@@ -10,7 +10,8 @@
   "childAgents": [
     "everyday_banking_agent",
     "savings_agent",
-    "mortgage_agent"
+    "mortgage_agent",
+    "rewards_agent"
   ],
   "beforeModelCallbacks": [
     {

@@ -16,9 +16,11 @@
 """Workspace configuration shared by Cloudbank CX Agent Studio lifecycle scripts.
 
 Project-specific values come from environment overrides
-(``CLOUDBANK_GCP_PROJECT_ID``, ``CLOUDBANK_LOCATION``, ``CLOUDBANK_APP_ID``)
-or the workspace's ``gecx-config.json`` (falling back to
-``gecx-config.example.json`` when local config has not been created yet).
+(``CLOUDBANK_GCP_PROJECT_ID``, ``CLOUDBANK_LOCATION``, ``CLOUDBANK_APP_ID``,
+and ``CLOUDBANK_MAPS_MCP_SERVICE_ACCOUNT`` for in-memory bundle packaging when
+``toolsets/google_maps/google_maps.json`` is present) or the workspace's
+``gecx-config.json`` (falling back to ``gecx-config.example.json`` when local
+config has not been created yet).
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ CONFIG_ENV_VAR = "GECX_CONFIG"
 PROJECT_ID_ENV_VAR = "CLOUDBANK_GCP_PROJECT_ID"
 LOCATION_ENV_VAR = "CLOUDBANK_LOCATION"
 APP_ID_ENV_VAR = "CLOUDBANK_APP_ID"
+MAPS_MCP_SA_ENV_VAR = "CLOUDBANK_MAPS_MCP_SERVICE_ACCOUNT"
 
 
 @dataclass(frozen=True)
@@ -51,6 +54,7 @@ class Workspace:
     dev_app_id: str = ""
     dev_app_name: str = ""
     deployed_channel_id: str = ""
+    maps_mcp_service_account: str = ""
     goldens_dir: Path = Path("evals/goldens")
     simulations_dir: Path = Path("evals/simulations")
     golden_prefixes: tuple[str, ...] = ()
@@ -130,6 +134,14 @@ def load_workspace(config_path: str | os.PathLike[str] | None = None) -> Workspa
         os.environ.get(APP_ID_ENV_VAR, "").strip()
         or str(data["deployed_app_id"]).strip()
     )
+    raw_env_maps_sa = os.environ.get(MAPS_MCP_SA_ENV_VAR)
+    if raw_env_maps_sa is not None and raw_env_maps_sa != "":
+        maps_mcp_service_account = raw_env_maps_sa
+    else:
+        raw_cfg_maps_sa = data.get("maps_mcp_service_account")
+        maps_mcp_service_account = (
+            "" if raw_cfg_maps_sa is None else str(raw_cfg_maps_sa)
+        )
     app_name = str(data["app_name"]).strip()
 
     return Workspace(
@@ -142,6 +154,7 @@ def load_workspace(config_path: str | os.PathLike[str] | None = None) -> Workspa
         dev_app_id=str(data.get("dev_deployed_app_id") or ""),
         dev_app_name=str(data.get("dev_app_name") or ""),
         deployed_channel_id=str(data.get("deployed_channel_id") or ""),
+        maps_mcp_service_account=maps_mcp_service_account,
         goldens_dir=resolved_required("goldens_dir", "evals/goldens"),
         simulations_dir=resolved_required("simulations_dir", "evals/simulations"),
         golden_prefixes=tuple(data.get("golden_prefixes", ())),

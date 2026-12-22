@@ -9,7 +9,14 @@ import {
   type ReactNode,
 } from 'react'
 
-export const ALL_PAGES = ['home', 'spending', 'savings', 'mortgage', 'profile'] as const
+export const ALL_PAGES = [
+  'home',
+  'spending',
+  'savings',
+  'mortgage',
+  'rewards',
+  'profile',
+] as const
 export type PageId = (typeof ALL_PAGES)[number]
 
 export type Direction = 'forward' | 'back'
@@ -19,6 +26,7 @@ export const PAGE_TITLES: Record<PageId, string> = {
   spending: 'Cloudbank — Spending',
   savings: 'Cloudbank — Savings',
   mortgage: 'Cloudbank — Mortgage',
+  rewards: 'Cloudbank — Local Rewards',
   profile: 'Cloudbank — Profile',
 }
 

@@ -44,6 +44,9 @@ export default defineConfig({
         CLOUDBANK_E2E_PROXY_PORT: String(proxyPort),
         CLOUDBANK_E2E_WEB_PORT: String(webPort),
         PROXY_STATIC_DIR: distDir,
+        // Force offline SVG fallback map so E2E tests never hit live Google Maps endpoints.
+        PROXY_MAPS_STATIC_API_KEY: '',
+        PROXY_MAPS_STATIC_SIGNING_SECRET: '',
       },
     },
     {

@@ -44,6 +44,14 @@ cfg = json.loads(pathlib.Path("cloudbank/gecx-config.example.json").read_text(en
 assert cfg.get("gcp_project_id") == "<your-gcp-project-id>", (
     "gecx-config.example.json missing <your-gcp-project-id> placeholder"
 )
+assert cfg.get("maps_mcp_service_account") == "<your-maps-mcp-service-account>", (
+    "gecx-config.example.json missing <your-maps-mcp-service-account> placeholder"
+)
+
+merchants = json.loads(pathlib.Path("cloudbank/shared/rewards_merchants.json").read_text(encoding="utf-8"))
+assert merchants.get("catalog_mode") == "sample_demo", (
+    "public rewards_merchants.json must remain catalog_mode='sample_demo'"
+)
 
 allowed_py = ("https://pypi.org/simple", "https://files.pythonhosted.org/")
 for lock in ("cloudbank/uv.lock", "cloudbank/proxy/uv.lock"):

@@ -29,6 +29,7 @@ def test_two_strike_non_terminating_unclear_ladder_across_all_controllers(
     assert "everyday banking" in s1["agent_action"].lower()
     assert "savings" in s1["agent_action"].lower()
     assert "mortgage" in s1["agent_action"].lower()
+    assert "local rewards" in s1["agent_action"].lower()
 
     # Strike 2
     s2 = fn()

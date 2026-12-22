@@ -38,12 +38,16 @@ describe('BankingViewStateProvider & unified ui_view_state sync', () => {
     spy.mockRestore()
   })
 
-  it('defaults to overview and this_month with zeroed calculators', () => {
+  it('defaults to overview and this_month with zeroed calculators and empty multi-category filters', () => {
     renderWithProvider()
     expect(captured?.view).toBe('overview')
     expect(captured?.period).toBe('this_month')
     expect(captured?.extraMonthlyPence).toBe(0)
     expect(captured?.monthlyOverpaymentPence).toBe(0)
+    expect(captured?.rewardsCategories).toEqual([])
+    expect(captured?.rewardsArrivalLeg).toBeNull()
+    expect(captured?.rewardsOriginCoords).toBeNull()
+    expect(captured?.confirmedSpokenArea).toBe('')
     expect(captured?.navigationAnnouncement).toBe('')
   })
 
@@ -64,7 +68,7 @@ describe('BankingViewStateProvider & unified ui_view_state sync', () => {
     expect(captured?.direction).toBe('back')
   })
 
-  it('synchronizes page, calculators, per-vendor anomaly_by_vendor, and polite navigation announcements via applyServerUiState', async () => {
+  it('synchronizes multi-category rewards, arrival leg, origin coords, and preserves confirmed spoken area across manual tab/category switches', async () => {
     renderWithProvider()
     await act(async () => {
       captured?.applyServerUiState({
@@ -81,10 +85,10 @@ describe('BankingViewStateProvider & unified ui_view_state sync', () => {
     expect(captured?.highlightVendor).toBe('Netflix')
     expect(captured?.anomalyStatus).toBe('confirmed')
     expect(captured?.getVendorAnomalyStatus('Netflix')).toBe('confirmed')
-    // M-04: confirming Netflix MUST NOT mark another merchant (e.g., PureGym) as confirmed!
     expect(captured?.getVendorAnomalyStatus('PureGym')).toBe('')
     expect(captured?.navigationAnnouncement).toBe('Showing Spending: Subscriptions')
 
+    // Per-vendor case-insensitive anomaly lookup and savings calculator sync
     await act(async () => {
       captured?.applyServerUiState({
         seq: 2,
@@ -113,13 +117,154 @@ describe('BankingViewStateProvider & unified ui_view_state sync', () => {
     expect(captured?.customTargetPence).toBe(1500000)
     expect(captured?.navigationAnnouncement).toBe('Showing Savings')
 
+    // Spoken area confirmation with arrival leg & coarse 3dp origin coords
+    await act(async () => {
+      captured?.applyServerUiState({
+        seq: 4,
+        page: 'rewards',
+        rewards_view: 'itinerary',
+        rewards_categories: ['coffee_and_bakery', 'shops'],
+        rewards_city: 'Bristol',
+        rewards_area_label: 'BS8 4AA, Bristol',
+        rewards_location_source: 'spoken',
+        rewards_origin_coords: { lat: 51.456, lng: -2.616 },
+        rewards_travel_mode: 'WALK',
+        rewards_sample_offers: true,
+        rewards_merchant_ids: ['bristol-primrose-cafe'],
+        rewards_arrival_leg: {
+          to_id: 'bristol-primrose-cafe',
+          distance_meters: 240,
+          duration_minutes: 3,
+          distance_status: 'live',
+          encoded_polyline: '_p~iF~ps|U_ulLnnqC',
+        },
+        rewards_items: {
+          'bristol-primrose-cafe': {
+            distance_meters: 240,
+            duration_minutes: 3,
+            distance_status: 'live',
+            hours_text: 'Open Saturday 08:30-17:30',
+            hours_status: 'verified',
+            maps_uri: 'https://maps.google.com/?cid=1000001',
+          },
+        },
+        rewards_itinerary_legs: [
+          {
+            from_id: 'bristol-primrose-cafe',
+            to_id: 'bristol-clifton-flowers',
+            distance_meters: 300,
+            duration_minutes: 4,
+            distance_status: 'live',
+          },
+        ],
+        rewards_weather: {
+          summary: 'Partly cloudy',
+          temp_c: 13,
+          rain_chance_pct: 20,
+          date_label: 'Saturday',
+          indoor_hint: 'Good walking weather.',
+        },
+        maps_sources: [
+          {
+            title: 'Primrose Cafe on Google Maps',
+            uri: 'https://maps.google.com/?cid=1000001',
+            kind: 'place',
+          },
+        ],
+      })
+    })
+    expect(capturedPage).toBe('rewards')
+    expect(captured?.rewardsView).toBe('itinerary')
+    expect(captured?.rewardsCategories).toEqual(['coffee_and_bakery', 'shops'])
+    expect(captured?.rewardsCity).toBe('Bristol')
+    expect(captured?.rewardsArrivalLeg?.to_id).toBe('bristol-primrose-cafe')
+    expect(captured?.rewardsOriginCoords).toEqual({ lat: 51.456, lng: -2.616 })
+    expect(captured?.confirmedSpokenArea).toBe('BS8 4AA, Bristol')
+    expect(captured?.confirmedSpokenCity).toBe('Bristol')
+    expect(captured?.rewardsHasLiveAgentData).toBe(true)
+    expect(captured?.navigationAnnouncement).toBe('Showing Rewards: Walking Itinerary')
+
+    // Manual category toggle clears dependent live agent data (arrival/origin/legs/items)
+    // while PRESERVING confirmedSpokenArea + confirmedSpokenCity!
+    await act(async () => {
+      captured?.toggleRewardsCategory('florists')
+    })
+    expect(captured?.rewardsCategories).toEqual(['coffee_and_bakery', 'shops', 'florists'])
+    expect(captured?.rewardsHasLiveAgentData).toBe(false)
+    expect(captured?.rewardsItems).toEqual({})
+    expect(captured?.rewardsArrivalLeg).toBeNull()
+    expect(captured?.rewardsOriginCoords).toBeNull()
+    expect(captured?.rewardsItineraryLegs).toEqual([])
+    expect(captured?.rewardsMapsSources).toEqual([])
+    expect(captured?.confirmedSpokenArea).toBe('BS8 4AA, Bristol')
+    expect(captured?.confirmedSpokenCity).toBe('Bristol')
+
+    // Toggling off one category and pressing 'all' resets to [] while still keeping spoken area
+    await act(async () => {
+      captured?.toggleRewardsCategory('shops')
+    })
+    expect(captured?.rewardsCategories).toEqual(['coffee_and_bakery', 'florists'])
+    await act(async () => {
+      captured?.toggleRewardsCategory('all')
+    })
+    expect(captured?.rewardsCategories).toEqual([])
+    expect(captured?.confirmedSpokenArea).toBe('BS8 4AA, Bristol')
+
+    // Partial schema-valid rewards frame omitting rewards_location_source MUST NOT wipe confirmedSpokenArea!
+    await act(async () => {
+      captured?.applyServerUiState({
+        seq: 5,
+        page: 'rewards',
+        rewards_view: 'nearby',
+        rewards_city: 'Bristol',
+      })
+    })
+    expect(captured?.confirmedSpokenArea).toBe('BS8 4AA, Bristol')
+    expect(captured?.confirmedSpokenCity).toBe('Bristol')
+
+    // Fresh browser location grant / revocation clears confirmedSpokenArea even when live data was already cleared
+    await act(async () => {
+      captured?.invalidateLiveRewardsForLocationChange()
+    })
+    expect(captured?.confirmedSpokenArea).toBe('')
+    expect(captured?.confirmedSpokenCity).toBe('')
+
+    // Re-set spoken area, then verify explicit city switch clears confirmedSpokenArea and categories
+    await act(async () => {
+      captured?.applyServerUiState({
+        seq: 6,
+        page: 'rewards',
+        rewards_view: 'nearby',
+        rewards_categories: ['shops'],
+        rewards_city: 'Bristol',
+        rewards_area_label: 'BS8 4AA, Bristol',
+        rewards_location_source: 'spoken',
+        rewards_origin_coords: { lat: 51.456, lng: -2.616 },
+      })
+    })
+    expect(captured?.confirmedSpokenArea).toBe('BS8 4AA, Bristol')
+    await act(async () => {
+      captured?.setRewardsCity('Leeds')
+    })
+    expect(captured?.rewardsCity).toBe('Leeds')
+    expect(captured?.rewardsCategories).toEqual([])
+    expect(captured?.confirmedSpokenArea).toBe('')
+    expect(captured?.confirmedSpokenCity).toBe('')
+
+    // Session reset clears everything cleanly
     await act(async () => {
       captured?.resetUiState()
     })
     expect(capturedPage).toBe('home')
     expect(captured?.extraMonthlyPence).toBe(0)
+    expect(captured?.customTargetPence).toBe(0)
     expect(captured?.anomalyStatus).toBe('')
     expect(captured?.anomalyByVendor).toEqual({})
+    expect(captured?.rewardsCity).toBe('')
+    expect(captured?.rewardsCategories).toEqual([])
+    expect(captured?.rewardsArrivalLeg).toBeNull()
+    expect(captured?.rewardsOriginCoords).toBeNull()
+    expect(captured?.confirmedSpokenArea).toBe('')
     expect(captured?.navigationAnnouncement).toBe('')
   })
 })

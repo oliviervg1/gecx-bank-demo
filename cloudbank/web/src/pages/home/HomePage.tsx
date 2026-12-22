@@ -11,14 +11,25 @@ import {
 import { computeRenterReadiness } from '../../util/mortgageMath'
 import { computeSavingsComparison } from '../../util/savingsMath'
 import { useFixture } from '../../data/useFixture'
+import {
+  REWARDS_CATALOG,
+  formatOfferSummary,
+  getDefaultCitySlugForPersona,
+  getMerchantsForCity,
+} from '../../data/rewardsCatalog'
 import { usePersona } from '../../personas/PersonaProvider'
 
 export function HomePage() {
   const { navigateTo } = usePage()
-  const { demoDate } = usePersona()
+  const { persona, demoDate } = usePersona()
   const fixture = useFixture()
   const summary = useSpendingSummary()
   const { current, savings, mortgage } = fixture.accounts
+
+  const defaultCitySlug = getDefaultCitySlugForPersona(persona)
+  const defaultCityMeta = REWARDS_CATALOG.cities[defaultCitySlug]
+  const cityMerchants = getMerchantsForCity(defaultCitySlug)
+  const rewardsOfferSummary = formatOfferSummary(REWARDS_CATALOG, cityMerchants)
 
   const thisMonthName = monthNameForOffset(demoDate, 0)
   const savingsProjection = computeSavingsComparison(savings, demoDate, 0, 0)
@@ -215,6 +226,44 @@ export function HomePage() {
             </li>
           )
         )}
+
+        {/* 4. Local Partner Rewards */}
+        <li>
+          <button
+            type="button"
+            data-card
+            onClick={() => navigateTo('rewards')}
+            className="w-full text-left py-4 hover:bg-[#faf9f6] transition-colors group"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+                <span className="text-[0.75rem] font-semibold uppercase tracking-[0.06em] text-brand-text">
+                  Local Rewards
+                </span>
+                {defaultCityMeta && (
+                  <span className="text-[0.75rem] text-brand-muted">
+                    {defaultCityMeta.area_label}
+                  </span>
+                )}
+              </div>
+              <span className="inline-flex items-center gap-1 text-[0.75rem] font-semibold text-brand-green shrink-0">
+                Explore <ArrowUpRight size={14} aria-hidden="true" />
+              </span>
+            </div>
+            <div className="flex items-baseline justify-between gap-2 mt-1">
+              <span className="text-[1.125rem] font-bold tracking-[-0.015em] text-brand-text leading-snug">
+                {rewardsOfferSummary}
+              </span>
+              <span className="text-[0.8125rem] font-semibold text-brand-gold-text tabular-nums shrink-0">
+                {cityMerchants.length} local {cityMerchants.length === 1 ? 'venue' : 'venues'}
+              </span>
+            </div>
+            <div className="mt-2 text-[0.8125rem] text-brand-muted">
+              Local offers at independent cafes, dining, shops, florists, wellness studios, and
+              arts venues.
+            </div>
+          </button>
+        </li>
       </ul>
 
       {/* Editorial Concierge Insight */}

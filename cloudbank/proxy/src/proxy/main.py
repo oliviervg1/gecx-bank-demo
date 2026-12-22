@@ -60,8 +60,9 @@ from typing import Any, cast
 
 import websockets
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from jsonschema.validators import validator_for
+from pydantic import ValidationError
 from starlette.datastructures import Headers
 from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -75,6 +76,15 @@ from .iap import (
     extract_iap_jwt_from_scope,
     parse_iap_audiences,
 )
+from .maps_static_url import (
+    MAX_STATIC_MAP_REQUEST_BYTES,
+    MapsStaticConfigError,
+    StaticMapUrlRequest,
+    UnknownMerchantError,
+    build_static_map_url,
+    load_rewards_merchants,
+    validate_maps_static_env_config,
+)
 from .protocol import (
     MAX_CLIENT_FRAME_BYTES,
     BinaryFrameError,
@@ -82,11 +92,12 @@ from .protocol import (
     ClientStart,
     Persona,
     ServerError,
+    ServerSessionExpired,
     TimeOfDay,
     parse_client_msg,
     serialize_server_msg,
 )
-from .relay import Relay
+from .relay import MIN_CLIENT_VERSION, OUTDATED_CLIENT_MESSAGE, Relay
 
 log = logging.getLogger("proxy")
 
@@ -231,6 +242,8 @@ _session_personas: collections.OrderedDict[str, tuple[Persona, str | None]] = (
     collections.OrderedDict()
 )
 _session_persona_timestamps: dict[str, float] = {}
+# Bounded per-session opaque override reset UUIDs (never coordinates), pruned with bindings.
+_session_clear_override_ids: dict[str, str] = {}
 _active_session_ids: dict[str, int] = {}
 _active_user_sessions: dict[str, int] = {}
 
@@ -389,6 +402,7 @@ def _prune_expired_session_bindings(now: float) -> None:
     for sid in expired:
         _session_personas.pop(sid, None)
         _session_persona_timestamps.pop(sid, None)
+        _session_clear_override_ids.pop(sid, None)
 
 
 def _validate_session_id_and_persona(
@@ -457,6 +471,7 @@ def _record_session_binding(
             break
         _session_personas.pop(evict_sid, None)
         _session_persona_timestamps.pop(evict_sid, None)
+        _session_clear_override_ids.pop(evict_sid, None)
 
 
 def _mark_session_active(session_id: str) -> None:
@@ -900,7 +915,7 @@ def _extract_and_validate_production_csp(index_html: str) -> str:
         directives[name] = values
         ordered_parts.append(cleaned)
 
-    for required in ("default-src", "script-src", "connect-src"):
+    for required in ("default-src", "script-src", "connect-src", "img-src"):
         if required not in directives or not directives[required]:
             raise RuntimeError(
                 f"Static index.html CSP is missing required directive {required!r}"
@@ -920,6 +935,13 @@ def _extract_and_validate_production_csp(index_html: str) -> str:
     if connect_tokens != ["'self'"]:
         raise RuntimeError(
             "Refusing static index.html whose connect-src is not strict same-origin 'self'"
+        )
+
+    img_tokens = {tok.lower() for tok in directives["img-src"]}
+    allowed_img_tokens = {"'self'", "data:", "https://maps.googleapis.com"}
+    if "'self'" not in img_tokens or not img_tokens.issubset(allowed_img_tokens):
+        raise RuntimeError(
+            "Refusing static index.html whose img-src permits unauthorized image origins"
         )
 
     for dir_values in directives.values():
@@ -967,7 +989,7 @@ def _load_cached_static_bundle(
     )
     security_headers: dict[str, str] = {
         "Content-Security-Policy": csp_header,
-        "Permissions-Policy": "microphone=(self), camera=(), geolocation=()",
+        "Permissions-Policy": "microphone=(self), camera=(), geolocation=(self)",
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "strict-origin-when-cross-origin",
         "X-Frame-Options": "DENY",
@@ -1034,6 +1056,7 @@ def validate_runtime_security_config(*, bind_host: str | None = None) -> None:
             "PROXY_ALLOW_REMOTE=1 requires a non-empty PROXY_AUTH_TOKEN "
             "or valid PROXY_IAP_AUDIENCE"
         )
+    validate_maps_static_env_config()
 
 
 def _peer_allowed(ws: WebSocket) -> bool:
@@ -1138,6 +1161,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     validate_runtime_security_config()
     for persona in _VALID_PERSONAS:
         _load_persona_snapshot(persona)
+    load_rewards_merchants()
     if _should_warm_credentials():
         try:
             async with asyncio.timeout(2.0):
@@ -1361,6 +1385,18 @@ async def _run_session(ws: WebSocket, *, iap_sub: str | None = None) -> None:
         await _fail(ws, "expected start frame first")
         return
 
+    if start.clientVersion is None or start.clientVersion < MIN_CLIENT_VERSION:
+        log.warning("rejecting outdated clientVersion=%r", start.clientVersion)
+        with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+            await ws.send_text(
+                serialize_server_msg(
+                    ServerSessionExpired(message=OUTDATED_CLIENT_MESSAGE)
+                )
+            )
+        with contextlib.suppress(RuntimeError):
+            await ws.close(code=1008)
+        return
+
     try:
         resolved_session_id, is_resume = _validate_session_id_and_persona(
             start.sessionId, start.persona, iap_sub=iap_sub
@@ -1430,6 +1466,20 @@ async def _run_session(ws: WebSocket, *, iap_sub: str | None = None) -> None:
                 resolved_session_id, start.persona, iap_sub=iap_sub
             )
             _mark_session_active(resolved_session_id)
+            initial_clear_override_id = (
+                _session_clear_override_ids.get(resolved_session_id)
+                if is_resume
+                else None
+            )
+            if not is_resume:
+                _session_clear_override_ids.pop(resolved_session_id, None)
+
+            def _update_clear_override_id(clear_id: str | None) -> None:
+                if clear_id is None:
+                    _session_clear_override_ids.pop(resolved_session_id, None)
+                elif resolved_session_id in _session_personas:
+                    _session_clear_override_ids[resolved_session_id] = clear_id
+
             try:
                 relay = Relay(
                     browser=_FastApiBrowserAdapter(ws),
@@ -1441,6 +1491,8 @@ async def _run_session(ws: WebSocket, *, iap_sub: str | None = None) -> None:
                     keepalive_interval_seconds=_keepalive_seconds(),
                     max_idle_seconds=_max_idle_seconds(),
                     max_session_seconds=_max_session_seconds(),
+                    initial_clear_override_id=initial_clear_override_id,
+                    on_clear_override_id_change=_update_clear_override_id,
                 )
                 await relay.run(start=start)
             finally:
@@ -1458,16 +1510,106 @@ async def _run_session(ws: WebSocket, *, iap_sub: str | None = None) -> None:
                 await ws.close()
             return
         code = int(exc.rcvd.code) if exc.rcvd is not None else 1006
-        reason = exc.rcvd.reason.strip() if exc.rcvd is not None else ""
-        if len(reason) > 200:
-            reason = reason[:200] + "..."
-        log.warning("upstream closed abnormally: code=%s reason=%s", code, reason)
+        log.warning("upstream closed abnormally: code=%s", code)
         await _fail(ws, "upstream connection closed unexpectedly", code=1011)
     except WebSocketDisconnect:
         pass
     except (OSError, websockets.exceptions.InvalidURI, TimeoutError):
         log.exception("could not reach upstream")
         await _fail(ws, "could not reach upstream", code=1011)
+
+
+_NO_STORE_JSON_HEADERS: Mapping[str, str] = {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+async def _post_maps_static_url(request: Request) -> Response:
+    """Statelessly build a direct Google Static Map URL without proxying bytes or logging secrets."""
+    if not _http_static_peer_allowed(request):
+        return JSONResponse(
+            {"detail": "Forbidden"}, status_code=403, headers=_NO_STORE_JSON_HEADERS
+        )
+
+    origin = request.headers.get("origin")
+    if not _origin_allowed(origin):
+        return JSONResponse(
+            {"detail": "Forbidden"}, status_code=403, headers=_NO_STORE_JSON_HEADERS
+        )
+
+    if not _auth_token_valid(request.headers):
+        return JSONResponse(
+            {"detail": "Unauthorized"}, status_code=401, headers=_NO_STORE_JSON_HEADERS
+        )
+
+    raw_iap = os.environ.get("PROXY_IAP_AUDIENCE")
+    if (
+        raw_iap is not None
+        and raw_iap != ""
+        and getattr(request.state, "iap_principal", None) is None
+    ):
+        return JSONResponse(
+            {"detail": "Unauthorized"}, status_code=401, headers=_NO_STORE_JSON_HEADERS
+        )
+
+    media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if media_type != "application/json":
+        return JSONResponse(
+            {"detail": "Unsupported Media Type"},
+            status_code=415,
+            headers=_NO_STORE_JSON_HEADERS,
+        )
+
+    raw_len = request.headers.get("content-length")
+    if raw_len is not None:
+        raw_len_str = raw_len.strip()
+        if not raw_len_str.isascii() or not raw_len_str.isdigit():
+            return JSONResponse(
+                {"detail": "invalid Content-Length"},
+                status_code=400,
+                headers=_NO_STORE_JSON_HEADERS,
+            )
+        if int(raw_len_str) > MAX_STATIC_MAP_REQUEST_BYTES:
+            return JSONResponse(
+                {"detail": "Payload Too Large"},
+                status_code=413,
+                headers=_NO_STORE_JSON_HEADERS,
+            )
+
+    body_chunks: list[bytes] = []
+    total_bytes = 0
+    async for chunk in request.stream():
+        total_bytes += len(chunk)
+        if total_bytes > MAX_STATIC_MAP_REQUEST_BYTES:
+            return JSONResponse(
+                {"detail": "Payload Too Large"},
+                status_code=413,
+                headers=_NO_STORE_JSON_HEADERS,
+            )
+        body_chunks.append(chunk)
+    raw_body = b"".join(body_chunks)
+
+    try:
+        parsed_req = StaticMapUrlRequest.model_validate_json(raw_body)
+        url = build_static_map_url(parsed_req)
+    except (ValidationError, UnknownMerchantError, UnicodeDecodeError):
+        return JSONResponse(
+            {"detail": "invalid maps static url request"},
+            status_code=400,
+            headers=_NO_STORE_JSON_HEADERS,
+        )
+    except MapsStaticConfigError:
+        log.warning("maps static url configuration error")
+        return JSONResponse(
+            {"detail": "maps static configuration error"},
+            status_code=500,
+            headers=_NO_STORE_JSON_HEADERS,
+        )
+
+    return JSONResponse(
+        {"url": url}, status_code=200, headers=_NO_STORE_JSON_HEADERS
+    )
 
 
 def create_app(*, static_dir: str | None = None) -> FastAPI:
@@ -1489,6 +1631,12 @@ def create_app(*, static_dir: str | None = None) -> FastAPI:
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    fastapi_app.add_api_route(
+        "/api/maps/static-url",
+        _post_maps_static_url,
+        methods=["POST"],
+        include_in_schema=False,
+    )
     fastapi_app.add_api_websocket_route("/ws/agent", _ws_agent_handler)
 
     effective_static_dir = (

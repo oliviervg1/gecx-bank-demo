@@ -8,4 +8,5 @@ builtins = [
   "ToolContext",
   "Tool",
   "tools",
+  "async_tools",
 ]

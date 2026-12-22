@@ -4,6 +4,7 @@
 
 import compositeV2Tags from '../../../shared/composite_v2_tags.json'
 import { allFixtures, type CustomerSnapshot } from '../data/fixture'
+import { REWARDS_CATALOG } from '../data/rewardsCatalog'
 
 const PLATFORM_ENVELOPE_RE =
   /<\s*(?:state_update|context|event)\b[^>]*>[\s\S]*?<\s*\/\s*(?:state_update|context|event)\s*>/gi
@@ -108,19 +109,53 @@ function collectUppercaseTokensFromFixture(fixture: CustomerSnapshot, target: Se
 
 const PRESERVED_ACRONYM_CACHE = new WeakMap<CustomerSnapshot, ReadonlySet<string>>()
 
+export interface SanitizeProseOptions {
+  preserveEdgeNewlines?: boolean
+  rewardsMerchants?: ReadonlyArray<{ name: string }>
+}
+
+function collectUppercaseTokensFromMerchants(
+  merchants: ReadonlyArray<{ name: string }>,
+  target: Set<string>,
+): void {
+  for (const merchant of merchants) {
+    const matches = merchant.name.match(UPPERCASE_WORD_RE)
+    if (matches) {
+      for (const token of matches) {
+        target.add(token)
+      }
+    }
+  }
+}
+
 const DEFAULT_PRESERVED_ACRONYMS: ReadonlySet<string> = (() => {
   const entries = allFixtures()
   const merged = new Set<string>(BASE_PRESERVED_ACRONYMS)
   for (const [, fixture] of entries) {
     collectUppercaseTokensFromFixture(fixture, merged)
   }
+  collectUppercaseTokensFromMerchants(REWARDS_CATALOG.merchants, merged)
   for (const [, fixture] of entries) {
     PRESERVED_ACRONYM_CACHE.set(fixture, merged)
   }
   return merged
 })()
 
-function resolvePreservedAcronyms(activeFixture?: CustomerSnapshot): ReadonlySet<string> {
+function resolvePreservedAcronyms(
+  activeFixture?: CustomerSnapshot,
+  rewardsMerchants?: ReadonlyArray<{ name: string }>,
+): ReadonlySet<string> {
+  if (rewardsMerchants) {
+    const custom = new Set<string>(BASE_PRESERVED_ACRONYMS)
+    for (const [, fixture] of allFixtures()) {
+      collectUppercaseTokensFromFixture(fixture, custom)
+    }
+    if (activeFixture) {
+      collectUppercaseTokensFromFixture(activeFixture, custom)
+    }
+    collectUppercaseTokensFromMerchants(rewardsMerchants, custom)
+    return custom
+  }
   if (!activeFixture) return DEFAULT_PRESERVED_ACRONYMS
   const cached = PRESERVED_ACRONYM_CACHE.get(activeFixture)
   if (cached) return cached
@@ -213,7 +248,7 @@ function normalizeCapsStressWords(text: string, preserved: ReadonlySet<string>):
       const after = full.slice(offset + match.length)
       const atSentenceStart =
         (/^\s*['"\u201c\u2018([]?$/.test(before) ||
-          /[.!?]\s+['"\u201c\u2018([]?$/.test(before)) &&
+          /(?:[.!?]\s+|\n\s*(?:[-•*]\s+)?)['"\u201c\u2018([]?$/.test(before)) &&
         /^\s+[a-z]/.test(after)
       const firstChar = lowered.charAt(0)
       if (atSentenceStart && firstChar >= 'a' && firstChar <= 'z') {
@@ -224,9 +259,59 @@ function normalizeCapsStressWords(text: string, preserved: ReadonlySet<string>):
   )
 }
 
-export function sanitizeAgentProse(raw: string, activeFixture?: CustomerSnapshot): string {
+function capEdgeNewlines(count: number): string {
+  if (count >= 2) return '\n\n'
+  if (count === 1) return '\n'
+  return ''
+}
+
+function normalizeProseWhitespace(text: string, preserveEdgeNewlines: boolean = false): string {
+  const normalized = text.replace(/\r\n?/g, '\n')
+  const lines = normalized.split('\n')
+  const out: string[] = []
+  let blankPending = false
+  let leadingEmpty = 0
+  let trailingEmpty = 0
+  let seenContent = false
+
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/[ \t\f\v]+/g, ' ').trim()
+    if (!line) {
+      if (!seenContent) {
+        leadingEmpty += 1
+      } else {
+        trailingEmpty += 1
+        blankPending = true
+      }
+      continue
+    }
+    seenContent = true
+    trailingEmpty = 0
+    if (blankPending) {
+      out.push('')
+      blankPending = false
+    }
+    out.push(line)
+  }
+
+  if (out.length === 0) {
+    if (!preserveEdgeNewlines) return ''
+    const newlineCount = normalized.split('\n').length - 1
+    return capEdgeNewlines(newlineCount)
+  }
+
+  const inner = out.join('\n')
+  if (!preserveEdgeNewlines) return inner
+  return `${capEdgeNewlines(leadingEmpty)}${inner}${capEdgeNewlines(trailingEmpty)}`
+}
+
+export function sanitizeAgentProse(
+  raw: string,
+  activeFixture?: CustomerSnapshot,
+  options?: SanitizeProseOptions,
+): string {
   if (!raw) return ''
-  const preserved = resolvePreservedAcronyms(activeFixture)
+  const preserved = resolvePreservedAcronyms(activeFixture, options?.rewardsMerchants)
 
   const withoutEnvelopes = raw
     .replace(PLATFORM_ENVELOPE_RE, ' ')
@@ -234,12 +319,13 @@ export function sanitizeAgentProse(raw: string, activeFixture?: CustomerSnapshot
     .replace(UNCLOSED_UNTRUSTED_SNIPPET_RE, ' ')
     .replace(ORPHAN_UNTRUSTED_SNIPPET_CLOSE_RE, ' ')
   const withoutDiagnosis = stripDiagnosisBlocks(withoutEnvelopes)
-  const stripped = stripCompositeAudioTags(
-    withoutDiagnosis.replace(PROSODY_OR_BREAK_TAG_RE, ' '),
+  const stripped = normalizeProseWhitespace(
+    stripCompositeAudioTags(withoutDiagnosis.replace(PROSODY_OR_BREAK_TAG_RE, ' ')).replace(
+      AGENT_TOKEN_RE,
+      ' ',
+    ),
+    Boolean(options?.preserveEdgeNewlines),
   )
-    .replace(AGENT_TOKEN_RE, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
 
   return normalizeCapsStressWords(stripped, preserved)
 }

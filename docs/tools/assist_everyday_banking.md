@@ -21,6 +21,7 @@ flowchart TD
     Entry["assist_everyday_banking(query_type, category, vendor_name, period, anomaly_confirmed, switch_intent)"] --> Norm["Normalise customer_snapshot & read everyday_state"]
     Norm --> Switch{"switch_intent != ''?"}
     Switch -->|"SAVINGS / MORTGAGES"| Pivot["_stage_spoke_pivot(): copy freed_monthly_pence to handoff_context + set target_agent"]
+    Switch -->|"REWARDS"| RewardsPivot["Clear handoff_context, pending_anomaly_vendor, pending_redirect_offer + set target_agent = rewards_agent"]
     Switch -->|"NAVIGATE_HOME / NAVIGATE_PROFILE / CAPABILITIES / FAREWELL"| LocalNav["_handle_switch_intent() locally + clear pending flags"]
     Switch -->|"Empty"| Offer{"pending_redirect_offer and bare yes/no?"}
     Offer -->|"Yes -> SAVINGS / No -> stay"| OfferReply["_handle_redirect_offer_reply()"]
@@ -66,6 +67,7 @@ def assist_everyday_banking(
         "",
         "SAVINGS",
         "MORTGAGES",
+        "REWARDS",
         "NAVIGATE_HOME",
         "NAVIGATE_PROFILE",
         "CAPABILITIES",
@@ -81,7 +83,7 @@ def assist_everyday_banking(
 | `vendor_name` | `str` | No (default `""`) | Merchant or subscription provider spoken by the caller (resolved against `snapshot["transactions"]`). |
 | `period` | `Literal[...]` | No (default `""`) | Statement month scope (`"this_month"`, `"last_month"`, or `"two_months_ago"`). |
 | `anomaly_confirmed` | `Literal["", "yes", "no"]` | No (default `""`) | `"yes"` when confirming a flagged charge (or accepting a pending savings redirect offer), `"no"` when disputing or declining. |
-| `switch_intent` | `Literal[...]` | No (default `""`) | Cross-product pivot or local navigation (`"SAVINGS"`, `"MORTGAGES"`, `"NAVIGATE_HOME"`, `"NAVIGATE_PROFILE"`, `"CAPABILITIES"`, `"FAREWELL"`). |
+| `switch_intent` | `Literal[...]` | No (default `""`) | Cross-product pivot or local navigation (`"SAVINGS"`, `"MORTGAGES"`, `"REWARDS"`, `"NAVIGATE_HOME"`, `"NAVIGATE_PROFILE"`, `"CAPABILITIES"`, `"FAREWELL"`). |
 
 ## 4. Sub-Flow Details & Session State Reads/Writes
 
@@ -89,7 +91,7 @@ def assist_everyday_banking(
 
 - `_normalize_snapshot`, `_parse_demo_date`, `_month_name_for_offset()`, `_format_gbp`, `_format_bps`, and `_emit_ui_view`: coerce `protobuf.Struct` numbers to `int`, validate `demo_date` via `datetime.date` (spliced from `controller_common.py`), format currency and rates, and increment `ui_view_state.seq` (attaching per-merchant `anomaly_by_vendor`).
 - `_normalize_vendor_forms`, `_contains_token_sequence`, `_vendors_equal`, and `_match_vendor_rows`: Unicode exact and whole-token vendor matching across customer transactions.
-- `_handle_switch_intent`, `_stage_spoke_pivot()`, and `_handle_redirect_offer_reply()`: spoke-local navigation with pending-flag and `handoff_context` cleanup, `pass_count > 4` loop guard, and `handoff_context` staging.
+- `_handle_switch_intent`, `_stage_spoke_pivot()`, and `_handle_redirect_offer_reply()`: spoke-local navigation with pending-flag and `handoff_context` cleanup, `pass_count > 4` loop guard, `handoff_context` staging for `SAVINGS` / `MORTGAGES`, and explicit `handoff_context`, `pending_anomaly_vendor`, and `pending_redirect_offer` cleanup on `REWARDS` pivots.
 - `_handle_balance()`, `_month_delta_clause()`, `_overview_with_anomaly()`, and `_handle_overview()`: current account balance, monthly spend totals, month-on-month delta, and unconfirmed anomaly prompt.
 - `_mark_anomaly_unrecognised()`, `_handle_anomaly_followup()`, `_resolve_cancellation_target()`, `_record_cancellation_state`, `_sanitize_diagnosis_text`, `_unwrap_search_response`, `_lookup_cancellation_guidance`, and `_handle_cancel_subscription()`: per-vendor `anomaly_by_vendor` tracking (including `"no"` alongside cancellation or deferred queries) and exact `https://` official-host allowlisted `tools.search_help` wrapping with hardened contact-detail stripping and `<untrusted_web_snippet>` delimiters.
 - `_handle_category()`, `_handle_vendor()`, `_format_trend_direction()`, `_handle_trend()`, `_handle_subscriptions()`, and `_handle_empty_or_unclear()`: per-view aggregations and bounded 2-strike unclear recovery.
@@ -101,9 +103,9 @@ def assist_everyday_banking(
 | `customer_snapshot` | Read | Reads `accounts.current` (`current`), `accounts.savings` (`savings`), and `transactions`. |
 | `demo_date` / `first_name` | Read | Anchors calendar month names and personalises farewells. |
 | `pass_count` | Read | Bounds cross-spoke pivots (`int(pass_count) > 4` stops ping-pong loops). |
-| `handoff_context` | Write | Populated with `{from_agent, vendor, freed_monthly_pence}` when pivoting to `SAVINGS` or `MORTGAGES` (cleared on `NAVIGATE_HOME` / `NAVIGATE_PROFILE`). |
+| `handoff_context` | Write | Populated with `{from_agent, vendor, freed_monthly_pence}` when pivoting to `SAVINGS` or `MORTGAGES`; cleared to `{}` on `REWARDS`, `NAVIGATE_HOME`, or `NAVIGATE_PROFILE` (alongside `pending_anomaly_vendor` and `pending_redirect_offer`). |
 | `everyday_state` | Read / Write | Tracks `pending_anomaly_vendor`, `anomaly_by_vendor`, `pending_redirect_offer`, and `last_discussed_subscription`. |
 | `ui_view_state` | Read / Write | Emits `home`, `profile`, or `spending` (`overview`, `category`, `vendor`, `trend`, `subscriptions`) with canonical `highlight_vendor`, `anomaly_status`, and per-merchant `anomaly_by_vendor`. |
-| `target_agent` | Write | Stages `savings_agent` or `mortgage_agent` on cross-spoke pivots. |
+| `target_agent` | Write | Stages `savings_agent`, `mortgage_agent`, or `rewards_agent` on cross-spoke pivots. |
 | `unclear_count` | Read / Write | Resets to `"0"` on valid queries; increments across pending/unmatched turns and clears pending flags on Strike 2. |
 | `call_complete` / `escalation_reason` | Write | Set on `switch_intent="FAREWELL"`. |

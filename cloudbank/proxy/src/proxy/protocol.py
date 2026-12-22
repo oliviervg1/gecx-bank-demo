@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import math
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -17,12 +18,14 @@ from pydantic import (
     ConfigDict,
     Field,
     StrictBool,
+    StrictFloat,
     StrictInt,
     StrictStr,
     TypeAdapter,
     ValidationError,
     ValidationInfo,
     field_validator,
+    model_validator,
 )
 from pydantic_core import PydanticCustomError
 
@@ -72,6 +75,7 @@ class ClientStart(BaseModel):
     demoDate: StrictStr | None = None
     sessionId: StrictStr | None = Field(default=None, min_length=1)
     lastUiSeq: StrictInt | None = Field(default=None, ge=0)
+    clientVersion: StrictInt | None = Field(default=None, ge=1, le=100)
 
 
 class AudioFrame(BaseModel):
@@ -110,6 +114,54 @@ class ClientText(BaseModel):
     text: StrictStr = Field(max_length=_MAX_TEXT_LEN)
 
 
+class ClientLocation(BaseModel):
+    """Opt-in browser geolocation update or revocation (`lat=None, lng=None`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["location"]
+    lat: StrictFloat | StrictInt | None
+    lng: StrictFloat | StrictInt | None
+    resetOverride: StrictBool = False
+    grantId: StrictInt | None = Field(default=None, ge=1, le=1_000_000)
+
+    @field_validator("lat")
+    @classmethod
+    def _validate_lat(cls, value: float | int | None) -> float | int | None:
+        if value is not None:
+            if isinstance(value, float) and not math.isfinite(value):
+                raise ValueError("lat must be finite and within [-90, 90]")
+            if value < -90 or value > 90:
+                raise ValueError("lat must be finite and within [-90, 90]")
+        return value
+
+    @field_validator("lng")
+    @classmethod
+    def _validate_lng(cls, value: float | int | None) -> float | int | None:
+        if value is not None:
+            if isinstance(value, float) and not math.isfinite(value):
+                raise ValueError("lng must be finite and within [-180, 180]")
+            if value < -180 or value > 180:
+                raise ValueError("lng must be finite and within [-180, 180]")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_paired_coords(self) -> ClientLocation:
+        if (self.lat is None) != (self.lng is None):
+            raise ValueError("lat and lng must both be numbers or both be null")
+        if self.lat is None and self.grantId is not None:
+            raise ValueError("grantId must be null or omitted when clearing location")
+        if (
+            self.lat is not None
+            and "grantId" in self.model_fields_set
+            and self.grantId is None
+        ):
+            raise ValueError(
+                "grantId must be a positive integer when coordinates are provided"
+            )
+        return self
+
+
 class ClientStop(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -117,25 +169,39 @@ class ClientStop(BaseModel):
 
 
 ClientMsg = Annotated[
-    ClientStart | AudioFrame | ClientText | ClientStop,
+    ClientStart | AudioFrame | ClientText | ClientLocation | ClientStop,
     Field(discriminator="type"),
 ]
 
 _client_adapter: TypeAdapter[ClientMsg] = TypeAdapter(ClientMsg)
 _UNKNOWN_TYPE_CODES = {"union_tag_invalid", "union_tag_not_found"}
 _SAFE_CLIENT_FIELDS = frozenset(
-    {"type", "persona", "timeOfDay", "demoDate", "sessionId", "lastUiSeq", "data", "text"}
+    {
+        "type",
+        "persona",
+        "timeOfDay",
+        "demoDate",
+        "sessionId",
+        "lastUiSeq",
+        "clientVersion",
+        "data",
+        "text",
+        "lat",
+        "lng",
+        "resetOverride",
+        "grantId",
+    }
 )
 
 
-def _classify_validation_error(exc: ValidationError) -> tuple[str, str | None]:
-    """Derive a safe client-facing message and field name from a ValidationError."""
+def _classify_validation_error(exc: ValidationError) -> tuple[str, str, str | None]:
+    """Derive sanitized exception detail, safe client message, and field name."""
     errors = exc.errors()
     for err in errors:
         if err["type"] in _UNKNOWN_TYPE_CODES:
-            return "unknown client message", "type"
+            return "unknown client message", "unknown client message", "type"
         if err["type"] == "json_invalid":
-            return "malformed client message", None
+            return "malformed client message", "malformed client message", None
 
     if errors:
         first = errors[0]
@@ -146,35 +212,48 @@ def _classify_validation_error(exc: ValidationError) -> tuple[str, str | None]:
             None,
         )
         if err_type == "string_too_long" and field == "text":
-            return "text exceeds maximum length", "text"
+            return "text exceeds maximum length", "text exceeds maximum length", "text"
         if err_type == "string_too_long" and field == "data":
-            return "audio frame exceeds maximum length", "data"
+            return (
+                "audio frame exceeds maximum length",
+                "audio frame exceeds maximum length",
+                "data",
+            )
         if field == "data":
-            return "invalid audio frame", "data"
+            # Static Pydantic/validator message only (never raw input values).
+            raw_msg = str(first.get("msg") or "invalid audio frame")
+            return raw_msg, "invalid audio frame", "data"
         if field is not None:
-            return f"invalid {field}", field
-    return "malformed client message", None
+            msg = f"invalid {field}"
+            return msg, msg, field
+    return "malformed client message", "malformed client message", None
 
 
 def parse_client_msg(raw: str) -> ClientMsg:
     try:
         return _client_adapter.validate_json(raw)
     except ValidationError as exc:
-        client_message, field = _classify_validation_error(exc)
-        if client_message == "unknown client message":
-            raise ClientProtocolError(
-                "unknown client message",
-                client_message=client_message,
-                field=field,
-            ) from exc
+        detail, client_message, field = _classify_validation_error(exc)
+        # Drop Pydantic's chained ValidationError (`from None`) so raw inputs such as
+        # geolocation coordinates never leak into formatted exceptions or tracebacks.
         raise ClientProtocolError(
-            str(exc),
+            detail,
             client_message=client_message,
             field=field,
-        ) from exc
+        ) from None
 
 
 def serialize_client_msg(msg: ClientMsg) -> str:
+    if isinstance(msg, ClientLocation):
+        # Preserve explicit `lat: null, lng: null` required by ws_protocol.schema.json,
+        # while omitting `grantId` when unset so non-null coordinate frames stay schema-valid.
+        dumped = msg.model_dump(mode="json")
+        if dumped.get("grantId") is None:
+            dumped.pop("grantId", None)
+        return json.dumps(
+            dumped,
+            separators=(",", ":"),
+        )
     return json.dumps(
         msg.model_dump(mode="json", exclude_none=True),
         separators=(",", ":"),

@@ -24,6 +24,7 @@ const BANNED_TECHNICAL_TOKENS = [
   'everyday_banking_agent',
   'savings_agent',
   'mortgage_agent',
+  'rewards_agent',
   '16 kHz',
   'Worklet',
   'phase:',
@@ -89,6 +90,10 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
 
     expect(document.title).toBe('Cloudbank — Home')
     expect(screen.getByText('How can I help today, Chloe?')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'What local rewards are available?' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Help me plan a local high street walking itinerary.' }),
+    ).toBeInTheDocument()
     expect(screen.queryByTestId('active-specialist-pill')).toBeNull()
 
     const attributeStrings: string[] = []
@@ -549,5 +554,61 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     expect(responsiveToggle).toHaveAttribute('aria-pressed', 'true')
     expect(responsiveToggle).toHaveAccessibleName('Concierge chat')
     assertVisibleTextInAriaLabels()
+  })
+
+  it('displays Local Rewards specialist pill, renders scannable formatted bullets in chat, and shows Google Maps sources exclusively in the left-hand Rewards panel', async () => {
+    render(<App />)
+    const ws = sockets[sockets.length - 1]!
+    await act(async () => {
+      ws.open()
+      ws.deliver({ type: 'ready', sessionId: 'sess-rewards-panel' })
+    })
+
+    const elevenSources = [
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        title: `Local Venue ${idx + 1} on Google Maps`,
+        uri: `https://maps.google.com/?cid=70000000${idx + 1}`,
+        kind: 'place',
+      })),
+      {
+        title: 'Manchester weather on Google Search',
+        uri: 'https://www.google.com/search?q=weather+Manchester',
+        kind: 'weather',
+      },
+    ]
+
+    await act(async () => {
+      ws.deliver({ type: 'transcript', text: 'Weekend plan?', isFinal: true })
+      ws.deliver({
+        type: 'ui_state',
+        tier: 1,
+        state: {
+          seq: 1,
+          page: 'rewards',
+          rewards_view: 'itinerary',
+          rewards_city: 'Manchester',
+          maps_sources: elevenSources,
+        },
+      })
+      ws.deliver({
+        type: 'text',
+        partial: false,
+        text: 'Here is your Saturday plan:\n- Stop 1: Siop Shop (10% off coffee).\n- Stop 2: Frog Flowers (10% off bouquets).\n\nThis uses Google Maps data; source links are in the Rewards panel.',
+      })
+      ws.deliver({ type: 'turn_complete', turnIndex: 1 })
+    })
+
+    expect(screen.getByTestId('active-specialist-pill')).toHaveTextContent('Local Rewards')
+    // Formatted bullets render inside the concierge message bubble
+    const formatted = screen.getByTestId('assistant-formatted-content')
+    expect(within(formatted).getAllByRole('listitem')).toHaveLength(2)
+
+    // Chat panel stays clean: Google Maps source links render ONLY in the left-hand Rewards panel
+    expect(screen.queryByTestId('maps-sources-block')).toBeNull()
+    const rewardsSources = screen.getByTestId('rewards-page-maps-sources')
+    expect(within(rewardsSources).getAllByRole('link')).toHaveLength(11)
+    expect(
+      within(rewardsSources).getByRole('link', { name: /Manchester weather on Google Search/i }),
+    ).toHaveAttribute('href', 'https://www.google.com/search?q=weather+Manchester')
   })
 })

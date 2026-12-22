@@ -305,3 +305,47 @@ def test_vendor_matching_and_calendar_date_parity_vectors(
             assert d_ns["_parse_demo_date"]() == expected_tuple, (
                 f"{ctrl_name}:{date_case['id']}"
             )
+
+
+def test_rewards_offer_summary_and_itinerary_parity_vectors(
+    parity_vectors: dict[str, Any],
+    struct_fixtures: dict[str, dict[str, Any]],
+) -> None:
+    """Assert multi-reward savings, badges, separated cashback/discount summaries, and itinerary selection."""
+    state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns = load_controller_namespace("assist_rewards", state)
+    rv = parity_vectors["rewards_offer_vectors"]
+
+    for case in rv["saving_and_badge_cases"]:
+        merchant = case["merchant"]
+        assert ns["_merchant_saving_pence"](merchant) == case["expected_saving_pence"], case["id"]
+        assert ns["_merchant_badge"](merchant) == case["expected_badge"], case["id"]
+
+    for case in rv["catalogue_summary_cases"]:
+        assert (
+            ns["_catalogue_header_summary"](case["merchants"], case["catalog_mode"])
+            == case["expected_header"]
+        ), case["id"]
+
+    for case in rv["coord_3dp_vectors"]:
+        raw_val = float(case["raw"])
+        assert ns["_quantize_coord_3dp"](raw_val) == case["expected_float"], case["id"]
+        assert ns["_format_coord_3dp"](raw_val) == case["expected_str"], case["id"]
+
+    itinerary_pool = rv["itinerary_pool"]
+    for case in rv["itinerary_selection_cases"]:
+        planned = ns["_select_itinerary_plan"](
+            case["city_slug"],
+            case["selected_categories"],
+            case["day_key"],
+            prioritized_ids=case["prioritized_ids"],
+            merchants=itinerary_pool,
+            origin_lat=case.get("origin_lat"),
+            origin_lng=case.get("origin_lng"),
+            day_parts=case.get("day_parts"),
+            target_stops=int(case.get("target_stops") or 0),
+            locked_ids=case.get("locked_ids"),
+            explicit_include_ids=case.get("explicit_include_ids"),
+        )
+        assert [m["id"] for m, _ in planned] == case["expected_ids"], case["id"]
+        assert [role for _, role in planned] == case["expected_roles"], case["id"]

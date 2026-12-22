@@ -50,6 +50,11 @@
         "lastUiSeq": {
           "type": ["integer", "null"],
           "minimum": 0
+        },
+        "clientVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
         }
       }
     },
@@ -95,12 +100,58 @@
         }
       }
     },
+    "ClientLocation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "lat", "lng"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "location"
+        },
+        "lat": {
+          "type": ["number", "null"],
+          "minimum": -90,
+          "maximum": 90
+        },
+        "lng": {
+          "type": ["number", "null"],
+          "minimum": -180,
+          "maximum": 180
+        },
+        "resetOverride": {
+          "type": "boolean"
+        },
+        "grantId": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 1000000
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "lat": { "type": "number", "minimum": -90, "maximum": 90 },
+            "lng": { "type": "number", "minimum": -180, "maximum": 180 },
+            "grantId": { "type": "integer", "minimum": 1, "maximum": 1000000 }
+          }
+        },
+        {
+          "properties": {
+            "lat": { "type": "null" },
+            "lng": { "type": "null" },
+            "grantId": { "type": "null" }
+          }
+        }
+      ]
+    },
     "ClientMsg": {
       "description": "Discriminated union of inbound browser-to-proxy WebSocket messages.",
       "oneOf": [
         { "$ref": "#/definitions/ClientStart" },
         { "$ref": "#/definitions/ClientAudio" },
         { "$ref": "#/definitions/ClientText" },
+        { "$ref": "#/definitions/ClientLocation" },
         { "$ref": "#/definitions/ClientStop" }
       ]
     },

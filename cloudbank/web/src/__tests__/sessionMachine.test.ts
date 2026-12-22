@@ -614,4 +614,853 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       'Your KFC Bristol charge was confirmed.',
     )
   })
+
+  it('infers rewards_agent, delivers maps_sources in latestUiState across Tiers 1-3, and suppresses duplicate seq', () => {
+    const ready = connectedReadyState('sess-rewards')
+    const placeSource = {
+      title: 'Venue on Google Maps',
+      uri: 'https://maps.google.com/?cid=1234567890',
+      kind: 'place' as const,
+    }
+    const weatherSource = {
+      title: 'Weather on Google Search',
+      uri: 'https://www.google.com/search?q=weather+Manchester',
+      kind: 'weather' as const,
+    }
+
+    // 1. Tier 1 ui_state switches activeAgentName to rewards_agent and emits APPLY_UI_STATE with maps_sources
+    const tier1Early = step(
+      ready,
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'Offers nearby?' },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: {
+          type: 'ui_state',
+          tier: 1,
+          state: { seq: 1, page: 'rewards', maps_sources: [placeSource] },
+        },
+      },
+    )
+    expect(tier1Early.state.activeAgentName).toBe('rewards_agent')
+    expect(tier1Early.state.latestUiState?.maps_sources).toEqual([placeSource])
+    expect(tier1Early.effects).toContainEqual({
+      type: 'APPLY_UI_STATE',
+      tier: 1,
+      state: { seq: 1, page: 'rewards', maps_sources: [placeSource] },
+    })
+
+    const tier1WithText = step(
+      tier1Early.state,
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Here are offers nearby.', partial: false },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 1 } },
+    ).state
+    expect(tier1WithText.turns[1]?.text).toBe('Here are offers nearby.')
+
+    // 2. Tier 2 ui_state updates latestUiState with multiple sources (places + weather)
+    const tier2AfterNonPartial = step(
+      tier1WithText,
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'Weekend plan?' },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Here is a weekend itinerary.', partial: false },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: {
+          type: 'ui_state',
+          tier: 2,
+          state: {
+            seq: 2,
+            page: 'rewards',
+            rewards_view: 'itinerary',
+            maps_sources: [placeSource, weatherSource],
+          },
+        },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 2 } },
+    ).state
+    expect(tier2AfterNonPartial.latestUiState?.maps_sources).toEqual([placeSource, weatherSource])
+
+    // 3. Tier 3 arrives on turnCompleted after text -> updates latestUiState cleanly
+    const tier3Late = step(
+      tier2AfterNonPartial,
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'Florists?' },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Here are florists.', partial: true },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: {
+          type: 'ui_state',
+          tier: 3,
+          state: { seq: 3, page: 'rewards', maps_sources: [placeSource] },
+        },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 3 } },
+    ).state
+    expect(tier3Late.latestUiState?.maps_sources).toEqual([placeSource])
+    expect(tier3Late.latestUiTier).toBe(3)
+
+    // 4. Duplicate seq (seq 3 replayed) is ignored and emits zero APPLY_UI_STATE effects
+    const dupRes = step(tier3Late, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: {
+        type: 'ui_state',
+        tier: 2,
+        state: { seq: 3, page: 'rewards', maps_sources: [placeSource, weatherSource] },
+      },
+    })
+    expect(dupRes.effects.filter((e) => e.type === 'APPLY_UI_STATE')).toEqual([])
+    expect(dupRes.state.seenUiSeqKey.maxSeq).toBe(3)
+    expect(dupRes.state.latestUiState?.maps_sources).toEqual([placeSource])
+
+    // 5. Fresh seq 4 followed by interrupt advances maxSeq cleanly
+    const interrupted = step(
+      dupRes.state,
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'Interrupted turn' },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: {
+          type: 'ui_state',
+          tier: 1,
+          state: { seq: 4, page: 'rewards', maps_sources: [placeSource] },
+        },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'interrupt' } },
+    ).state
+    expect(interrupted.seenUiSeqKey.maxSeq).toBe(4)
+  })
+
+  it('preserves bounded boundary newlines across split streaming deltas, cumulative replacements, numeric continuations, and turn resets', () => {
+    const ready = connectedReadyState('sess-stream-breaks')
+
+    // Leading newline-only delta outside an active turn creates zero blank turns
+    const afterLeadingBlank = step(ready, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'text', text: '\n\n', partial: true },
+    }).state
+    expect(afterLeadingBlank.turns).toHaveLength(0)
+
+    // Split deltas with leading newlines + standalone newline-only break delta merge cleanly
+    const splitTurn = step(
+      afterLeadingBlank,
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'text', text: 'Offers:', partial: true } },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: '\n- Venue A.', partial: true },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: '\n- Venue B.', partial: true },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'text', text: '\n\n\n', partial: true } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'text', text: 'Next?', partial: false } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 1 } },
+    ).state
+    expect(splitTurn.turns).toHaveLength(1)
+    expect(splitTurn.turns[0]?.text).toBe('Offers:\n- Venue A.\n- Venue B.\n\nNext?')
+
+    // Cumulative partial frames with trailing newlines replace cleanly without duplicating breaks
+    const cumulativeTurn = step(
+      splitTurn,
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Plan:\n', partial: true },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Plan:\n- Stop 1.', partial: true },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Plan:\n- Stop 1.\n- Stop 2.', partial: false },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 2 } },
+    ).state
+    expect(cumulativeTurn.turns).toHaveLength(2)
+    expect(cumulativeTurn.turns[1]?.text).toBe('Plan:\n- Stop 1.\n- Stop 2.')
+
+    // Numeric continuation without newlines stays unspaced; trailing newline trims cleanly on interrupt
+    const numericTurn = step(
+      cumulativeTurn,
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Save £8', partial: true },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: '.40\n\n', partial: true },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'interrupt' } },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: '\nFresh reply.', partial: false },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 3 } },
+    ).state
+    expect(numericTurn.turns[2]?.text).toBe('Save £8.40')
+    expect(numericTurn.turns[2]?.interrupted).toBe(true)
+    expect(numericTurn.turns[3]?.text).toBe('Fresh reply.')
+
+    // Split bullet list across GoAway -> verified same-ID ready resume preserves line breaks cleanly
+    const resumedSplit = step(
+      numericTurn,
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Offers:\n- A.', partial: true },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'go_away', sessionId: 'sess-stream-breaks' },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 2,
+        msg: { type: 'ready', sessionId: 'sess-stream-breaks' },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 2,
+        msg: { type: 'text', text: '\n- B.', partial: false },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 2, msg: { type: 'turn_complete', turnIndex: 4 } },
+    ).state
+    expect(resumedSplit.turns[4]?.text).toBe('Offers:\n- A.\n- B.')
+
+    // Even when pre-GoAway ends with "\n" and resumed delta starts with "\n", both items stay split
+    const resumedDoubleBreak = step(
+      resumedSplit,
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 2,
+        msg: { type: 'text', text: 'Offers:\n- A.\n', partial: true },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 2,
+        msg: { type: 'go_away', sessionId: 'sess-stream-breaks' },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 3,
+        msg: { type: 'ready', sessionId: 'sess-stream-breaks' },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 3,
+        msg: { type: 'text', text: '\n- B.', partial: false },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 3, msg: { type: 'turn_complete', turnIndex: 5 } },
+    ).state
+    expect(resumedDoubleBreak.turns[5]?.text).toBe('Offers:\n- A.\n\n- B.')
+  })
+
+  it('replays active location or pending revocation on verified same-session resume strictly BEFORE queued text', () => {
+    const ready = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-loc-order' } },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+    ).state
+
+    // GoAway -> clear while connecting -> submit text -> verified same-ID resume replays revoke BEFORE text
+    const queued = step(
+      ready,
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'go_away', sessionId: 'sess-loc-order' } },
+      { type: 'LOCATION_CLEARED' },
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'Show offers' },
+    )
+    expect(queued.state.locationStatus).toBe('revoked')
+    expect(queued.state.pendingLocationSync).toBe(true)
+
+    const onReady = reduceSessionMachine(queued.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: queued.state.connectionEpoch,
+      msg: { type: 'ready', sessionId: 'sess-loc-order' },
+    })
+    expect(onReady.effects[0]).toEqual({
+      type: 'SEND_CLIENT_LOCATION',
+      lat: null,
+      lng: null,
+    })
+    expect(onReady.effects[1]).toEqual({
+      type: 'SEND_CLIENT_TEXT',
+      text: 'Show offers',
+    })
+    expect(onReady.state.pendingLocationSync).toBe(false)
+
+    // Second verified resume of the same session idempotently replays revocation until superseded
+    const secondGoAway = reduceSessionMachine(onReady.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: onReady.state.connectionEpoch,
+      msg: { type: 'go_away', sessionId: 'sess-loc-order' },
+    })
+    const secondReady = reduceSessionMachine(secondGoAway.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: secondGoAway.state.connectionEpoch,
+      msg: { type: 'ready', sessionId: 'sess-loc-order' },
+    })
+    expect(secondReady.effects[0]).toEqual({
+      type: 'SEND_CLIENT_LOCATION',
+      lat: null,
+      lng: null,
+    })
+  })
+
+  it('treats MIC_DENIED with live session as connected for revoke and flushes LOCATION_SYNC_FAILED before next text or capture (F1)', () => {
+    const micDeniedWithLoc = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-mic' } },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+      { type: 'PTT_PRESS' },
+      { type: 'MIC_DENIED' },
+    ).state
+    expect(micDeniedWithLoc.phase).toBe('error')
+    expect(micDeniedWithLoc.micDenied).toBe(true)
+    expect(micDeniedWithLoc.sessionId).toBe('sess-mic')
+
+    // Clearing in MIC_DENIED sends revoke immediately over the live socket
+    const cleared = reduceSessionMachine(micDeniedWithLoc, { type: 'LOCATION_CLEARED' })
+    expect(cleared.effects).toEqual([{ type: 'SEND_CLIENT_LOCATION', lat: null, lng: null }])
+
+    // If send fails on a closing socket, LOCATION_SYNC_FAILED marks pending so next text flushes revoke FIRST
+    const failed = reduceSessionMachine(cleared.state, { type: 'LOCATION_SYNC_FAILED' })
+    expect(failed.state.pendingLocationSync).toBe(true)
+
+    const textSubmit = reduceSessionMachine(failed.state, {
+      type: 'CLIENT_TEXT_SUBMIT',
+      text: 'Where are offers?',
+    })
+    expect(textSubmit.effects[0]).toEqual({
+      type: 'SEND_CLIENT_LOCATION',
+      lat: null,
+      lng: null,
+    })
+    expect(textSubmit.effects.find((e) => e.type === 'SEND_CLIENT_TEXT')).toEqual({
+      type: 'SEND_CLIENT_TEXT',
+      text: 'Where are offers?',
+    })
+
+    // Same for PTT_PRESS during agentSpeaking / thinking / ready when pendingLocationSync is true
+    const failedWhileSpeaking = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-ptt' } },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'AA==' } },
+      { type: 'LOCATION_CLEARED' },
+      { type: 'LOCATION_SYNC_FAILED' },
+    ).state
+    const bargeIn = reduceSessionMachine(failedWhileSpeaking, { type: 'PTT_PRESS' })
+    expect(bargeIn.effects[0]).toEqual({ type: 'SEND_CLIENT_LOCATION', lat: null, lng: null })
+    expect(bargeIn.effects.some((e) => e.type === 'START_MIC_CAPTURE')).toBe(true)
+  })
+
+  it('clears location consent on termination or replacement sessionId while supporting intentional pre-connect opt-in (F2)', () => {
+    const baseReady = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-1' } },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+    ).state
+
+    // 1. session_expired wipes consent; new session never replays old coords
+    const expired = reduceSessionMachine(baseReady, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'session_expired', message: 'Session paused.' },
+    }).state
+    expect(expired.locationStatus).toBe('unchanged')
+    expect(expired.locationCoords).toBeNull()
+    const afterExpiredReady = step(
+      expired,
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: expired.connectionEpoch + 1, msg: { type: 'ready', sessionId: 'sess-fresh' } },
+    )
+    expect(afterExpiredReady.effects.filter((e) => e.type === 'SEND_CLIENT_LOCATION')).toEqual([])
+
+    // 2. end (both immediate and drainingFarewell) wipes consent
+    const ended = reduceSessionMachine(baseReady, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'end' },
+    }).state
+    expect(ended.locationStatus).toBe('unchanged')
+    expect(ended.locationCoords).toBeNull()
+
+    const draining = step(
+      baseReady,
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'AA==' } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'end' } },
+    ).state
+    expect(draining.phase).toBe('drainingFarewell')
+    expect(draining.locationStatus).toBe('unchanged')
+
+    // 3. Replacement sessionId on ready clears prior session consent and never replays old coords
+    const goAway = reduceSessionMachine(baseReady, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'go_away', sessionId: 'sess-1' },
+    }).state
+    const replaced = reduceSessionMachine(goAway, {
+      type: 'SERVER_MESSAGE',
+      epoch: goAway.connectionEpoch,
+      msg: { type: 'ready', sessionId: 'sess-replacement' },
+    })
+    expect(replaced.state.locationStatus).toBe('unchanged')
+    expect(replaced.state.locationCoords).toBeNull()
+    expect(replaced.effects.filter((e) => e.type === 'SEND_CLIENT_LOCATION')).toEqual([])
+
+    // 4. Intentional new opt-in while connecting binds to the new sessionId and sends on ready
+    const optedInConnecting = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+    ).state
+    const onNewReady = reduceSessionMachine(optedInConnecting, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'ready', sessionId: 'sess-opt-in' },
+    })
+    expect(onNewReady.effects[0]).toEqual({
+      type: 'SEND_CLIENT_LOCATION',
+      lat: 53.4824,
+      lng: -2.2356,
+      resetOverride: true,
+      grantId: 1,
+    })
+    expect(onNewReady.state.locationSessionId).toBe('sess-opt-in')
+
+    // 5. Pre-connect opt-in followed by clear before any ready sends nothing
+    const clearedBeforeReady = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+      { type: 'LOCATION_CLEARED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-clean' } },
+    )
+    expect(clearedBeforeReady.state.locationStatus).toBe('unchanged')
+    expect(clearedBeforeReady.effects.filter((e) => e.type === 'SEND_CLIENT_LOCATION')).toEqual([])
+  })
+
+  it('clears locationRequestPending on GoAway/reconnect epoch changes (F3) and preserves seenUiSeqKey across verified split-response resume (F10)', () => {
+    const placeSource = {
+      title: 'Split Venue on Google Maps',
+      uri: 'https://maps.google.com/?cid=5555555555',
+      kind: 'place' as const,
+    }
+    const ready = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-split' } },
+    ).state
+
+    // Start geolocation request AND receive Tier 1 ui_state before GoAway interrupts the response
+    const midResponse = step(
+      ready,
+      { type: 'LOCATION_REQUEST_STARTED' },
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'Offers nearby?' },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: {
+          type: 'ui_state',
+          tier: 1,
+          state: { seq: 1, page: 'rewards', maps_sources: [placeSource] },
+        },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'go_away', sessionId: 'sess-split' } },
+    ).state
+    // F3: GoAway clears pending geolocation lock immediately
+    expect(midResponse.locationRequestPending).toBe(false)
+    expect(midResponse.seenUiSeqKey).toEqual({ sessionId: 'sess-split', maxSeq: 1 })
+
+    // F10: Verified same-session resume preserves seenUiSeqKey and delivers resumed text cleanly
+    const resumed = step(
+      midResponse,
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: midResponse.connectionEpoch,
+        msg: { type: 'ready', sessionId: 'sess-split' },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: midResponse.connectionEpoch,
+        msg: { type: 'text', text: 'Here are the offers nearby.', partial: false },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: midResponse.connectionEpoch,
+        msg: { type: 'turn_complete', turnIndex: 1 },
+      },
+    ).state
+    expect(resumed.turns[1]?.text).toBe('Here are the offers nearby.')
+    expect(resumed.seenUiSeqKey).toEqual({ sessionId: 'sess-split', maxSeq: 1 })
+  })
+
+  it('preserves resetOverride on LOCATION_SYNC_FAILED (F1), requeues suppressed text/capture cleanly (F2), bumps monotonic locationGrantId (F3), and handles continuous-mode GoAway attribution & text precedence (F5)', () => {
+    const ready = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-retry' } },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+    ).state
+    const grantA = ready.locationGrantId
+    expect(grantA).toBe(1)
+
+    // F1: Failed location send preserves resetOverride: true for the retry on same-ID resume
+    const syncFailed = reduceSessionMachine(ready, {
+      type: 'LOCATION_SYNC_FAILED',
+      resetOverride: true,
+    }).state
+    expect(syncFailed.pendingLocationSync).toBe(true)
+    expect(syncFailed.pendingLocationResetOverride).toBe(true)
+
+    // F2: Suppressed text during ready requeues pendingPostConnect and schedules same-ID reconnect without leaving thinking stuck
+    const suppressedText = reduceSessionMachine(syncFailed, {
+      type: 'LOCATION_SYNC_FAILED',
+      resetOverride: true,
+      suppressedAction: { kind: 'text', text: 'Offers near me?' },
+    })
+    expect(suppressedText.state.phase).toBe('connecting')
+    expect(suppressedText.state.resumeSessionId).toBe('sess-retry')
+    expect(suppressedText.state.pendingPostConnect).toEqual({
+      kind: 'text',
+      text: 'Offers near me?',
+    })
+    expect(suppressedText.effects.some((e) => e.type === 'CLEAR_THINKING_WATCHDOG')).toBe(true)
+    expect(suppressedText.effects.some((e) => e.type === 'SCHEDULE_RECONNECT')).toBe(true)
+
+    const onRecoveredReady = reduceSessionMachine(suppressedText.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: suppressedText.state.connectionEpoch,
+      msg: { type: 'ready', sessionId: 'sess-retry' },
+    })
+    expect(onRecoveredReady.effects[0]).toEqual({
+      type: 'SEND_CLIENT_LOCATION',
+      lat: 53.4824,
+      lng: -2.2356,
+      resetOverride: true,
+      grantId: 1,
+    })
+    expect(onRecoveredReady.effects[1]).toEqual({
+      type: 'SEND_CLIENT_TEXT',
+      text: 'Offers near me?',
+    })
+
+    // F3: Session expiry clears locationGrantId, and a new grant with identical coords gets a fresh grant ID
+    const afterExpiry = reduceSessionMachine(onRecoveredReady.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: onRecoveredReady.state.connectionEpoch,
+      msg: { type: 'session_expired', message: 'Expired' },
+    }).state
+    expect(afterExpiry.locationGrantId).toBeNull()
+    const freshSessionGrant = step(
+      afterExpiry,
+      { type: 'CONNECT_REQUESTED' },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: afterExpiry.connectionEpoch + 1,
+        msg: { type: 'ready', sessionId: 'sess-b' },
+      },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+    ).state
+    expect(freshSessionGrant.locationGrantId).toBeGreaterThan(grantA!)
+
+    // F5: Continuous mode Tier 1 -> GoAway -> same-ID ready rearms capture cleanly,
+    // while explicit queued text takes precedence over implicit continuous rearm
+    const contSource = {
+      title: 'Continuous Venue on Google Maps',
+      uri: 'https://maps.google.com/?cid=6666666666',
+      kind: 'place' as const,
+    }
+    const contMidResponse = step(
+      createInitialSessionState('chloe', 'continuous'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-cont' } },
+      { type: 'PTT_PRESS' },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: {
+          type: 'ui_state',
+          tier: 1,
+          state: { seq: 1, page: 'rewards', maps_sources: [contSource] },
+        },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'go_away', sessionId: 'sess-cont' } },
+    ).state
+    expect(contMidResponse.pendingPostConnect).toBeNull()
+    expect(contMidResponse.latestUiState?.maps_sources).toEqual([contSource])
+
+    const contResumed = step(
+      contMidResponse,
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: contMidResponse.connectionEpoch,
+        msg: { type: 'ready', sessionId: 'sess-cont' },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: contMidResponse.connectionEpoch,
+        msg: { type: 'text', text: 'Here are your continuous-mode offers.', partial: false },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: contMidResponse.connectionEpoch,
+        msg: { type: 'turn_complete', turnIndex: 1 },
+      },
+    ).state
+    expect(contResumed.phase).toBe('capturing')
+    expect(contResumed.turns[0]?.text).toBe('Here are your continuous-mode offers.')
+
+    // Explicit queued text during continuous-mode GoAway wins over implicit mic rearm
+    const contQueuedText = step(
+      contResumed,
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: contResumed.connectionEpoch,
+        msg: { type: 'go_away', sessionId: 'sess-cont' },
+      },
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'Switch to Leeds' },
+    ).state
+    const contTextReady = reduceSessionMachine(contQueuedText, {
+      type: 'SERVER_MESSAGE',
+      epoch: contQueuedText.connectionEpoch,
+      msg: { type: 'ready', sessionId: 'sess-cont' },
+    })
+    expect(contTextReady.state.phase).toBe('thinking')
+    expect(contTextReady.effects.some((e) => e.type === 'SEND_CLIENT_TEXT')).toBe(true)
+    expect(contTextReady.effects.some((e) => e.type === 'START_MIC_CAPTURE')).toBe(false)
+
+    // F1: Repeated LOCATION_SYNC_FAILED across ready -> retry caps at MAX_RESUME_ATTEMPTS and clears GPS consent
+    let loopState = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-cap' } },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+    ).state
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const failRes = reduceSessionMachine(loopState, {
+        type: 'LOCATION_SYNC_FAILED',
+        resetOverride: true,
+        suppressedAction: { kind: 'text', text: 'Retry' },
+      })
+      expect(failRes.state.phase).toBe('connecting')
+      expect(failRes.state.locationSyncAttempts).toBe(attempt)
+      expect(failRes.effects.some((e) => e.type === 'SCHEDULE_RECONNECT')).toBe(true)
+      // Server ready resets resumeAttempts, but locationSyncAttempts stays preserved until LOCATION_SYNC_SUCCEEDED!
+      loopState = reduceSessionMachine(failRes.state, {
+        type: 'SERVER_MESSAGE',
+        epoch: failRes.state.connectionEpoch,
+        msg: { type: 'ready', sessionId: 'sess-cap' },
+      }).state
+      expect(loopState.locationSyncAttempts).toBe(attempt)
+    }
+    const exhausted = reduceSessionMachine(loopState, {
+      type: 'LOCATION_SYNC_FAILED',
+      resetOverride: true,
+      suppressedAction: { kind: 'text', text: 'Retry' },
+    })
+    expect(exhausted.state.phase).toBe('error')
+    expect(exhausted.state.locationStatus).toBe('unchanged')
+    expect(exhausted.state.locationCoords).toBeNull()
+    expect(exhausted.state.locationGrantId).toBeNull()
+    expect(exhausted.effects.some((e) => e.type === 'SCHEDULE_RECONNECT')).toBe(false)
+    expect(exhausted.effects.some((e) => e.type === 'CLOSE_WS')).toBe(true)
+
+    // F2: GoAway emits STOP_MIC_CAPTURE so continuous audio cannot stream onto an unverified replacement socket
+    const goAwayWithMic = reduceSessionMachine(contResumed, {
+      type: 'SERVER_MESSAGE',
+      epoch: contResumed.connectionEpoch,
+      msg: { type: 'go_away', sessionId: 'sess-cont' },
+    })
+    expect(goAwayWithMic.effects.some((e) => e.type === 'STOP_MIC_CAPTURE')).toBe(true)
+  })
+
+  it('correlates browser ui_state strictly by rewards_location_grant_id, clears browser latestUiState across grant changes, and rejects stale browser frames on any page without mutating activeAgentName', () => {
+    const withGrantA = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-grant-corr' } },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+    )
+    expect(withGrantA.state.locationGrantId).toBe(1)
+    expect(withGrantA.effects.find((e) => e.type === 'SEND_CLIENT_LOCATION')).toEqual({
+      type: 'SEND_CLIENT_LOCATION',
+      lat: 53.4824,
+      lng: -2.2356,
+      resetOverride: true,
+      grantId: 1,
+    })
+
+    // 1. Apply browser Grant A payload carrying arrival leg + Maps sources, then verify same-grant resume preserves it
+    const appliedA = reduceSessionMachine(withGrantA.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: {
+        type: 'ui_state',
+        tier: 1,
+        state: {
+          seq: 1,
+          page: 'rewards',
+          rewards_area_label: 'Grant A Manchester',
+          rewards_location_source: 'browser',
+          rewards_location_grant_id: 1,
+          rewards_arrival_leg: {
+            to_id: 'manchester-unitom',
+            distance_meters: 90,
+            duration_minutes: 1,
+            distance_status: 'live',
+            encoded_polyline: '_p~iF~ps|U_ulLnnqC',
+          },
+          maps_sources: [
+            {
+              title: 'Grant A Route',
+              uri: 'https://maps.google.com/?cid=111',
+              kind: 'route',
+            },
+          ],
+        },
+      },
+    }).state
+    expect(appliedA.latestUiState?.rewards_arrival_leg?.to_id).toBe('manchester-unitom')
+
+    const resumedSameGrant = step(
+      appliedA,
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'go_away', sessionId: 'sess-grant-corr' } },
+      { type: 'SERVER_MESSAGE', epoch: 2, msg: { type: 'ready', sessionId: 'sess-grant-corr' } },
+    ).state
+    expect(resumedSameGrant.latestUiState?.rewards_arrival_leg?.to_id).toBe('manchester-unitom')
+
+    // 2. Clearing Grant A wipes browser-derived latestUiState/latestUiTier immediately; issuing Grant B
+    //    before any B response leaves latestUiState null (never retaining A's geometry/URLs).
+    const clearedA = reduceSessionMachine(resumedSameGrant, { type: 'LOCATION_CLEARED' }).state
+    expect(clearedA.latestUiState).toBeNull()
+    expect(clearedA.latestUiTier).toBeNull()
+
+    const withGrantB = reduceSessionMachine(clearedA, {
+      type: 'LOCATION_SET',
+      lat: 51.5128,
+      lng: -0.1322,
+      resetOverride: true,
+    }).state
+    expect(withGrantB.locationGrantId).toBe(2)
+    expect(withGrantB.latestUiState).toBeNull()
+    expect(withGrantB.latestUiTier).toBeNull()
+
+    // 3. Matching Grant B frame applies cleanly; then direct re-grant (Grant C) without explicit clear also wipes B's latestUiState
+    const appliedB = reduceSessionMachine(withGrantB, {
+      type: 'SERVER_MESSAGE',
+      epoch: 2,
+      msg: {
+        type: 'ui_state',
+        tier: 1,
+        state: {
+          seq: 2,
+          page: 'rewards',
+          rewards_area_label: 'Grant B London',
+          rewards_location_source: 'browser',
+          rewards_location_grant_id: 2,
+          rewards_arrival_leg: {
+            to_id: 'london-koya-soho',
+            distance_meters: 150,
+            duration_minutes: 2,
+            distance_status: 'live',
+            encoded_polyline: '_p~iF~ps|U_ulLnnqC',
+          },
+        },
+      },
+    })
+    expect(appliedB.effects.some((e) => e.type === 'APPLY_UI_STATE')).toBe(true)
+    expect(appliedB.state.latestUiState?.rewards_area_label).toBe('Grant B London')
+
+    // Replacement sessionId clears browser-derived latestUiState cleanly
+    const replacedSess = step(
+      appliedB.state,
+      { type: 'SERVER_MESSAGE', epoch: 2, msg: { type: 'go_away', sessionId: 'sess-grant-corr' } },
+      { type: 'SERVER_MESSAGE', epoch: 3, msg: { type: 'ready', sessionId: 'sess-replaced-new' } },
+    ).state
+    expect(replacedSess.latestUiState).toBeNull()
+    expect(replacedSess.latestUiTier).toBeNull()
+
+    // 4. Pivot to savings_agent, then send (a) stale browser-tagged `home` frame and (b) stale browser-tagged `rewards` frame:
+    //    BOTH must be suppressed, advance seenUiSeqKey, leave latestUiState on savings, and keep activeAgentName === 'savings_agent'!
+    const onSavings = reduceSessionMachine(appliedB.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: 2,
+      msg: {
+        type: 'ui_state',
+        tier: 1,
+        state: { seq: 3, page: 'savings', extra_monthly_pence: 4500 },
+      },
+    }).state
+    expect(onSavings.activeAgentName).toBe('savings_agent')
+
+    const staleBrowserHome = reduceSessionMachine(onSavings, {
+      type: 'SERVER_MESSAGE',
+      epoch: 2,
+      msg: {
+        type: 'ui_state',
+        tier: 1,
+        state: {
+          seq: 4,
+          page: 'home',
+          rewards_location_source: 'browser',
+          rewards_location_grant_id: 1,
+        },
+      },
+    })
+    expect(staleBrowserHome.effects.some((e) => e.type === 'APPLY_UI_STATE')).toBe(false)
+    expect(staleBrowserHome.state.seenUiSeqKey).toEqual({ sessionId: 'sess-grant-corr', maxSeq: 4 })
+    expect(staleBrowserHome.state.latestUiState?.page).toBe('savings')
+    expect(staleBrowserHome.state.activeAgentName).toBe('savings_agent')
+
+    const lateGrantARewards = reduceSessionMachine(staleBrowserHome.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: 2,
+      msg: {
+        type: 'ui_state',
+        tier: 1,
+        state: {
+          seq: 5,
+          page: 'rewards',
+          rewards_area_label: 'Late Grant A Manchester',
+          rewards_location_source: 'browser',
+          rewards_location_grant_id: 1,
+        },
+      },
+    })
+    expect(lateGrantARewards.effects.some((e) => e.type === 'APPLY_UI_STATE')).toBe(false)
+    expect(lateGrantARewards.state.seenUiSeqKey).toEqual({
+      sessionId: 'sess-grant-corr',
+      maxSeq: 5,
+    })
+    expect(lateGrantARewards.state.latestUiState?.page).toBe('savings')
+    expect(lateGrantARewards.state.activeAgentName).toBe('savings_agent')
+  })
 })

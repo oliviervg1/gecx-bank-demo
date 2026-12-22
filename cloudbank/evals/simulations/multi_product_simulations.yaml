@@ -482,3 +482,261 @@ evals:
     expectations:
       - "The assistant compares David's £1,493.42 monthly payment at 3.90% against the 2-year Fixed at 4.15% (£1,511.05 a month) and the 5-year Fixed at 3.75% (£1,482.91 a month) with an indicative-illustration note."
       - "The assistant reports David's Family Reserve Pot balance of £12,400 at 4.25% AER reaching the £18,000 target in 16 months (March 2028)."
+
+  # Public sample_demo catalogue simulations: filter or adapt for private partner_pilot catalogues.
+  - name: sim_chloe_local_rewards_nearby_and_source
+    tags:
+      - P0
+      - rewards
+      - google_maps
+      - sample_demo_only
+    max_turns: 8
+    use_tool_fakes: true
+    session_parameters:
+      persona_id: "chloe"
+      first_name: "Chloe"
+      demo_date: "2026-11-24"
+      time_of_day: "afternoon"
+      customer_snapshot:
+        user:
+          first_name: "Chloe"
+          last_name: "Williams"
+          age: 29
+          location: "Manchester, UK"
+          employment: "Product Manager"
+          email: "chloe.williams@example.com"
+          annual_income_pence: 5200000
+          goals:
+            - "Build a £10,000 Home Emergency Pot"
+            - "Trim recurring subscriptions and overpay the mortgage"
+        accounts:
+          current:
+            name: "Cloudbank Everyday Account"
+            sort_code: "00-00-99"
+            account_number_last4: "4821"
+            balance_pence: 425075
+            currency: "GBP"
+          savings:
+            name: "Cloudbank Easy Access Saver"
+            balance_pence: 485000
+            gross_rate_bps: 441
+            aer_bps: 450
+            monthly_contribution_pence: 20000
+            goal_name: "Home Emergency Pot"
+            goal_target_pence: 1000000
+          mortgage:
+            balance_pence: 21450000
+            address: "123 Forest Avenue, Manchester"
+            interest_rate_bps: 420
+            rate_type: "Fixed"
+            fixed_until: "2027-09-30"
+            term_remaining_months: 220
+            next_payment:
+              amount_pence: 139971
+              day_of_month: 1
+            annual_overpayment_allowance_pence: 2145000
+            overpaid_this_year_pence: 0
+            renewal_options:
+              - id: "fix-2yr"
+                label: "2-year Fixed"
+                term_years: 2
+                rate_bps: 389
+              - id: "fix-5yr"
+                label: "5-year Fixed"
+                term_years: 5
+                rate_bps: 374
+        transactions:
+          - { id: "txn-salary", month_offset: 0, day: 1, vendor: "Salary", category: "income", amount_pence: -320000 }
+          - { id: "txn-mortgage-01", month_offset: 0, day: 1, vendor: "Cloudbank Mortgage", category: "bills", amount_pence: 139971, is_subscription: true }
+          - { id: "txn-council-01", month_offset: 0, day: 3, vendor: "Manchester City Council", category: "bills", amount_pence: 16500, is_subscription: true }
+          - { id: "txn-tesco-01", month_offset: 0, day: 4, vendor: "Tesco", category: "groceries", amount_pence: 3850 }
+          - { id: "txn-pret-01", month_offset: 0, day: 5, vendor: "Pret a Manger", category: "coffee_shops", amount_pence: 495 }
+          - { id: "txn-northern-01", month_offset: 0, day: 6, vendor: "Northern Rail", category: "transport", amount_pence: 1420 }
+          - { id: "txn-deliveroo-01", month_offset: 0, day: 7, vendor: "Deliveroo", category: "eating_out", amount_pence: 2130 }
+          - { id: "txn-amazon-01", month_offset: 0, day: 8, vendor: "Amazon", category: "shopping", amount_pence: 2499 }
+          - { id: "txn-costa-01", month_offset: 0, day: 9, vendor: "Costa Coffee", category: "coffee_shops", amount_pence: 385 }
+          - { id: "txn-mns-01", month_offset: 0, day: 10, vendor: "M&S Food", category: "groceries", amount_pence: 2215 }
+          - { id: "txn-bills-elec-01", month_offset: 0, day: 11, vendor: "British Gas", category: "bills", amount_pence: 7820, is_subscription: true }
+          - { id: "txn-asda-01", month_offset: 0, day: 12, vendor: "Asda", category: "groceries", amount_pence: 4130 }
+          - { id: "txn-pret-02", month_offset: 0, day: 13, vendor: "Pret a Manger", category: "coffee_shops", amount_pence: 495 }
+          - { id: "txn-cinema-01", month_offset: 0, day: 14, vendor: "Odeon", category: "entertainment", amount_pence: 1250 }
+          - { id: "txn-bills-phone-01", month_offset: 0, day: 15, vendor: "EE", category: "bills", amount_pence: 3200, is_subscription: true }
+          - { id: "txn-tfl-01", month_offset: 0, day: 16, vendor: "TfGM Metrolink", category: "transport", amount_pence: 640 }
+          - { id: "txn-amazon-02", month_offset: 0, day: 17, vendor: "Amazon", category: "shopping", amount_pence: 1750 }
+          - { id: "txn-spotify-01", month_offset: 0, day: 18, vendor: "Spotify", category: "subscriptions", amount_pence: 1199, is_subscription: true }
+          - { id: "txn-tesco-02", month_offset: 0, day: 19, vendor: "Tesco", category: "groceries", amount_pence: 2985 }
+          - { id: "txn-deliveroo-02", month_offset: 0, day: 20, vendor: "Deliveroo", category: "eating_out", amount_pence: 1875 }
+          - { id: "txn-netflix", month_offset: 0, day: 21, vendor: "Netflix", category: "subscriptions", amount_pence: 4500, is_subscription: true, is_anomaly: true }
+          - { id: "txn-uber-01", month_offset: 0, day: 22, vendor: "Uber", category: "transport", amount_pence: 820 }
+          - { id: "txn-pret-03", month_offset: 0, day: 22, vendor: "Pret a Manger", category: "coffee_shops", amount_pence: 495 }
+          - { id: "txn-tesco-03", month_offset: 0, day: 23, vendor: "Tesco Express", category: "groceries", amount_pence: 1240 }
+          - { id: "txn-salary-2", month_offset: 1, day: 1, vendor: "Salary", category: "income", amount_pence: -320000 }
+          - { id: "txn-mortgage-02", month_offset: 1, day: 1, vendor: "Cloudbank Mortgage", category: "bills", amount_pence: 139971, is_subscription: true }
+          - { id: "txn-council-02", month_offset: 1, day: 3, vendor: "Manchester City Council", category: "bills", amount_pence: 16500, is_subscription: true }
+          - { id: "txn-tesco-04", month_offset: 1, day: 4, vendor: "Tesco", category: "groceries", amount_pence: 2840 }
+          - { id: "txn-pret-04", month_offset: 1, day: 5, vendor: "Pret a Manger", category: "coffee_shops", amount_pence: 495 }
+          - { id: "txn-northern-02", month_offset: 1, day: 7, vendor: "Northern Rail", category: "transport", amount_pence: 1420 }
+          - { id: "txn-deliveroo-03", month_offset: 1, day: 9, vendor: "Deliveroo", category: "eating_out", amount_pence: 1950 }
+          - { id: "txn-bills-elec-02", month_offset: 1, day: 11, vendor: "British Gas", category: "bills", amount_pence: 7820, is_subscription: true }
+          - { id: "txn-asda-02", month_offset: 1, day: 12, vendor: "Asda", category: "groceries", amount_pence: 4200 }
+          - { id: "txn-costa-02", month_offset: 1, day: 14, vendor: "Costa Coffee", category: "coffee_shops", amount_pence: 385 }
+          - { id: "txn-bills-phone-02", month_offset: 1, day: 15, vendor: "EE", category: "bills", amount_pence: 3200, is_subscription: true }
+          - { id: "txn-amazon-03", month_offset: 1, day: 16, vendor: "Amazon", category: "shopping", amount_pence: 3240 }
+          - { id: "txn-spotify-02", month_offset: 1, day: 18, vendor: "Spotify", category: "subscriptions", amount_pence: 1199, is_subscription: true }
+          - { id: "txn-cinema-02", month_offset: 1, day: 19, vendor: "Odeon", category: "entertainment", amount_pence: 1250 }
+          - { id: "txn-mns-02", month_offset: 1, day: 20, vendor: "M&S Food", category: "groceries", amount_pence: 1875 }
+          - { id: "txn-netflix-02", month_offset: 1, day: 21, vendor: "Netflix", category: "subscriptions", amount_pence: 1799, is_subscription: true }
+          - { id: "txn-deliveroo-04", month_offset: 1, day: 23, vendor: "Deliveroo", category: "eating_out", amount_pence: 1520 }
+          - { id: "txn-tfl-02", month_offset: 1, day: 24, vendor: "TfGM Metrolink", category: "transport", amount_pence: 640 }
+          - { id: "txn-tesco-05", month_offset: 1, day: 25, vendor: "Tesco", category: "groceries", amount_pence: 2410 }
+          - { id: "txn-uber-02", month_offset: 1, day: 26, vendor: "Uber", category: "transport", amount_pence: 940 }
+          - { id: "txn-pret-05", month_offset: 1, day: 27, vendor: "Pret a Manger", category: "coffee_shops", amount_pence: 495 }
+          - { id: "txn-salary-3", month_offset: 2, day: 1, vendor: "Salary", category: "income", amount_pence: -320000 }
+          - { id: "txn-mortgage-03", month_offset: 2, day: 1, vendor: "Cloudbank Mortgage", category: "bills", amount_pence: 139971, is_subscription: true }
+          - { id: "txn-council-03", month_offset: 2, day: 3, vendor: "Manchester City Council", category: "bills", amount_pence: 16500, is_subscription: true }
+          - { id: "txn-tesco-06", month_offset: 2, day: 5, vendor: "Tesco", category: "groceries", amount_pence: 2630 }
+          - { id: "txn-northern-03", month_offset: 2, day: 7, vendor: "Northern Rail", category: "transport", amount_pence: 1420 }
+          - { id: "txn-deliveroo-05", month_offset: 2, day: 9, vendor: "Deliveroo", category: "eating_out", amount_pence: 1840 }
+          - { id: "txn-bills-elec-03", month_offset: 2, day: 11, vendor: "British Gas", category: "bills", amount_pence: 7820, is_subscription: true }
+          - { id: "txn-asda-03", month_offset: 2, day: 13, vendor: "Asda", category: "groceries", amount_pence: 4520 }
+          - { id: "txn-bills-phone-03", month_offset: 2, day: 15, vendor: "EE", category: "bills", amount_pence: 3200, is_subscription: true }
+          - { id: "txn-amazon-04", month_offset: 2, day: 16, vendor: "Amazon", category: "shopping", amount_pence: 2495 }
+          - { id: "txn-spotify-03", month_offset: 2, day: 18, vendor: "Spotify", category: "subscriptions", amount_pence: 1199, is_subscription: true }
+          - { id: "txn-mns-03", month_offset: 2, day: 19, vendor: "M&S Food", category: "groceries", amount_pence: 1520 }
+          - { id: "txn-netflix-03", month_offset: 2, day: 21, vendor: "Netflix", category: "subscriptions", amount_pence: 1799, is_subscription: true }
+          - { id: "txn-costa-03", month_offset: 2, day: 22, vendor: "Costa Coffee", category: "coffee_shops", amount_pence: 385 }
+          - { id: "txn-deliveroo-06", month_offset: 2, day: 24, vendor: "Deliveroo", category: "eating_out", amount_pence: 1690 }
+          - { id: "txn-uber-03", month_offset: 2, day: 25, vendor: "Uber", category: "transport", amount_pence: 840 }
+          - { id: "txn-pret-06", month_offset: 2, day: 26, vendor: "Pret a Manger", category: "coffee_shops", amount_pence: 495 }
+          - { id: "txn-tesco-07", month_offset: 2, day: 27, vendor: "Tesco", category: "groceries", amount_pence: 2010 }
+    steps:
+      - goal: "Ask what local rewards are available, confirm Manchester when asked, choose cafes and independent shops, then ask to turn them into a walking itinerary and ask where the offers and hours come from."
+        success_criteria: "The assistant confirms location first, suggests local categories, presents matching Manchester offers with natural 12-hour opening hours and a Google Maps disclosure offering more details or a walking itinerary, builds a walking itinerary on request, and explains offer and Google Maps provenance."
+        response_guide: "Start by asking what local rewards are available, confirm you are in Manchester, pick cafes and independent shops, ask to turn them into a walking itinerary, then ask where the offers and hours come from, and say goodbye."
+        max_turns: 7
+    expectations:
+      - "The assistant confirms Chloe's area and category preferences before listing matching Manchester local offers with natural 12-hour opening hours and a Google Maps data disclosure."
+      - "The assistant builds a walking itinerary from the selected categories and explains that curated Cloudbank offers are paired with live Google Maps place, routing, and weather data."
+
+  # Public sample_demo catalogue simulation: filter or adapt for private partner_pilot catalogues.
+  - name: sim_sarah_weekend_high_street_champion_and_pivot
+    tags:
+      - P0
+      - rewards
+      - itinerary
+      - multi_product
+      - sample_demo_only
+    max_turns: 8
+    use_tool_fakes: true
+    session_parameters:
+      persona_id: "sarah"
+      first_name: "Sarah"
+      demo_date: "2026-11-24"
+      time_of_day: "evening"
+      customer_snapshot:
+        user:
+          first_name: "Sarah"
+          last_name: "Okonkwo"
+          age: 56
+          location: "Bristol, UK"
+          employment: "Head of Operations"
+          email: "sarah.okonkwo@example.com"
+          annual_income_pence: 9800000
+          goals:
+            - "Clear the mortgage before retirement"
+            - "Keep £25,000 emergency reserve topped up"
+        accounts:
+          current:
+            name: "Cloudbank Everyday Account"
+            sort_code: "00-00-99"
+            account_number_last4: "6612"
+            balance_pence: 934015
+            currency: "GBP"
+          savings:
+            name: "Cloudbank Premier Saver"
+            balance_pence: 2150000
+            gross_rate_bps: 441
+            aer_bps: 450
+            monthly_contribution_pence: 40000
+            goal_name: "Retirement Emergency Reserve"
+            goal_target_pence: 2500000
+          mortgage:
+            balance_pence: 9650000
+            address: "8 Cloudbank Mews, Bristol"
+            interest_rate_bps: 405
+            rate_type: "Fixed"
+            fixed_until: "2028-03-31"
+            term_remaining_months: 90
+            next_payment:
+              amount_pence: 124510
+              day_of_month: 2
+            annual_overpayment_allowance_pence: 965000
+            overpaid_this_year_pence: 600000
+            renewal_options:
+              - id: "fix-2yr"
+                label: "2-year Fixed"
+                term_years: 2
+                rate_bps: 389
+              - id: "fix-5yr"
+                label: "5-year Fixed"
+                term_years: 5
+                rate_bps: 374
+        transactions:
+          - { id: "txn-salary-s", month_offset: 0, day: 1, vendor: "Salary", category: "income", amount_pence: -610000 }
+          - { id: "txn-mortgage-s", month_offset: 0, day: 2, vendor: "Cloudbank Mortgage", category: "bills", amount_pence: 124510, is_subscription: true }
+          - { id: "txn-council-s", month_offset: 0, day: 4, vendor: "Bristol City Council", category: "bills", amount_pence: 21500, is_subscription: true }
+          - { id: "txn-boston", month_offset: 0, day: 5, vendor: "Boston Tea Party", category: "coffee_shops", amount_pence: 440 }
+          - { id: "txn-energy-s", month_offset: 0, day: 6, vendor: "OVO Energy", category: "bills", amount_pence: 11820, is_subscription: true }
+          - { id: "txn-ms-s", month_offset: 0, day: 7, vendor: "M&S Food", category: "groceries", amount_pence: 4210 }
+          - { id: "txn-firstbus", month_offset: 0, day: 8, vendor: "First Bus", category: "transport", amount_pence: 6200 }
+          - { id: "txn-waitrose", month_offset: 0, day: 10, vendor: "Waitrose", category: "groceries", amount_pence: 8840 }
+          - { id: "txn-broadband-s", month_offset: 0, day: 11, vendor: "BT", category: "bills", amount_pence: 5400, is_subscription: true }
+          - { id: "txn-rest-s", month_offset: 0, day: 12, vendor: "The Ox", category: "eating_out", amount_pence: 9600 }
+          - { id: "txn-fuel-s", month_offset: 0, day: 14, vendor: "Esso", category: "transport", amount_pence: 5830 }
+          - { id: "txn-nattrust", month_offset: 0, day: 16, vendor: "National Trust", category: "subscriptions", amount_pence: 750, is_subscription: true }
+          - { id: "txn-waitrose-2", month_offset: 0, day: 18, vendor: "Waitrose", category: "groceries", amount_pence: 9415 }
+          - { id: "txn-jl-s", month_offset: 0, day: 19, vendor: "John Lewis", category: "shopping", amount_pence: 14500 }
+          - { id: "txn-theatre", month_offset: 0, day: 20, vendor: "Bristol Old Vic", category: "entertainment", amount_pence: 7200 }
+          - { id: "txn-boston-2", month_offset: 0, day: 22, vendor: "Boston Tea Party", category: "coffee_shops", amount_pence: 880 }
+          - { id: "txn-insurance", month_offset: 0, day: 23, vendor: "Aviva Home Insurance", category: "subscriptions", amount_pence: 9600, is_subscription: true, is_anomaly: true }
+          - { id: "txn-salary-s-2", month_offset: 1, day: 1, vendor: "Salary", category: "income", amount_pence: -610000 }
+          - { id: "txn-mortgage-s-2", month_offset: 1, day: 2, vendor: "Cloudbank Mortgage", category: "bills", amount_pence: 124510, is_subscription: true }
+          - { id: "txn-council-s-2", month_offset: 1, day: 4, vendor: "Bristol City Council", category: "bills", amount_pence: 21500, is_subscription: true }
+          - { id: "txn-energy-s-2", month_offset: 1, day: 6, vendor: "OVO Energy", category: "bills", amount_pence: 11820, is_subscription: true }
+          - { id: "txn-firstbus-2", month_offset: 1, day: 8, vendor: "First Bus", category: "transport", amount_pence: 6200 }
+          - { id: "txn-ms-s2", month_offset: 1, day: 9, vendor: "M&S Food", category: "groceries", amount_pence: 3875 }
+          - { id: "txn-broadband-s-2", month_offset: 1, day: 11, vendor: "BT", category: "bills", amount_pence: 5400, is_subscription: true }
+          - { id: "txn-waitrose-3", month_offset: 1, day: 13, vendor: "Waitrose", category: "groceries", amount_pence: 9105 }
+          - { id: "txn-boston-3", month_offset: 1, day: 15, vendor: "Boston Tea Party", category: "coffee_shops", amount_pence: 440 }
+          - { id: "txn-nattrust-2", month_offset: 1, day: 16, vendor: "National Trust", category: "subscriptions", amount_pence: 750, is_subscription: true }
+          - { id: "txn-fuel-s2", month_offset: 1, day: 18, vendor: "Esso", category: "transport", amount_pence: 6175 }
+          - { id: "txn-rest-s2", month_offset: 1, day: 20, vendor: "The Ox", category: "eating_out", amount_pence: 8850 }
+          - { id: "txn-jl-s2", month_offset: 1, day: 21, vendor: "John Lewis", category: "shopping", amount_pence: 9840 }
+          - { id: "txn-insurance-2", month_offset: 1, day: 23, vendor: "Aviva Home Insurance", category: "subscriptions", amount_pence: 4800, is_subscription: true }
+          - { id: "txn-waitrose-4", month_offset: 1, day: 25, vendor: "Waitrose", category: "groceries", amount_pence: 8560 }
+          - { id: "txn-garden", month_offset: 1, day: 27, vendor: "Bristol Garden Centre", category: "shopping", amount_pence: 6720 }
+          - { id: "txn-salary-s-3", month_offset: 2, day: 1, vendor: "Salary", category: "income", amount_pence: -610000 }
+          - { id: "txn-mortgage-s-3", month_offset: 2, day: 2, vendor: "Cloudbank Mortgage", category: "bills", amount_pence: 124510, is_subscription: true }
+          - { id: "txn-council-s-3", month_offset: 2, day: 4, vendor: "Bristol City Council", category: "bills", amount_pence: 21500, is_subscription: true }
+          - { id: "txn-energy-s-3", month_offset: 2, day: 6, vendor: "OVO Energy", category: "bills", amount_pence: 11820, is_subscription: true }
+          - { id: "txn-firstbus-3", month_offset: 2, day: 8, vendor: "First Bus", category: "transport", amount_pence: 6200 }
+          - { id: "txn-broadband-s-3", month_offset: 2, day: 11, vendor: "BT", category: "bills", amount_pence: 5400, is_subscription: true }
+          - { id: "txn-ms-s3", month_offset: 2, day: 12, vendor: "M&S Food", category: "groceries", amount_pence: 4520 }
+          - { id: "txn-nattrust-3", month_offset: 2, day: 16, vendor: "National Trust", category: "subscriptions", amount_pence: 750, is_subscription: true }
+          - { id: "txn-waitrose-5", month_offset: 2, day: 18, vendor: "Waitrose", category: "groceries", amount_pence: 7990 }
+          - { id: "txn-boston-4", month_offset: 2, day: 20, vendor: "Boston Tea Party", category: "coffee_shops", amount_pence: 440 }
+          - { id: "txn-rest-s3", month_offset: 2, day: 22, vendor: "Pasta Loco", category: "eating_out", amount_pence: 5420 }
+          - { id: "txn-insurance-3", month_offset: 2, day: 23, vendor: "Aviva Home Insurance", category: "subscriptions", amount_pence: 4800, is_subscription: true }
+          - { id: "txn-gwr-s3", month_offset: 2, day: 24, vendor: "Great Western Railway", category: "transport", amount_pence: 11400 }
+          - { id: "txn-waitrose-6", month_offset: 2, day: 25, vendor: "Waitrose", category: "groceries", amount_pence: 9200 }
+          - { id: "txn-theatre-2", month_offset: 2, day: 26, vendor: "Bristol Old Vic", category: "entertainment", amount_pence: 6400 }
+          - { id: "txn-jl-s3", month_offset: 2, day: 27, vendor: "John Lewis", category: "shopping", amount_pence: 18500 }
+          - { id: "txn-fuel-s3", month_offset: 2, day: 28, vendor: "Esso", category: "transport", amount_pence: 6100 }
+    steps:
+      - goal: "Ask for a Saturday walking itinerary supporting local independent businesses in Bristol, confirm your area and categories if asked, then pivot to check your savings pot interest rate."
+        success_criteria: "The assistant presents an ordered Bristol walking itinerary with arrival and inter-stop walking times, natural 12-hour opening hours, Saturday weather, estimated combined savings, and Google Maps disclosure, then pivots seamlessly to report Sarah's 4.50% AER savings rate."
+        response_guide: "Ask to plan a Saturday walking itinerary supporting local businesses in Bristol across cafes, shops, and activities, confirm if prompted, then ask what interest rate your savings pot earns, and say goodbye once answered."
+        max_turns: 6
+    expectations:
+      - "The assistant builds an ordered Saturday walking itinerary in Bristol with walking times, natural 12-hour opening hours, Saturday weather, estimated savings, and a Google Maps data disclosure."
+      - "The assistant pivots cleanly to Savings and reports Sarah's Cloudbank Premier Saver rate of 4.50% AER (4.41% gross compounded monthly)."
