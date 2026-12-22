@@ -1,7 +1,88 @@
+import { spawn, type ChildProcess } from 'node:child_process'
+import { createServer } from 'node:net'
+import { fileURLToPath } from 'node:url'
 import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
 
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']
+const WEB_DIR = fileURLToPath(new URL('..', import.meta.url))
+const E2E_DIR = fileURLToPath(new URL('.', import.meta.url))
+
+function reserveLoopbackPort(): Promise<number> {
+  return new Promise((resolvePort, rejectPort) => {
+    const srv = createServer()
+    srv.once('error', rejectPort)
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address()
+      const port = typeof addr === 'object' && addr ? addr.port : 0
+      srv.close((err) => (err ? rejectPort(err) : resolvePort(port)))
+    })
+  })
+}
+
+async function waitForHttpReady(url: string, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const resp = await fetch(url)
+      if (resp.status < 500) return
+    } catch {
+      // Server still starting.
+    }
+    await new Promise((r) => setTimeout(r, 150))
+  }
+  throw new Error(`Timed out waiting for ${url}`)
+}
+
+async function waitForStdoutPrefix(
+  child: ChildProcess,
+  prefix: string,
+  timeoutMs = 15_000,
+): Promise<string> {
+  return new Promise((resolveLine, rejectLine) => {
+    let buffer = ''
+    let stderrBuf = ''
+    const timer = setTimeout(() => {
+      rejectLine(new Error(`Timed out waiting for '${prefix}' (stderr: ${stderrBuf})`))
+    }, timeoutMs)
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderrBuf += chunk.toString('utf-8')
+    })
+    child.stdout?.on('data', (chunk: Buffer) => {
+      buffer += chunk.toString('utf-8')
+      for (const line of buffer.split('\n')) {
+        if (line.startsWith(prefix)) {
+          clearTimeout(timer)
+          resolveLine(line.slice(prefix.length).trim())
+          return
+        }
+      }
+    })
+    child.once('exit', (code) => {
+      clearTimeout(timer)
+      rejectLine(new Error(`Process exited early with code ${code} (stderr: ${stderrBuf})`))
+    })
+  })
+}
+
+function stopChild(child: ChildProcess): Promise<void> {
+  return new Promise((resolveStop) => {
+    if (child.exitCode !== null || child.killed) {
+      resolveStop()
+      return
+    }
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      resolveStop()
+    }, 3_000)
+    child.once('exit', () => {
+      clearTimeout(timer)
+      resolveStop()
+    })
+    child.kill('SIGTERM')
+  })
+}
 
 async function waitForPageTransitionSettled(page: Page): Promise<void> {
   await expect
@@ -11,8 +92,18 @@ async function waitForPageTransitionSettled(page: Page): Promise<void> {
         if (!main) return false
         const heading = main.querySelector('h1')
         if (!heading) return false
-        const opacity = Number.parseFloat(window.getComputedStyle(heading).opacity)
-        return Number.isFinite(opacity) && opacity >= 0.99
+        // CSS opacity is non-inherited; walk ancestors so a mid-fade .cb-page-transition
+        // wrapper does not lower effective text contrast during axe-core scans.
+        for (let el: HTMLElement | null = heading; el !== null; el = el.parentElement) {
+          const opacity = Number.parseFloat(window.getComputedStyle(el).opacity)
+          if (!Number.isFinite(opacity) || opacity < 0.99) return false
+        }
+        const transitions = Array.from(document.querySelectorAll<HTMLElement>('.cb-page-transition'))
+        return transitions.every((el) => {
+          const opacity = Number.parseFloat(window.getComputedStyle(el).opacity)
+          if (!Number.isFinite(opacity) || opacity < 0.99) return false
+          return el.getAnimations().every((anim) => anim.playState !== 'running')
+        })
       }),
     )
     .toBe(true)
@@ -764,5 +855,207 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
 
     expect(cspViolations).toEqual([])
     expect(cspConsoleErrors).toEqual([])
+  })
+
+  test('proxies /api/auth/ping in both local and token-only Vite preview with zero false session-expired prompt on pre-ready WS disconnect', async ({
+    page,
+    request,
+  }) => {
+    // 1. Local mode (default Vite preview + loopback proxy, no PROXY_AUTH_TOKEN)
+    const pingResp = await request.get('/api/auth/ping', {
+      headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    })
+    expect(pingResp.status()).toBe(200)
+    expect(pingResp.headers()['cache-control']).toBe('no-store')
+    await expect(pingResp.json()).resolves.toEqual({ authenticated: true, auth_mode: 'local' })
+
+    const localPingUrl = pingResp.url()
+    const localPings: Array<{ authenticated: boolean; auth_mode: string }> = []
+    page.on('response', async (resp) => {
+      if (resp.url() === localPingUrl && resp.status() === 200) {
+        try {
+          localPings.push((await resp.json()) as { authenticated: boolean; auth_mode: string })
+        } catch {
+          // Ignore response body errors if page closed.
+        }
+      }
+    })
+    await page.routeWebSocket('**/ws/agent', (ws) => {
+      ws.close()
+    })
+
+    await page.goto('/')
+    // Await BOTH the initial mount ping AND the post-close pre-ready disconnect ping
+    await expect.poll(() => localPings.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(2)
+    expect(localPings.every((p) => p.authenticated && p.auth_mode === 'local')).toBe(true)
+
+    await expect(page.getByTestId('concierge-unavailable-state')).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByTestId('concierge-unavailable-state')).toContainText(
+      'Concierge connection unavailable',
+    )
+    await expect(page.getByTestId('concierge-unavailable-state')).not.toContainText(
+      'Session expired',
+    )
+    await expect(
+      page.getByTestId('concierge-unavailable-state').getByRole('button', { name: 'Reconnect' }),
+    ).toBeVisible()
+    await expect(page.getByTestId('iap-signout-link')).toHaveCount(0)
+
+    // 2. Token-only mode: isolated proxy + Vite preview with server-side injected PROXY_AUTH_TOKEN
+    const tokenProxyPort = await reserveLoopbackPort()
+    const tokenWebPort = await reserveLoopbackPort()
+    const syntheticToken = 'e2e-synthetic-proxy-token-9876'
+    const cleanEnv = Object.fromEntries(
+      Object.entries(process.env).filter(
+        (entry): entry is [string, string] =>
+          typeof entry[1] === 'string' && !entry[0].startsWith('PROXY_'),
+      ),
+    )
+
+    const tokenProxy = spawn(
+      'uv',
+      ['--directory', '../proxy', 'run', '--locked', 'python', `${E2E_DIR}/fake_bidi_server.py`],
+      {
+        cwd: WEB_DIR,
+        env: {
+          ...cleanEnv,
+          CLOUDBANK_E2E_PROXY_PORT: String(tokenProxyPort),
+          CLOUDBANK_E2E_WEB_PORT: String(tokenWebPort),
+          PROXY_AUTH_TOKEN: syntheticToken,
+        },
+        stdio: 'pipe',
+      },
+    )
+    const tokenPreview = spawn(
+      './node_modules/.bin/vite',
+      ['preview', '--host', '127.0.0.1', '--port', String(tokenWebPort), '--strictPort'],
+      {
+        cwd: WEB_DIR,
+        env: {
+          ...cleanEnv,
+          VITE_PROXY_TARGET: `ws://127.0.0.1:${tokenProxyPort}`,
+          PROXY_AUTH_TOKEN: syntheticToken,
+        },
+        stdio: 'pipe',
+      },
+    )
+
+    try {
+      await waitForHttpReady(`http://127.0.0.1:${tokenProxyPort}/health`)
+      await waitForHttpReady(`http://127.0.0.1:${tokenWebPort}/`)
+
+      // Direct unauthenticated request to token-mode proxy MUST fail with 401
+      const directResp = await request.get(`http://127.0.0.1:${tokenProxyPort}/api/auth/ping`, {
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      })
+      expect(directResp.status()).toBe(401)
+
+      // Headerless request via Vite preview MUST succeed with auth_mode="token" (Vite injected x-proxy-token)
+      const proxiedResp = await request.get(`http://127.0.0.1:${tokenWebPort}/api/auth/ping`, {
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      })
+      expect(proxiedResp.status()).toBe(200)
+      await expect(proxiedResp.json()).resolves.toEqual({
+        authenticated: true,
+        auth_mode: 'token',
+      })
+
+      const tokenPings: Array<{ authenticated: boolean; auth_mode: string }> = []
+      page.on('response', async (resp) => {
+        if (
+          resp.url().startsWith(`http://127.0.0.1:${tokenWebPort}/api/auth/ping`) &&
+          resp.status() === 200
+        ) {
+          try {
+            tokenPings.push((await resp.json()) as { authenticated: boolean; auth_mode: string })
+          } catch {
+            // Ignore response body errors if page closed.
+          }
+        }
+      })
+
+      await page.goto(`http://127.0.0.1:${tokenWebPort}/`)
+      await expect.poll(() => tokenPings.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(2)
+      expect(tokenPings.every((p) => p.authenticated && p.auth_mode === 'token')).toBe(true)
+      await expect(page.getByTestId('concierge-unavailable-state')).toContainText(
+        'Concierge connection unavailable',
+      )
+      await expect(page.getByTestId('concierge-unavailable-state')).not.toContainText(
+        'Session expired',
+      )
+      await expect(page.getByTestId('iap-signout-link')).toHaveCount(0)
+    } finally {
+      await stopChild(tokenPreview)
+      await stopChild(tokenProxy)
+    }
+  })
+
+  test('renders real Step 1 GCIP 403 page, recovers via /?gcp-iap-mode=GCIP_SIGNOUT back to /, and passes axe-core with Sign out link', async ({
+    page,
+    request,
+  }) => {
+    const cleanEnv = Object.fromEntries(
+      Object.entries(process.env).filter(
+        (entry): entry is [string, string] =>
+          typeof entry[1] === 'string' && !entry[0].startsWith('PROXY_'),
+      ),
+    )
+    const harness = spawn(
+      'uv',
+      ['--directory', '../proxy', 'run', '--locked', 'python', `${E2E_DIR}/gcip_e2e_harness.py`],
+      {
+        cwd: WEB_DIR,
+        env: cleanEnv,
+        stdio: 'pipe',
+      },
+    )
+
+    try {
+      const origin = await waitForStdoutPrefix(harness, 'READY ')
+
+      // 1. Denied user hits the REAL Step 1 proxy -> receives real 403 HTML + recovery link
+      const deniedResp = await page.goto(`${origin}/`)
+      expect(deniedResp?.status()).toBe(403)
+      expect(deniedResp?.headers()['cache-control']).toBe('no-store')
+      await expect(page.getByRole('heading', { name: 'Access not authorized' })).toBeVisible()
+      const switchLink = page.getByRole('link', { name: 'Sign out and switch account' })
+      await expect(switchLink).toHaveAttribute('href', '/?gcp-iap-mode=GCIP_SIGNOUT')
+
+      // Still-denied browser reloading `/` MUST continue receiving 403 (never loads Cloudbank)
+      const stillDenied = await page.goto(`${origin}/`)
+      expect(stillDenied?.status()).toBe(403)
+      await expect(page.getByRole('heading', { name: 'Access not authorized' })).toBeVisible()
+
+      // 2. Click the real Step 1 recovery link -> IAP edge shim handles /?gcp-iap-mode=GCIP_SIGNOUT
+      //    and redirects cleanly back to `/` as the allowlisted user.
+      const pingAfterRecovery = page.waitForResponse(
+        (resp) => new URL(resp.url()).pathname === '/api/auth/ping' && resp.status() === 200,
+      )
+      await switchLink.click()
+      await page.waitForURL(`${origin}/`)
+      expect(new URL(page.url()).pathname).toBe('/')
+      expect(new URL(page.url()).search).toBe('')
+
+      const simState = await request.get(`${origin}/__sim_state`)
+      await expect(simState.json()).resolves.toEqual({ signout_transitions: 1 })
+
+      const pingResp = await pingAfterRecovery
+      await expect(pingResp.json()).resolves.toEqual({ authenticated: true, auth_mode: 'gcip' })
+      await expect(page).toHaveTitle('Cloudbank — Home')
+
+      // 3. Hosted GCIP mode renders real Sign out link in desktop and mobile views with 0 axe violations
+      const desktopSignOut = page.getByTestId('iap-signout-link')
+      await expect(desktopSignOut).toBeVisible()
+      await expect(desktopSignOut).toHaveAttribute('href', '/?gcp-iap-mode=GCIP_SIGNOUT')
+      await expectZeroAxeViolations(page, 'Hosted GCIP Desktop Header with Sign Out')
+
+      await page.goto(`${origin}/?layout=mobile`)
+      const mobileSignOut = page.getByTestId('iap-signout-link')
+      await expect(mobileSignOut).toBeVisible()
+      await expect(mobileSignOut).toHaveAttribute('href', '/?gcp-iap-mode=GCIP_SIGNOUT')
+      await expectZeroAxeViolations(page, 'Hosted GCIP Mobile Bar with Sign Out')
+    } finally {
+      await stopChild(harness)
+    }
   })
 })

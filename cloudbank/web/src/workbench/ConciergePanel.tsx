@@ -10,6 +10,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { useAgent } from '../agent/AgentProvider'
+import { IapSignOutLink } from '../components/IapSignOutLink'
 import {
   MAX_CLIENT_TEXT_CHARS,
   type ServerSearchSuggestionsMsg,
@@ -502,14 +503,19 @@ export function ConciergePanel({ headingLevel = 'h2' }: ConciergePanelProps = {}
                   ? 'Your sign-in session has expired. Reload the page to sign in again.'
                   : "We couldn't reach the concierge. Select Reconnect to try again."}
               </p>
-              <button
-                type="button"
-                onClick={isAuthExpired ? handleReloadPage : agent.reconnect}
-                className="mt-4 min-h-9 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-brand-border-strong bg-[#faf9f6] text-[0.8125rem] font-semibold text-brand-green hover:border-brand-green transition-colors"
-              >
-                <RefreshCw size={14} aria-hidden="true" />
-                <span>{isAuthExpired ? 'Reload page' : 'Reconnect'}</span>
-              </button>
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={isAuthExpired ? handleReloadPage : agent.reconnect}
+                  className="min-h-9 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-brand-border-strong bg-[#faf9f6] text-[0.8125rem] font-semibold text-brand-green hover:border-brand-green transition-colors"
+                >
+                  <RefreshCw size={14} aria-hidden="true" />
+                  <span>{isAuthExpired ? 'Reload page' : 'Reconnect'}</span>
+                </button>
+                {isAuthExpired && (
+                  <IapSignOutLink testId="auth-expired-signout-link" variant="banner" />
+                )}
+              </div>
             </div>
           ) : agent.phase === 'paused' ? (
             <div
@@ -651,13 +657,18 @@ export function ConciergePanel({ headingLevel = 'h2' }: ConciergePanelProps = {}
                       ? 'Your sign-in session has expired. Reload the page to continue.'
                       : "We couldn't reach the concierge. Select Reconnect to continue."}
                   </span>
-                  <button
-                    type="button"
-                    onClick={isAuthExpired ? handleReloadPage : agent.reconnect}
-                    className="min-h-8 px-2 font-semibold text-brand-green hover:underline shrink-0"
-                  >
-                    {isAuthExpired ? 'Reload page' : 'Reconnect'}
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={isAuthExpired ? handleReloadPage : agent.reconnect}
+                      className="min-h-8 px-2 font-semibold text-brand-green hover:underline"
+                    >
+                      {isAuthExpired ? 'Reload page' : 'Reconnect'}
+                    </button>
+                    {isAuthExpired && (
+                      <IapSignOutLink testId="auth-expired-signout-link" variant="inline" />
+                    )}
+                  </div>
                 </div>
               )
             )}

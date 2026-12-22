@@ -37,7 +37,7 @@ docs/
 2. [Tool-First Architecture Guide](architecture/tool_first_architecture_guide.md): Silent `target_agent` transfers, server-owned `customer_snapshot`, integer `half_up` math, and allowlisted `search_help` wrapping.
 3. [Bidi UI Sync & Session Runtime](architecture/bidi_ui_sync_and_session_runtime.md): Three-tier `ui_view_state` delivery (`BankingViewStateProvider`), bundled TypeScript `AudioWorklet`, mode-aware `sessionMachine.ts`, WCAG 2.1 AA `ConciergePanel`, and `locations/eu` live verification results.
 4. [Python Controller Specifications](tools/README.md): Deep-dive flowcharts, parameter schemas, and function-symbol references for every tool.
-5. [Developer Workflow & CI/CD Guide](guides/developer_workflow_and_cicd_guide.md): Running `make check` and `make e2e`, `sync_shared.py`, `manage_app.py`, `./push.sh --yes`, and SHA-pinned GitHub Actions.
+5. [Developer Workflow & CI/CD Guide](guides/developer_workflow_and_cicd_guide.md): Running `make check`, `make e2e`, and `make audit`, `sync_shared.py`, `manage_app.py`, `./push.sh --yes`, Cloud Run Direct IAP (`deploy_cloud_run.sh` in `iam` or `gcip` mode with `manage_gcip_users.py` and `cloudbank/auth_ui`), and SHA-pinned GitHub Actions.
 
 ### 3. Conversation Designers
 1. [Retail Banking Flows](architecture/banking_flows.md): Review the conversational steps, confirmation prompts, and safeguarding signposts.
@@ -61,6 +61,7 @@ docs/
 | **ERC** | Early Repayment Charge: a fee charged by UK mortgage lenders when a borrower overpays more than their annual fee-free overpayment allowance (typically 10% of the opening balance per year during a fixed-rate period). |
 | **Gross Rate** | The contractual nominal annual interest rate (`gross_rate_bps`) divided by 12 (`rate_bps / 120,000`) in Cloudbank's month-by-month compound savings simulator before tax. |
 | **Half-Up Rounding** | Standard financial integer rounding (`(n * 2 + d) // (2 * d)`) where exact `.5` pence fractions round up to the nearest penny identically in Python and TypeScript. |
+| **IAP External Identities (GCIP)** | [Identity-Aware Proxy External Identities](https://docs.cloud.google.com/iap/docs/external-identities) backed by a dedicated [Identity Platform multi-tenant](https://docs.cloud.google.com/identity-platform/docs/multi-tenancy) pool (`PROXY_IAP_AUTH_MODE=gcip`) and the standalone Firebase Hosting sign-in app (`cloudbank/auth_ui/`), allowing invited reviewers to authenticate with Email/Password or Google Sign-In without external Cloud IAM bindings. |
 | **LTV** | Loan-to-Value: the ratio of a mortgage loan to the property price (for example, an `85%` LTV mortgage requires a `15%` deposit). |
 | **MCP Toolset** | Model Context Protocol toolset (`McpToolset`) in CX Agent Studio. Cloudbank attaches Google's hosted Maps MCP endpoint (`https://mapstools.googleapis.com/mcp`) behind `assist_rewards` for live place lookup, street-level walking and driving routes, and local weather forecasts. |
 | **NAIVE Golden Evaluation** | A deterministic turn-by-turn CX Agent Studio (GECX) evaluation mode where each turn's tool calls, spoken expectations, and silent agent handoffs are asserted in chronological order without simulated persona improvisation. |

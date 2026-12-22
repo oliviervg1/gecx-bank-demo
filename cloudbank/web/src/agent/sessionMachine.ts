@@ -137,7 +137,7 @@ export type SessionEvent =
   | { type: 'LOCATION_REQUEST_FAILED'; message: string; permissionDenied?: boolean }
   | { type: 'SERVER_MESSAGE'; epoch: number; msg: ServerMsg }
   | { type: 'WS_CLOSED'; epoch: number; reason?: string }
-  | { type: 'AUTH_SESSION_EXPIRED' }
+  | { type: 'AUTH_SESSION_EXPIRED'; epoch?: number }
   | { type: 'RECONNECT_TIMER_FIRED'; epoch: number }
   | { type: 'PLAYER_DRAINED'; playbackEpoch: number }
   | { type: 'THINKING_WATCHDOG_FIRED'; epoch: number }
@@ -1522,6 +1522,9 @@ export function reduceSessionMachine(
     }
 
     case 'AUTH_SESSION_EXPIRED': {
+      if (event.epoch !== undefined && event.epoch !== state.connectionEpoch) {
+        return { state, effects: [] }
+      }
       if (
         state.phase !== 'connecting' &&
         !(state.phase === 'error' && state.sessionId === null)

@@ -489,13 +489,23 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     expect(screen.queryByTestId('mobile-concierge-drawer')).toBeNull()
   })
 
-  it('displays Session expired reload prompt when pre-ready WS close receives 401 from /health', async () => {
+  it('displays Session expired reload prompt and IAP sign-out link when pre-ready WS close receives 401 from /api/auth/ping', async () => {
     const origFetch = globalThis.fetch
     globalThis.fetch = vi
       .fn()
-      .mockResolvedValue({ status: 401, type: 'basic' } as Response) as unknown as typeof fetch
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        type: 'basic',
+        json: () => Promise.resolve({ authenticated: true, auth_mode: 'gcip' }),
+      } as Response)
+      .mockResolvedValue({ status: 401, ok: false, type: 'basic' } as Response) as unknown as typeof fetch
     try {
       render(<App />)
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
       const ws = sockets[sockets.length - 1]!
       await act(async () => {
         ws.close()
@@ -508,6 +518,10 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
       )
       expect(screen.getAllByRole('button', { name: 'Reload page' }).length).toBeGreaterThanOrEqual(
         1,
+      )
+      expect(screen.getByTestId('auth-expired-signout-link')).toHaveAttribute(
+        'href',
+        '/?gcp-iap-mode=GCIP_SIGNOUT',
       )
     } finally {
       globalThis.fetch = origFetch

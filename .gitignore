@@ -52,6 +52,12 @@ Thumbs.db
 
 # Local GCP deployment config & secrets
 cloudbank/gecx-config.json
+.firebase/
+.firebaserc
+cloudbank/auth_ui/firebase.json
+cloudbank/auth_ui/dist-ci/
+cloudbank/auth_ui/dist-ci-password-only/
+*.gcip-state.json
 .env
 .env.local
 .env.*.local

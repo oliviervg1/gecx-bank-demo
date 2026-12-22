@@ -45,6 +45,20 @@ export const PTT_MIC_IDLE_RELEASE_MS = 5_000
 
 export type ConnState = 'idle' | 'connecting' | 'ready' | 'error'
 export type MicState = 'idle' | 'listening' | 'held' | 'speaking' | 'muted'
+export type AuthMode = 'local' | 'token' | 'iam' | 'gcip'
+
+export function parseAuthMode(raw: unknown): AuthMode | null {
+  if (raw === 'local' || raw === 'token' || raw === 'iam' || raw === 'gcip') {
+    return raw
+  }
+  return null
+}
+
+export function getIapSignOutHref(authMode: AuthMode | null | undefined): string | null {
+  if (authMode === 'gcip') return '/?gcp-iap-mode=GCIP_SIGNOUT'
+  if (authMode === 'iam') return '/?gcp-iap-mode=CLEAR_LOGIN_COOKIE'
+  return null
+}
 
 export interface AgentContextValue {
   phase: SessionPhase
@@ -60,6 +74,7 @@ export interface AgentContextValue {
   errorMessage: string | null
   micDenied: boolean
   authExpired?: boolean
+  authMode?: AuthMode | null
   pushToTalk: boolean
   locationStatus?: LocationStatus
   locationCoords?: { lat: number; lng: number } | null
@@ -94,9 +109,14 @@ interface RuntimeCallbacks {
   invalidateLiveRewardsForLocationChange: () => void
 }
 
+interface RuntimeSnapshot {
+  machine: SessionMachineState
+  authMode: AuthMode | null
+}
+
 interface SessionRuntime {
   subscribe: (listener: () => void) => () => void
-  getSnapshot: () => SessionMachineState
+  getSnapshot: () => RuntimeSnapshot
   pushToTalk: boolean
   mount: () => () => void
   syncExternalConfig: (
@@ -172,6 +192,8 @@ function createSessionRuntime(
     initialPersona,
     pushToTalk ? 'ptt' : 'continuous',
   )
+  let authMode: AuthMode | null = null
+  let snapshot: RuntimeSnapshot = { machine: state, authMode }
   let demoDate = initialDemoDate
   let callbacks = initialCallbacks
   const listeners = new Set<() => void>()
@@ -188,9 +210,13 @@ function createSessionRuntime(
   let player: AudioPlayer | null = null
   let watchdogTimer: number | null = null
   let unmountTimer: number | null = null
-  let healthProbeAbort: AbortController | null = null
   let geoRequestSeq = 0
   let readyConnectionEpoch = -1
+  let authModeProbeAbort: AbortController | null = null
+  let authModeProbeStarted = false
+  let authModeReqSeq = 0
+  let lastAppliedAuthModeSeq = 0
+  let authExpiryProbeAbort: AbortController | null = null
   let isMounted = false
 
   // FIFO event queue eliminates re-entrant dispatch interleaving when synchronous
@@ -198,9 +224,18 @@ function createSessionRuntime(
   const eventQueue: SessionEvent[] = []
   let isDispatching = false
 
-  function notify() {
+  function updateSnapshotAndNotify() {
+    snapshot = { machine: state, authMode }
     for (const listener of listeners) {
       listener()
+    }
+  }
+
+  function applyValidatedAuthMode(mode: AuthMode, reqSeq: number) {
+    lastAppliedAuthModeSeq = reqSeq
+    if (mode !== authMode) {
+      authMode = mode
+      updateSnapshotAndNotify()
     }
   }
 
@@ -232,44 +267,102 @@ function createSessionRuntime(
     }
   }
 
-  function clearHealthProbe() {
-    if (healthProbeAbort !== null) {
-      healthProbeAbort.abort()
-      healthProbeAbort = null
+  function clearAuthModeProbe() {
+    if (authModeProbeAbort !== null) {
+      authModeProbeAbort.abort()
+      authModeProbeAbort = null
     }
   }
 
-  function probeAuthSessionExpiry() {
-    if (typeof fetch !== 'function') return
-    clearHealthProbe()
-    const ctrl = new AbortController()
-    healthProbeAbort = ctrl
-    void fetch('/health', {
+  function clearAuthExpiryProbe() {
+    if (authExpiryProbeAbort !== null) {
+      authExpiryProbeAbort.abort()
+      authExpiryProbeAbort = null
+    }
+  }
+
+  function fetchAuthPing(signal: AbortSignal): Promise<Response> {
+    return fetch('/api/auth/ping', {
       method: 'GET',
       headers: { 'X-Requested-With': 'XMLHttpRequest' },
       credentials: 'same-origin',
       redirect: 'manual',
       cache: 'no-store',
-      signal: ctrl.signal,
+      signal,
     })
-      .then((resp) => {
-        if (healthProbeAbort === ctrl) {
-          healthProbeAbort = null
+  }
+
+  async function applyAuthModeFromResponse(
+    resp: Response,
+    signal: AbortSignal,
+    reqSeq: number,
+  ): Promise<void> {
+    if (!resp.ok || typeof resp.json !== 'function') return
+    try {
+      const payload: unknown = await resp.json()
+      if (signal.aborted || !isMounted || reqSeq < lastAppliedAuthModeSeq) return
+      if (payload && typeof payload === 'object' && 'auth_mode' in payload) {
+        const parsed = parseAuthMode((payload as { auth_mode?: unknown }).auth_mode)
+        if (parsed !== null) {
+          applyValidatedAuthMode(parsed, reqSeq)
         }
+      }
+    } catch {
+      // Ignore non-JSON bodies cleanly.
+    }
+  }
+
+  function probeAuthModeOnMount() {
+    if (authModeProbeStarted || typeof fetch !== 'function') return
+    authModeProbeStarted = true
+    clearAuthModeProbe()
+    const ctrl = new AbortController()
+    const reqSeq = ++authModeReqSeq
+    authModeProbeAbort = ctrl
+    void (async () => {
+      try {
+        const resp = await fetchAuthPing(ctrl.signal)
+        if (ctrl.signal.aborted || !isMounted) return
+        await applyAuthModeFromResponse(resp, ctrl.signal, reqSeq)
+      } catch {
+        // Ignore transient startup probe errors.
+      } finally {
+        if (authModeProbeAbort === ctrl) {
+          authModeProbeAbort = null
+        }
+      }
+    })()
+  }
+
+  function probeAuthSessionExpiry(expectedEpoch: number) {
+    if (typeof fetch !== 'function') return
+    clearAuthExpiryProbe()
+    const ctrl = new AbortController()
+    const reqSeq = ++authModeReqSeq
+    authExpiryProbeAbort = ctrl
+    void (async () => {
+      try {
+        const resp = await fetchAuthPing(ctrl.signal)
         if (ctrl.signal.aborted || !isMounted) return
         if (
           resp.status === 401 ||
           resp.status === 403 ||
           resp.type === 'opaqueredirect'
         ) {
-          dispatch({ type: 'AUTH_SESSION_EXPIRED' })
+          if (state.connectionEpoch === expectedEpoch) {
+            dispatch({ type: 'AUTH_SESSION_EXPIRED', epoch: expectedEpoch })
+          }
+          return
         }
-      })
-      .catch(() => {
-        if (healthProbeAbort === ctrl) {
-          healthProbeAbort = null
+        await applyAuthModeFromResponse(resp, ctrl.signal, reqSeq)
+      } catch {
+        // Ignore network errors (never treat unreachable local server as auth expiry).
+      } finally {
+        if (authExpiryProbeAbort === ctrl) {
+          authExpiryProbeAbort = null
         }
-      })
+      }
+    })()
   }
 
   function schedulePttIdleHardwareRelease() {
@@ -424,6 +517,7 @@ function createSessionRuntime(
   function runEffect(effect: SessionEffect) {
     switch (effect.type) {
       case 'OPEN_WS': {
+        clearAuthExpiryProbe()
         closeActiveSocket()
         const epoch = effect.epoch
         const targetPersona = effect.persona
@@ -464,7 +558,7 @@ function createSessionRuntime(
               reason: 'Connection timed out while connecting to the concierge service.',
             })
             if (!didReceiveReady && isMounted) {
-              probeAuthSessionExpiry()
+              probeAuthSessionExpiry(state.connectionEpoch)
             }
           }
         }, WS_CONNECT_TIMEOUT_MS)
@@ -490,7 +584,7 @@ function createSessionRuntime(
           if (msg.type === 'ready') {
             didReceiveReady = true
             clearConnectTimeout()
-            clearHealthProbe()
+            clearAuthExpiryProbe()
           }
           dispatch({ type: 'SERVER_MESSAGE', epoch, msg })
         }
@@ -506,13 +600,14 @@ function createSessionRuntime(
           }
           dispatch({ type: 'WS_CLOSED', epoch, reason: lastErrorReason })
           if (!didReceiveReady && isMounted) {
-            probeAuthSessionExpiry()
+            probeAuthSessionExpiry(state.connectionEpoch)
           }
         }
         break
       }
 
       case 'CLOSE_WS': {
+        clearAuthExpiryProbe()
         closeActiveSocket()
         break
       }
@@ -687,7 +782,7 @@ function createSessionRuntime(
           ) {
             callbacks.invalidateLiveRewardsForLocationChange()
           }
-          notify()
+          updateSnapshotAndNotify()
         }
         let locationSyncFailedInBatch = false
         let locationSyncSucceededInBatch = false
@@ -826,7 +921,8 @@ function createSessionRuntime(
     clearReconnectTimer()
     clearWatchdog()
     clearPttIdleReleaseTimer()
-    clearHealthProbe()
+    clearAuthModeProbe()
+    clearAuthExpiryProbe()
     closeActiveSocket()
     abortAndStopCapture()
     player?.close()
@@ -842,7 +938,7 @@ function createSessionRuntime(
       }
     },
     getSnapshot() {
-      return state
+      return snapshot
     },
     mount() {
       isMounted = true
@@ -850,6 +946,7 @@ function createSessionRuntime(
         clearTimeout(unmountTimer)
         unmountTimer = null
       }
+      probeAuthModeOnMount()
       dispatch({ type: 'CONNECT_REQUESTED' })
       return () => {
         isMounted = false
@@ -949,11 +1046,13 @@ export function AgentProvider({
     }),
   )
 
-  const machineState = useSyncExternalStore(
+  const runtimeSnapshot = useSyncExternalStore(
     runtime.subscribe,
     runtime.getSnapshot,
     runtime.getSnapshot,
   )
+  const machineState = runtimeSnapshot.machine
+  const authMode = runtimeSnapshot.authMode
 
   useEffect(() => runtime.mount(), [runtime])
 
@@ -1035,6 +1134,7 @@ export function AgentProvider({
       errorMessage: machineState.errorMessage,
       micDenied: machineState.micDenied,
       authExpired: machineState.authExpired,
+      authMode,
       pushToTalk: runtime.pushToTalk,
       locationStatus: machineState.locationStatus,
       locationCoords: machineState.locationCoords,
@@ -1056,6 +1156,7 @@ export function AgentProvider({
     }
   }, [
     machineState,
+    authMode,
     runtime.pushToTalk,
     requestBrowserLocation,
     clearBrowserLocation,
@@ -1076,4 +1177,8 @@ export function useAgent(): AgentContextValue {
   const ctx = use(AgentContext)
   if (!ctx) throw new Error('useAgent must be used within <AgentProvider>')
   return ctx
+}
+
+export function useAgentOptional(): AgentContextValue | null {
+  return use(AgentContext)
 }

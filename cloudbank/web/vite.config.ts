@@ -2,9 +2,9 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { resolveProxyTargets } from './src/proxyTarget.ts'
 
 const cloudbankRoot = fileURLToPath(new URL('..', import.meta.url))
-const proxyTarget = process.env.VITE_PROXY_TARGET ?? 'ws://127.0.0.1:8765'
 const proxyAuthToken = process.env.PROXY_AUTH_TOKEN?.trim()
 
 function resolveProductionConnectSrc(): string {
@@ -39,19 +39,25 @@ export function tightenProductionCspPlugin(): Plugin {
   }
 }
 
-const httpProxyTarget = proxyTarget.replace(/^ws:/i, 'http:').replace(/^wss:/i, 'https:')
+const { wsTarget, httpTarget } = resolveProxyTargets(process.env.VITE_PROXY_TARGET)
+const sharedProxyHeaders = proxyAuthToken ? { 'x-proxy-token': proxyAuthToken } : undefined
 
 const devProxy = {
   '/ws/agent': {
-    target: proxyTarget,
+    target: wsTarget,
     ws: true,
     changeOrigin: true,
-    headers: proxyAuthToken ? { 'x-proxy-token': proxyAuthToken } : undefined,
+    headers: sharedProxyHeaders,
+  },
+  '/api/auth/ping': {
+    target: httpTarget,
+    changeOrigin: true,
+    headers: sharedProxyHeaders,
   },
   '/api/maps': {
-    target: httpProxyTarget,
+    target: httpTarget,
     changeOrigin: true,
-    headers: proxyAuthToken ? { 'x-proxy-token': proxyAuthToken } : undefined,
+    headers: sharedProxyHeaders,
   },
 }
 
@@ -63,8 +69,8 @@ export default defineConfig({
     fs: {
       allow: [cloudbankRoot],
     },
-    // Forward /ws/agent and /api/maps through this dev server so the browser uses
-    // same-origin requests (including behind Cloud Shell or Codespaces port forwarding).
+    // Forward /ws/agent, /api/auth/ping, and /api/maps through this dev server so the browser
+    // uses same-origin URLs (including behind Cloud Shell or Codespaces port forwarding).
     proxy: devProxy,
   },
   preview: {

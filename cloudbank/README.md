@@ -1,6 +1,6 @@
 # Cloudbank Engineering Blueprint
 
-This directory contains the CX Agent Studio (GECX) (`CXAS`) bundle, canonical shared callbacks, offline Python test suite, evaluation suites, hardened FastAPI `BidiRunSession` WebSocket proxy, and React 19 + Tailwind CSS v4 Split-Screen web application for **Cloudbank**.
+This directory contains the CX Agent Studio (GECX) (`CXAS`) bundle, canonical shared callbacks, offline Python test suite, evaluation suites, hardened FastAPI `BidiRunSession` WebSocket proxy, React 19 + Tailwind CSS v4 Split-Screen web application, and standalone IAP External Identities sign-in UI (`auth_ui/`) for **Cloudbank**.
 
 ## 1. Hub-and-Spoke Agent Topology
 
@@ -142,9 +142,9 @@ flowchart LR
 | Layer | Command | What It Verifies |
 | :--- | :--- | :--- |
 | **1. Sync, Static Lint & Voice Audit** | `sync_shared.py --check`, `cxas lint`, `audit_agent.py`, `ruff check .`, `pyright` | Shared callback/eval sync, schema/prompt/callback rules (`T012`, `E001`-`E011`), `0` warnings, Ruff & Pyright checks, Composite v2 readiness. |
-| **2. Offline Python & Proxy Suites** | `uv run --locked pytest -v` (`cloudbank/` & `proxy/`) | Byte-identical callbacks, AST helper parity, `protobuf.Struct` coercion, controller state matrix, server-owned personas, `ws_protocol.schema.json`, loopback/host/semaphore guards. |
-| **3. Web Unit, Parity & Build Suite** | `npm test && npm run typecheck && npm run lint && npm run build` | Bundled TypeScript `AudioWorklet` resampling, `sessionMachine.ts` (`ptt` & `continuous`), exact parity vectors, React 19 + Tailwind v4 6-tab UI sync, zero-warning ESLint. |
-| **4. Live Proxy Playwright + axe-core E2E** | `make e2e` (`npm run test:e2e`) | Real Chromium over Vite preview + direct `PROXY_STATIC_DIR` single-origin `proxy.main` + loopback `BidiRunSession` test server: Tier 1 UI sync, strict HTTP CSP (`0` violations), `AudioWorklet` voice capture, `GoAway` resume, viewport `<Toast>`, keyboard/voice floor modes, and `0` WCAG 2.1 AA violations. |
+| **2. Offline Python & Proxy Suites** | `uv run --locked pytest -v` (`cloudbank/` & `proxy/`) | Byte-identical callbacks, AST helper parity, `protobuf.Struct` coercion, controller state matrix, server-owned personas, `ws_protocol.schema.json`, loopback/host/semaphore guards, mutual `iam`/`gcip` IAP JWT isolation, and offline `manage_gcip_users.py` / `deploy_gcip_iap.py` / `deploy_cloud_run.sh` pipelines. |
+| **3. Web & Auth UI Unit, Parity & Build Suites** | `npm test && npm run typecheck && npm run lint && npm run build` (`web/`) and `npm run build:ci` (`auth_ui/`) | Bundled TypeScript `AudioWorklet` resampling, `sessionMachine.ts` (`ptt` & `continuous`), `/api/auth/ping` & `IapSignOutLink`, exact parity vectors, React 19 + Tailwind v4 6-tab UI sync, `gcip-iap` tenant/provider validation, and zero-warning ESLint. |
+| **4. Live Proxy & Auth UI Playwright + axe-core E2E** | `make e2e` (`web/` & `auth_ui/`) | Real Chromium over Vite preview + direct `PROXY_STATIC_DIR` single-origin `proxy.main` (local, token, and hosted `gcip` modes) + loopback `BidiRunSession` test server, plus built `auth_ui` Firebase Hosting CSP/login/signout E2E: Tier 1 UI sync, strict HTTP CSP (`0` violations), `AudioWorklet` voice capture, `GoAway` resume, viewport `<Toast>`, keyboard/voice floor modes, and `0` WCAG 2.1 AA violations. |
 | **5. Platform NAIVE Goldens & Simulations** | `python scripts/run_golden_evals.py sync` / `run` (goldens); CXAS evaluation tools (`SimulationEvals`) | Multi-segment NAIVE golden turn ordering (`toolCall -> agentResponse -> agentTransfer`) synced and executed by `run_golden_evals.py` from `evals/goldens/`; goal-oriented `SimulationEvals` scenarios live in `evals/simulations/` for CXAS simulation evaluation runs (not executed by `run_golden_evals.py`). |
 
 ### DO / DO NOT Cheatsheet

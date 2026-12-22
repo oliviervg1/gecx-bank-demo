@@ -5,17 +5,18 @@ This repository hosts the Cloudbank Multi-Product Retail Banking Reference Appli
 ## Repository Structure
 
 ```text
-Makefile                        # Root install, lint, test, build, e2e, hygiene, and check targets
+Makefile                        # Root install, lint, test, build, e2e, audit, hygiene, and check targets
 LICENSE                         # Apache License 2.0
 SECURITY.md                     # Trust boundaries and vulnerability reporting policy
 cloudbank/                      # Cloudbank application workspace
+├── auth_ui/                    # Standalone IAP External Identities sign-in UI for isolated Firebase Hosting
 ├── cxas_app/Cloudbank/         # CXAS bundle (app.json, global_instruction.txt, guardrails, 5 agents, tools, google_maps MCP)
 ├── cxas_shared/                # Canonical callbacks (capture_utterance, release_line), controller_common.py, polyline_utils.py
 ├── evals/                      # Multi-segment NAIVE golden evaluations (including rewards_journeys.yaml) and SimulationEvals
 ├── proxy/                      # Hardened FastAPI BidiRunSession WebSocket, Maps Static URL builder, and static SPA proxy
-├── scripts/                    # Lifecycle (manage_app.py), deploy_cloud_run.sh, sync_shared.py, audit, goldens
+├── scripts/                    # manage_app.py, manage_gcip_users.py, deploy_gcip_iap.py (gcip_deploy_state.py), deploy_cloud_run.sh, sync, audit
 ├── shared/                     # personas/*.json, rewards_merchants.json, schemas, parity_vectors, official_help_hosts & composite_v2_tags
-├── tests/                      # Offline pytest suite (bundle integrity, controllers, rewards/swap, state matrix, callbacks, parity)
+├── tests/                      # Offline pytest suite (bundle integrity, controllers, rewards/swap, state matrix, callbacks, parity, GCIP CLI)
 ├── web/                        # Vite + React 19 + Tailwind v4 6-tab banking & Rewards app, Concierge UI, Playwright E2E suite
 ├── Dockerfile                  # Single-origin multi-stage container for Cloud Run Direct IAP
 ├── cxaslint.yaml               # Zero-warning CXAS structural and evaluation lint policy
@@ -64,8 +65,14 @@ make check
 # 3. Web unit/parity/state-machine tests, TypeScript check, zero-warning ESLint, and production build
 (cd cloudbank/web && npm test && npm run typecheck && npm run lint && npm run build)
 
-# 4. Live-browser Playwright + axe-core WCAG 2.1 AA end-to-end suite
+# 4. Standalone IAP External Identities sign-in UI typecheck, lint, unit tests, and offline CI build
+(cd cloudbank/auth_ui && npm run typecheck && npm run lint && npm test && npm run build:ci)
+
+# 5. Live-browser Playwright + axe-core WCAG 2.1 AA end-to-end suites (web + auth_ui)
 make e2e
+
+# 6. Locked Python (pip-audit) and npm (npm audit --audit-level=high) advisory checks
+make audit
 ```
 
 ## Core Architecture Invariants
@@ -103,8 +110,8 @@ Controllers increment `ui_view_state.seq` monotonically and never rely on browse
 
 `cloudbank/proxy` supports two explicit operating modes and fails closed on unauthenticated remote exposure:
 
-- **Localhost workstation mode (`127.0.0.1:8765`, developer `ADC`):** Launch via `uv run --locked python -m proxy` (which sets `proxy_headers=False` and `ws_max_size=1048576` and honors `PORT` fallback only when `K_SERVICE` is non-empty and `PROXY_PORT` is unset) or `uvicorn proxy.main:app --reload --host 127.0.0.1 --port 8765 --ws-max-size 1048576` (`VITE_PROXY_TARGET` overrides Vite's server-side `ws://127.0.0.1:8765` upstream target). Never bind local `ADC` mode to `0.0.0.0` on an untrusted network; in Cloud Shell (`WEB_HOST`) or GitHub Codespaces (`CODESPACE_NAME`), keep **both** port `8765` (proxy) and port `5173` (Vite) private/authenticated because Vite forwards `/ws/agent` over loopback.
-- **Single-origin Cloud Run Direct IAP mode (`PROXY_IAP_AUDIENCE` + `PROXY_STATIC_DIR`, dedicated service account):** Deployed via `cloudbank/Dockerfile` and `./cloudbank/scripts/deploy_cloud_run.sh` (`--no-allow-unauthenticated --iap --session-affinity --max-instances=1 --concurrency=80 --timeout=3600`, explicit `--service-account` refusing default Compute/App Engine SAs, required `--iap-members` / `--iap-domains` refusing `allUsers` and `allAuthenticatedUsers`, refusing `PROXY_AUTH_TOKEN`). Pure ASGI `_ProxyIapMiddleware` (ordered inside `_ProxyTrustedHostMiddleware`, exempting only exact HTTP `/health`) verifies `x-goog-iap-jwt-assertion` (`ES256` pinned before `google.auth.jwt.decode`, `<= 8192` chars, single-flight cached keys with 24h stale bound), binds sessions to `(persona, iap_sub)` with `PROXY_MAX_SESSIONS_PER_USER` (`2` default, logging `sub` only), and serves `/` and `/assets/*` (`GET`/`HEAD`) with a startup-validated HTTP Content Security Policy (`frame-ancestors 'none'`) and `X-Content-Type-Options: nosniff`.
+- **Localhost workstation mode (`127.0.0.1:8765`, developer `ADC`):** Launch via `uv run --locked python -m proxy` (which sets `proxy_headers=False` and `ws_max_size=1048576` and honors `PORT` fallback only when `K_SERVICE` is non-empty and `PROXY_PORT` is unset) or `uvicorn proxy.main:app --reload --host 127.0.0.1 --port 8765 --ws-max-size 1048576` (`VITE_PROXY_TARGET` overrides Vite's server-side `ws://127.0.0.1:8765` upstream target in `cloudbank/web/src/proxyTarget.ts`, which forwards both `/ws/agent` and `/api/auth/ping`). Never bind local `ADC` mode to `0.0.0.0` on an untrusted network; in Cloud Shell (`WEB_HOST`) or GitHub Codespaces (`CODESPACE_NAME`), keep **both** port `8765` (proxy) and port `5173` (Vite) private/authenticated because Vite forwards requests over loopback.
+- **Single-origin Cloud Run Direct IAP mode (`PROXY_IAP_AUDIENCE` + `PROXY_STATIC_DIR`, dedicated service account):** Deployed via `cloudbank/Dockerfile` and `./cloudbank/scripts/deploy_cloud_run.sh` (`--no-allow-unauthenticated --iap --session-affinity --max-instances=1 --concurrency=80 --timeout=3600`, explicit `--service-account` refusing default Compute/App Engine SAs, pre-cutover `roles/run.invoker` hygiene check, mandatory 100% revision traffic verification, refusing `PROXY_AUTH_TOKEN`). Supports two strictly mutually isolated modes via `PROXY_IAP_AUTH_MODE`: `iam` (default, Cloud IAM `roles/iap.httpsResourceAccessor`, unconditionally rejecting any `gcip` claim, GCIP `identity_source`, or `securetoken.google.com/` prefix) and `gcip` (Identity Platform External Identities via `deploy_gcip_iap.py`, `manage_gcip_users.py`, and isolated `cloudbank/auth_ui`, unconditionally rejecting IAM assertions and requiring strict boolean `email_verified`, exact case-sensitive `securetoken.google.com/<project>/<tenant>:` prefixes, allowed `sign_in_provider`, and deny-first `PROXY_IAP_DENIED_EMAILS` / `PROXY_IAP_ALLOWED_EMAILS` / `PROXY_IAP_ALLOWED_DOMAINS` authorization). Pure ASGI `_ProxyIapMiddleware` (ordered inside `_ProxyTrustedHostMiddleware`, exempting only exact HTTP `/health`) verifies `x-goog-iap-jwt-assertion` (`ES256` pinned before `google.auth.jwt.decode`, `<= 8192` chars, single-flight cached keys with 24h stale bound), returns a zero-script strict-CSP HTML `403` with `/?gcp-iap-mode=GCIP_SIGNOUT` on browser document navigations in `gcip` mode (plain-text `403` on XHR/API), exposes `GET /api/auth/ping` (`Cache-Control: no-store`, returning `auth_mode` across `local`, `token`, `iam`, `gcip` without PII), binds sessions to `(persona, iap_sub)` with `PROXY_MAX_SESSIONS_PER_USER` (`2` default, logging `sub` only), and serves `/` and `/assets/*` (`GET`/`HEAD`) with a startup-validated HTTP Content Security Policy (`frame-ancestors 'none'`) and `X-Content-Type-Options: nosniff`.
 - **Shared runtime invariants:** Enforces loopback peers unless `PROXY_ALLOW_REMOTE=1` is paired with `PROXY_AUTH_TOKEN` or valid `PROXY_IAP_AUDIENCE` (requiring `PROXY_IAP_AUDIENCE` whenever `PROXY_STATIC_DIR` is used on non-loopback/remote, and enforcing both when both are set), validates ASGI `Host` (zero `*` wildcards) and exact `Origin` (`PROXY_ALLOWED_ORIGINS`), disables OpenAPI routes with `redirect_slashes=False`, caps concurrent sessions (`PROXY_MAX_SESSIONS`), rejects binary frames (`1003`), caps PCM16 audio frames at `64 KB` (`87,384` base64 chars) and disconnects after `5` malformed frames (`1008`), streams a 10-second `16 kHz` `LINEAR16` silence keepalive, resets `PROXY_MAX_IDLE_SECONDS` (`900 s`) strictly on `ClientText`, non-empty speech transcripts, or `sessionOutput` events, and enforces `PROXY_MAX_SESSION_SECONDS` (`3600 s` default, `3300 s` in Cloud Run).
 
 ## Deploying & Syncing Evaluations (`cloudbank/push.sh`)

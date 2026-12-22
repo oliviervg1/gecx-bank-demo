@@ -1,17 +1,24 @@
 import type { Ref } from 'react'
 import { Landmark, MessageSquare } from 'lucide-react'
 import { ConciergePill } from './ConciergePill'
+import { IapSignOutLink } from './IapSignOutLink'
 
 interface Props {
   onToggleConcierge?: () => void
   conciergeOpen?: boolean
   toggleButtonRef?: Ref<HTMLButtonElement>
+  /**
+   * When rendered standalone outside WorkbenchLayout's persistent mobile bar,
+   * set `showIapSignOut` to expose the shared IAP sign-out action inside the bar.
+   */
+  showIapSignOut?: boolean
 }
 
 export function HeaderBar({
   onToggleConcierge,
   conciergeOpen = false,
   toggleButtonRef,
+  showIapSignOut = false,
 }: Props = {}) {
   return (
     <header className="flex items-center justify-between px-4 py-3 border-b border-brand-divider bg-white shrink-0">
@@ -20,6 +27,7 @@ export function HeaderBar({
         <span className="text-[0.9375rem] font-semibold tracking-[-0.01em]">Cloudbank</span>
       </div>
       <div className="flex items-center gap-1.5">
+        {showIapSignOut && <IapSignOutLink />}
         {onToggleConcierge && (
           <button
             ref={toggleButtonRef}

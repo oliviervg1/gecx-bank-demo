@@ -5,9 +5,11 @@ description = "Cloudbank multi-product CX Agent Studio (GECX) bundle, offline te
 requires-python = ">=3.11"
 dependencies = [
   "cxas-scrapi>=1.11.0,<2",
+  "google-auth>=2.35,<3",
   "jsonschema>=4.23,<5",
   "protobuf>=5.28,<7",
   "pyyaml>=6.0,<7",
+  "requests>=2.32,<3",
 ]
 
 [dependency-groups]

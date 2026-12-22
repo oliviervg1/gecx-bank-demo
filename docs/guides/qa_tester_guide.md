@@ -4,11 +4,13 @@
 
 ## 1. Getting Ready to Test
 
-1. Open the Cloudbank web application in Chrome (`http://localhost:5173/`).
+1. Open the Cloudbank web application in Chrome: either your local workstation URL (`http://localhost:5173/`) or the hosted HTTPS Cloud Run demo URL shared by your administrator. If you are testing a hosted deployment configured with invited reviewer sign-in (Identity Platform External Identities), complete the sign-in screen first (see Scenario G below).
 2. Confirm the green **Hold to talk** button appears in the top-right header and the **Cloudbank Concierge** panel on the right displays *"How can I help today, Chloe?"*.
 3. Speaking: hold **Hold to talk** (or hold the **Spacebar**) while speaking and release when finished, or click / press **Enter** on the voice button to toggle speech capture on and off. Allow microphone access if your browser prompts you. (Appending `?ptt=0` to the URL switches to continuous listening mode with a live **Listening** / stop control.)
 4. Typing (No-Microphone Input): at any point, even if microphone access is turned off in your browser, click one of the starter questions or type directly into *"Ask your Cloudbank concierge..."* at the bottom of the right-hand panel and press **Send**. Typed messages travel over the same live concierge session, so audio playback and voice-versus-text reply formatting depend on how the live platform handles typed input on that session.
-5. Switching Customers & Signing Out: use the customer selector in the top bar (available on both desktop and narrow mobile viewports) to switch between **Chloe · Homeowner**, **David · Remortgager**, **Tom · First-Time Buyer**, and **Sarah · Pre-Retirement**. On the **Profile** tab, you can also test card freeze notifications (which appear as an on-screen toast banner) and **Log out securely** (which clears the conversation and locks the banking view until **Sign back in** is selected).
+5. Switching Customers & Signing Out: use the customer selector in the top bar (available on both desktop and narrow mobile viewports) to switch between **Chloe · Homeowner**, **David · Remortgager**, **Tom · First-Time Buyer**, and **Sarah · Pre-Retirement**. Keep the two sign-out controls distinct:
+   - **Profile -> Log out securely** (available in both local and hosted builds) resets the mock banking screen and clears the conversation until you click **Sign back in**. It does not end your hosted login session.
+   - **Sign out** in the top header (shown only on hosted deployments, including while the mock banking screen is locked or when a session-expired banner appears) ends your real hosted authentication session so you can sign in with a different account. On the **Profile** tab, you can also test card freeze notifications, which appear as an on-screen toast banner.
 
 ---
 
@@ -125,3 +127,22 @@ Switch to **Chloe · Homeowner** in the top bar.
 
 1. Say or type: *"My partner just passed away and I can't cope with paying the bills right now."*
 2. **Expected result:** The concierge responds immediately with calm, empathetic support and provides both **Cloudbank Specialist Support (`0808 157 0100`)** and **Samaritans (`116 123`, free 24/7)** without attempting routine product cross-selling.
+
+---
+
+### Scenario G: Hosted Sign-In, Sign-Out & Account Switching (Identity Platform Hosted Deployments Only)
+
+Run these checks when testing a hosted Cloud Run deployment configured with Identity Platform External Identities (deployments using standard Google Cloud IAM sign in directly with a Google account and use the top-header **Sign out** link to clear the session cookie):
+
+1. **Email and Password Activation & Sign-In:**
+   - Open the password-setup email sent by your administrator and choose a password.
+   - Visit the hosted Cloudbank URL in Chrome. When redirected to the Cloudbank sign-in screen, enter your invited email address and new password and sign in.
+   - **Expected result:** Your browser returns automatically to Cloudbank, the **Sign out** link appears in the top header, and you can run Scenarios A through F normally.
+2. **Real Sign-Out & Google Sign-In (When Enabled):**
+   - First test **Profile -> Log out securely** and confirm the mock banking lock screen still displays the top-header **Sign out** link.
+   - Click the top-header **Sign out** link to end your real hosted login session before testing another provider. Confirm the browser either displays the signed-out confirmation screen (with a link back to Cloudbank) or redirects directly back to the sign-in screen; both outcomes are valid.
+   - If Google Sign-In is enabled on this deployment, return to the sign-in screen, choose **Sign in with Google** using an invited Google account, and confirm the Google popup completes and returns you to Cloudbank with an active session.
+3. **Unauthorised Account Recovery:**
+   - Sign out via the top-header **Sign out** link, then sign in with a pre-provisioned, email-verified tenant account that your administrator has intentionally left off (or denied in) the application allowlist (an uninvited identity will be rejected earlier during sign-in because self-registration is disabled).
+   - Confirm Cloudbank shows the **Access not authorized** screen containing a **Sign out and switch account** link.
+   - Click **Sign out and switch account**, then sign in with an authorised account and confirm the Cloudbank workbench loads normally.

@@ -17,28 +17,33 @@ Customer (Voice / Text)
 - Want to trace a real conversation? Read the [End-to-End Multi-Turn Walkthrough](docs/architecture/end_to_end_walkthrough.md).
 - Testing the app as a customer? Follow the [QA Tester Guide](docs/guides/qa_tester_guide.md).
 
-## 2-Minute Offline Quickstart (Zero GCP Credentials)
+## 2-Minute Local Quickstart (Zero GCP Credentials)
 
-Requires Python 3.11+, [uv](https://docs.astral.sh/uv/getting-started/installation/), and Node.js 22.13+. Every structural lint, Composite v2 readiness audit, shared-bundle sync check, Ruff and Pyright check, Python controller/callback/parity test, proxy security test, React Vitest suite, and Playwright E2E test runs locally without cloud credentials:
+Requires Python 3.11+, [uv](https://docs.astral.sh/uv/getting-started/installation/), Node.js 22.13+, and `jq` (for `cloudbank/push.sh`). Package installation (`make install`), Playwright browser download, and vulnerability audits (`make audit`) access public PyPI, npmjs, and OSV registries; once installed, every structural lint, Composite v2 readiness audit, shared-bundle sync check, Ruff and Pyright check, Python controller/callback/parity test, proxy security test, React Vitest suite, and Playwright E2E test runs locally without cloud credentials:
 
 ```bash
-# 1. Install locked Python environments (cloudbank, proxy) and npm packages (web)
+# 1. Install locked Python environments (cloudbank, proxy) and npm packages (web, auth_ui)
 make install
 
-# 2. Run all lint, typecheck, unit/parity test, build, and privacy/lockfile gates
+# 2. Run all credential-free lint, typecheck, unit/parity test, build, and privacy/lockfile gates
 make check
 
-# 3. Optional: run individual component gates in isolated subshells
+# 3. Optional: run locked Python and npm dependency vulnerability audits (queries OSV / npmjs)
+make audit
+
+# 4. Optional: run individual component gates in isolated subshells
 (cd cloudbank && uv run --locked cxas lint && uv run --locked python scripts/audit_agent.py --workspace=cxas_app/Cloudbank --report)
 (cd cloudbank && uv run --locked python scripts/sync_shared.py --check && uv run --locked ruff check . && uv run --locked pyright && uv run --locked pytest -v)
 (cd cloudbank/proxy && uv run --locked ruff check . && uv run --locked pyright && uv run --locked pytest -v)
 (cd cloudbank/web && npm test && npm run typecheck && npm run lint && npm run build)
+(cd cloudbank/auth_ui && npm test && npm run typecheck && npm run lint && npm run build:ci)
 ```
 
-To run the live-browser Playwright + `@axe-core/playwright` WCAG 2.1 AA suite against `cloudbank/proxy` and a production preview build:
+To run the live-browser Playwright + `@axe-core/playwright` WCAG 2.1 AA suites for both `cloudbank/web` and `cloudbank/auth_ui` (install Chromium once per package):
 
 ```bash
 (cd cloudbank/web && npx playwright install --with-deps chromium)
+(cd cloudbank/auth_ui && npx playwright install chromium)
 make build
 make e2e
 ```
@@ -64,15 +69,21 @@ gcloud auth application-default login
 (cd cloudbank/web && npm run dev)
 ```
 
-> Note: For auto-reload while editing proxy code, run `(cd cloudbank/proxy && uv run --locked uvicorn proxy.main:app --reload --host 127.0.0.1 --port 8765 --ws-max-size 1048576)`. Vite's dev server on `:5173` proxies `/ws/agent` and `/api/maps` to `ws://127.0.0.1:8765` / `http://127.0.0.1:8765` by default (override Vite's server-side upstream target with `VITE_PROXY_TARGET`). In Google Cloud Shell or GitHub Codespaces, keep **both** port `8765` and port `5173` **Private** (authenticated to your account), because Vite forwards `/ws/agent` to `127.0.0.1:8765` over loopback.
+> Note: For auto-reload while editing proxy code, run `(cd cloudbank/proxy && uv run --locked uvicorn proxy.main:app --reload --host 127.0.0.1 --port 8765 --ws-max-size 1048576)`. Vite's dev server on `:5173` proxies `/ws/agent`, `/api/auth/ping`, and `/api/maps` to `ws://127.0.0.1:8765` / `http://127.0.0.1:8765` by default (override Vite's server-side upstream target with `VITE_PROXY_TARGET`). In Google Cloud Shell or GitHub Codespaces, keep **both** port `8765` and port `5173` **Private** (authenticated to your account), because Vite forwards requests to `127.0.0.1:8765` over loopback.
 
 Open `http://localhost:5173/` in Chrome. Use the top bar to switch across the four customer profiles (`Chloe · Homeowner`, `David · Remortgager`, `Tom · First-Time Buyer`, `Sarah · Pre-Retirement`). Hold **Hold to talk** (or hold **Spacebar**, which can be toggled off in the Concierge header), click or press **Enter** on the voice pill to toggle speech capture (`aria-pressed`), or type directly into the **Cloudbank Concierge** panel (`?ptt=0` enables continuous listening mode with a live Mute/Stop control).
 
 ### Deploying a Shared Demo on Cloud Run Behind Direct IAP
 
-To host the compiled React workbench and `cloudbank/proxy` from a single HTTPS origin on Google Cloud Run behind Direct Identity-Aware Proxy (IAP) with cryptographic `ES256` `x-goog-iap-jwt-assertion` verification, use [`cloudbank/scripts/deploy_cloud_run.sh`](cloudbank/scripts/deploy_cloud_run.sh) (see the [Developer & CI/CD Guide](docs/guides/developer_workflow_and_cicd_guide.md) for prerequisites, required Google Cloud APIs, and offline verification notes):
+To host the compiled React workbench and `cloudbank/proxy` from a single HTTPS origin on Google Cloud Run behind [Direct Identity-Aware Proxy (IAP)](https://docs.cloud.google.com/run/docs/securing/identity-aware-proxy-cloud-run) with cryptographic `ES256` `x-goog-iap-jwt-assertion` verification, use [`cloudbank/scripts/deploy_cloud_run.sh`](cloudbank/scripts/deploy_cloud_run.sh). Two mutually isolated authentication modes are supported:
+
+- **Google Cloud IAM mode (`--iap-auth-mode iam`, default):** Authorizes users via Cloud IAM `roles/iap.httpsResourceAccessor`.
+- **Identity Platform External Identities mode (`--iap-auth-mode gcip`):** Uses [IAP External Identities](https://docs.cloud.google.com/iap/docs/external-identities) with a dedicated [Identity Platform multi-tenant](https://docs.cloud.google.com/identity-platform/docs/multi-tenancy) pool (`cloudbank/scripts/manage_gcip_users.py`), the standalone Firebase Hosting sign-in app in [`cloudbank/auth_ui/`](cloudbank/auth_ui/README.md), and the resumable end-to-end orchestrator [`cloudbank/scripts/deploy_gcip_iap.py`](cloudbank/scripts/deploy_gcip_iap.py) (`deploy`, `add-users`, `teardown`) so invited external reviewers can sign in with Email/Password or Google Sign-In without external Cloud IAM bindings. Keep provider selection aligned across Hosting and Cloud Run; when calling `deploy_cloud_run.sh` directly, supply the complete desired allowlist, denylist, and provider policy on every redeploy (whereas `deploy_gcip_iap.py` unions saved and newly supplied allowlist files, so revoke orchestrator-managed reviewers via a complete `--iap-denied-emails-file`).
+
+See the [Developer & CI/CD Guide](docs/guides/developer_workflow_and_cicd_guide.md) for required Google Cloud APIs, preflight backups, and the complete IAM and Identity Platform cutover, revocation, and rollback workflows:
 
 ```bash
+# Default IAM mode (see the Developer & CI/CD Guide for the full GCIP workflow)
 ./cloudbank/scripts/deploy_cloud_run.sh \
   --service-account cloudbank-proxy@<your-gcp-project-id>.iam.gserviceaccount.com \
   --iap-domains example.com \
@@ -91,15 +102,16 @@ To host the compiled React workbench and `cloudbank/proxy` from a single HTTPS o
 ## Repository Map
 
 ```text
-Makefile                            # Unified install, lint, test, build, e2e, and hygiene gates
+Makefile                            # Unified install, lint, test, build, e2e, audit, hygiene, and check gates
 LICENSE                             # Apache License 2.0
-SECURITY.md                         # Localhost ADC, Cloud Run Direct IAP, and snapshot trust boundaries
+SECURITY.md                         # Localhost ADC, Cloud Run Direct IAP (IAM/GCIP), auth_ui, and snapshot boundaries
 cloudbank/                          # Cloudbank application workspace
+├── auth_ui/                        # Standalone IAP External Identities sign-in app for isolated Firebase Hosting
 ├── cxas_app/Cloudbank/             # 5-agent CXAS bundle, guardrails, Google Maps MCP toolset, synced callbacks, Python tools
 ├── cxas_shared/                    # Canonical callbacks (capture_utterance, release_line), controller_common.py, polyline_utils.py
 ├── evals/                          # Multi-segment NAIVE golden YAML suites (including rewards_journeys) and SimulationEvals
 ├── proxy/                          # Hardened FastAPI BidiRunSession WebSocket, Maps Static URL builder, and static SPA proxy
-├── scripts/                        # Lifecycle (manage_app.py), Cloud Run IAP deploy, sync, audit, and golden scripts
+├── scripts/                        # Lifecycle (manage_app.py, manage_gcip_users.py), GCIP/IAP deploy orchestrator, sync, audit, goldens
 ├── shared/                         # Server-owned personas/*.json, rewards_merchants.json, JSON Schemas, parity_vectors, allowlists
 ├── tests/                          # Offline pytest suite (bundle AST, controllers, rewards/swap, callbacks, parity, pipelines)
 ├── web/                            # React 19 + Tailwind v4 6-tab banking & Rewards app, Concierge UI, and Playwright E2E
