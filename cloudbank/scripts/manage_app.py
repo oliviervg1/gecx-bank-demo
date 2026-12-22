@@ -62,9 +62,17 @@ APP_BUNDLE_ROOTS = (
 APP_BUNDLE_WRAPPER = "agent"
 _SYSTEM_TOOL_NAMES = frozenset({"end_session", "transfer_to_agent"})
 _MAPS_TOOLSET_RELPATH = Path("toolsets/google_maps/google_maps.json")
-# User-managed GCP service account email: 6-30 char account ID @ 6-30 char project ID .iam.gserviceaccount.com
+_RESERVED_VERSION_NAMES = frozenset({"", "prod", "production", "dev"})
+_APP_RESOURCE_RE = re.compile(
+    r"\Aprojects/(?P<project>[^/]+)/locations/(?P<location>[^/]+)/apps/(?P<app_id>[^/]+)\Z"
+)
+# User-managed GCP service account email, supporting both standard and domain-scoped projects
+# (e.g. account-id@my-proj.iam.gserviceaccount.com or account-id@my-proj.example.com.iam.gserviceaccount.com).
 _SERVICE_ACCOUNT_EMAIL_RE = re.compile(
-    r"\A[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com\Z"
+    r"\A[a-z][a-z0-9-]{4,28}[a-z0-9]@"
+    r"[a-z][a-z0-9-]{4,28}[a-z0-9]"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*"
+    r"\.iam\.gserviceaccount\.com\Z"
 )
 
 
@@ -80,6 +88,78 @@ def tools_client(app_resource: str) -> Any:
     from cxas_scrapi.core.tools import Tools
 
     return Tools(app_name=app_resource)
+
+
+def evaluations_client(app_resource: str) -> Any:
+    """Return an SDK ``Evaluations`` client scoped to ``app_resource``."""
+    from cxas_scrapi.core.evaluations import Evaluations
+
+    return Evaluations(app_name=app_resource)
+
+
+def _lookup_authoritative_project_number(ws: Workspace) -> str | None:
+    """Resolve the numeric project number authoritatively for ``ws.project_id``."""
+    try:
+        app = apps_client(ws).get_app(ws.prod_app_resource)
+        raw_name = str(getattr(app, "name", "") or "")
+        match = _APP_RESOURCE_RE.fullmatch(raw_name)
+        if (
+            match
+            and match.group("project").isdigit()
+            and match.group("location") == ws.location
+            and match.group("app_id") == ws.prod_app_id
+        ):
+            return match.group("project")
+    except Exception:
+        pass
+
+    try:
+        import google.auth
+        import requests
+        from google.auth.transport.requests import Request
+
+        creds, _ = google.auth.default(
+            scopes=["https://www.googleapis.com/auth/cloud-platform"]
+        )
+        creds.refresh(Request())
+        resp = requests.get(
+            f"https://cloudresourcemanager.googleapis.com/v1/projects/{ws.project_id}",
+            headers={"Authorization": f"Bearer {creds.token}"},
+            timeout=10,
+        )
+        if resp.ok:
+            data = resp.json()
+            if (
+                isinstance(data, dict)
+                and str(data.get("projectId") or "") == ws.project_id
+                and str(data.get("projectNumber") or "").isdigit()
+            ):
+                return str(data["projectNumber"])
+    except Exception:
+        pass
+    return None
+
+
+def resolve_project_number(ws: Workspace) -> str | None:
+    """Return the authoritatively verified numeric project number for ``ws.project_id``."""
+    auth_num = _lookup_authoritative_project_number(ws)
+    hints = [
+        str(ws.raw.get("gcp_project_number") or "").strip(),
+        os.environ.get("CLOUDBANK_GCP_PROJECT_NUMBER", "").strip(),
+    ]
+    for hint in hints:
+        if not hint:
+            continue
+        if not hint.isdigit():
+            raise ValueError(
+                f"Configured project number hint {hint!r} must be numeric."
+            )
+        if auth_num is not None and hint != auth_num:
+            raise ValueError(
+                f"Configured project number hint {hint!r} disagrees with authoritative "
+                f"project number {auth_num!r} for project '{ws.project_id}'."
+            )
+    return auth_num
 
 
 def expected_bundle_tool_names(app_dir: Path) -> set[str]:
@@ -147,6 +227,62 @@ def _is_system_tool(tool_obj: Any) -> bool:
     return _tool_identifier(tool_obj) in _SYSTEM_TOOL_NAMES
 
 
+def is_golden_evaluation(ev: Any) -> bool:
+    """Return True when ``ev`` is a golden evaluation (not a scenario)."""
+    pb = getattr(ev, "_pb", None)
+    if pb is not None and hasattr(pb, "WhichOneof"):
+        try:
+            return pb.WhichOneof("inputs") == "golden"
+        except ValueError:
+            pass
+    scenario = getattr(ev, "scenario", None)
+    golden = getattr(ev, "golden", None)
+    if scenario is not None and bool(scenario):
+        return False
+    if golden is not None:
+        return bool(golden)
+    return False
+
+
+def list_active_evaluation_runs(app_resource: str) -> list[Any]:
+    """Return all RUNNING or QUEUED evaluation runs currently active on ``app_resource``."""
+    ev_client = evaluations_client(app_resource)
+    active: list[Any] = []
+    for run in ev_client.client.list_evaluation_runs(parent=app_resource):
+        state_obj = getattr(run, "state", None)
+        state_name = getattr(state_obj, "name", str(state_obj or ""))
+        if state_name in ("RUNNING", "QUEUED"):
+            active.append(run)
+    return active
+
+
+def ensure_no_active_runs(
+    app_resource: str,
+    *,
+    force_active_runs: bool = False,
+    operation_label: str = "destructive operation",
+) -> None:
+    """Abort when RUNNING/QUEUED evaluation runs exist unless ``force_active_runs`` is set."""
+    active = list_active_evaluation_runs(app_resource)
+    if not active:
+        return
+    run_ids = [str(getattr(r, "name", "")).rsplit("/", 1)[-1] for r in active]
+    if force_active_runs:
+        logger.warning(
+            "Proceeding with %s on %s despite %d active evaluation run(s): %s",
+            operation_label,
+            app_resource,
+            len(active),
+            ", ".join(run_ids),
+        )
+        return
+    raise RuntimeError(
+        f"Refusing {operation_label} on '{app_resource}': {len(active)} active "
+        f"RUNNING/QUEUED evaluation run(s) detected ({', '.join(run_ids)}). "
+        "Wait for them to finish or pass --force-active-runs to override."
+    )
+
+
 def verify_expected_tools(ws: Workspace, app_resource: str) -> None:
     """Verify remote tool declarations match ``ws.app_dir`` with zero orphans."""
     expected = expected_bundle_tool_names(ws.app_dir)
@@ -175,15 +311,51 @@ def verify_expected_tools(ws: Workspace, app_resource: str) -> None:
     )
 
 
-def _with_project_id(ws: Workspace, resource: str) -> str:
-    """Rewrite a leading numeric project segment to ``ws.project_id``."""
-    return re.sub(r"^projects/\d+/", f"projects/{ws.project_id}/", resource)
+def _canonicalize_workspace_resource(ws: Workspace, resource: str) -> str:
+    """Validate that ``resource`` belongs to ``ws.project_id`` and ``ws.location``."""
+    match = _APP_RESOURCE_RE.fullmatch(resource)
+    if not match:
+        raise ValueError(
+            f"Malformed CXAS app resource '{resource}'; expected "
+            f"'projects/{ws.project_id}/locations/{ws.location}/apps/<app-id>'."
+        )
+    proj = match.group("project")
+    loc = match.group("location")
+    app_id = match.group("app_id")
+    if loc != ws.location:
+        raise ValueError(
+            f"Target location '{loc}' in '{resource}' does not match workspace location '{ws.location}'."
+        )
+    if proj == ws.project_id:
+        return ws.app_resource(app_id)
+    if proj.isdigit():
+        expected_num = resolve_project_number(ws)
+        if expected_num and proj == expected_num:
+            return ws.app_resource(app_id)
+        raise ValueError(
+            f"Numeric project '{proj}' in '{resource}' does not match verified project "
+            f"number for '{ws.project_id}' ({expected_num or 'unresolved'})."
+        )
+    raise ValueError(
+        f"Target project '{proj}' in '{resource}' does not match workspace project '{ws.project_id}'."
+    )
 
 
 def find_app_resource(ws: Workspace, display_name: str) -> str | None:
     """Look up full CXAS app resource name from its display name."""
     app = apps_client(ws).get_app_by_display_name(display_name)
-    return _with_project_id(ws, app.name) if app else None
+    if not app:
+        return None
+    raw_name = str(app.name)
+    match = _APP_RESOURCE_RE.fullmatch(raw_name)
+    if not match:
+        raise ValueError(f"Unexpected app resource returned by API: '{raw_name}'")
+    if match.group("location") != ws.location:
+        raise ValueError(
+            f"App '{display_name}' is in location '{match.group('location')}', "
+            f"expected '{ws.location}'."
+        )
+    return ws.app_resource(match.group("app_id"))
 
 
 def _bundle_files(app_dir: Path) -> list[Path]:
@@ -275,22 +447,66 @@ def zip_app_bundle(
     return buffer.getvalue()
 
 
-def push_app(ws: Workspace, app_resource: str, display_name: str) -> None:
+def _log_overwrite_evaluation_inventory(app_resource: str) -> None:
+    """Log the full remote evaluation inventory that OVERWRITE import will clear."""
+    existing = list(evaluations_client(app_resource).list_evaluations(app_resource))
+    if not existing:
+        logger.info("   Remote evaluation inventory on %s: 0 evaluation(s).", app_resource)
+        return
+    goldens = [ev for ev in existing if is_golden_evaluation(ev)]
+    non_goldens = [ev for ev in existing if not is_golden_evaluation(ev)]
+    all_names = ", ".join(sorted(str(ev.display_name) for ev in existing))
+    logger.info(
+        "   Remote evaluation inventory on %s to be cleared by OVERWRITE: "
+        "%d total (%d golden, %d non-golden/scenario): %s",
+        app_resource,
+        len(existing),
+        len(goldens),
+        len(non_goldens),
+        all_names,
+    )
+    if non_goldens:
+        names = ", ".join(sorted(str(ev.display_name) for ev in non_goldens))
+        logger.warning(
+            "   OVERWRITE will also clear %d non-golden evaluation(s): %s",
+            len(non_goldens),
+            names,
+        )
+
+
+def push_app(
+    ws: Workspace,
+    app_resource: str,
+    display_name: str,
+    *,
+    force_active_runs: bool = False,
+    _inventory_logged: bool = False,
+) -> None:
     """Import the workspace's app bundle over ``app_resource`` using OVERWRITE.
 
-    Raises ``RuntimeError`` if the platform returns any import warnings or if
-    remote tool declarations do not match ``ws.app_dir``.
+    Validates bundle packaging first, logs the remote evaluation inventory
+    impacted by OVERWRITE, runs a final active-run gate immediately before
+    ``import_app`` (unless ``force_active_runs`` is True), and raises
+    ``RuntimeError`` on any import warnings or remote tool declaration mismatch.
     """
-    logger.info("==> Deploying %s to %s...", ws.app_dir, app_resource)
+    canonical_resource = _canonicalize_workspace_resource(ws, app_resource)
+    logger.info("==> Deploying %s to %s (displayName='%s')...", ws.app_dir, canonical_resource, display_name)
     content = zip_app_bundle(
         ws.app_dir,
         display_name,
         maps_mcp_service_account=ws.maps_mcp_service_account,
     )
+    if not _inventory_logged:
+        _log_overwrite_evaluation_inventory(canonical_resource)
+    ensure_no_active_runs(
+        canonical_resource,
+        force_active_runs=force_active_runs,
+        operation_label="OVERWRITE import",
+    )
     resp = (
         apps_client(ws)
         .import_app(
-            app_resource, app_content=content, conflict_strategy="OVERWRITE"
+            canonical_resource, app_content=content, conflict_strategy="OVERWRITE"
         )
         .result()
     )
@@ -303,27 +519,32 @@ def push_app(ws: Workspace, app_resource: str, display_name: str) -> None:
             + "; ".join(str(w) for w in warnings)
         )
     logger.info("Pushed app bundle as '%s'.", display_name)
-    verify_expected_tools(ws, app_resource)
+    verify_expected_tools(ws, canonical_resource)
 
 
 def resolve_app_resource(ws: Workspace, target: str | None = None) -> str:
-    """Resolve ``target`` into a fully qualified CXAS app resource name."""
-    if not target or target in ("prod", "production"):
+    """Resolve ``target`` into a workspace-bound canonical CXAS app resource name."""
+    if target is None:
         return ws.prod_app_resource
-    if target == "dev":
+    cleaned = target.strip()
+    if not cleaned:
+        raise ValueError("Target app resource or alias must not be empty.")
+    if cleaned in ("prod", "production"):
+        return ws.prod_app_resource
+    if cleaned == "dev":
         if ws.dev_app_id:
             return ws.app_resource(ws.dev_app_id)
         found = find_app_resource(ws, ws.dev_display_name)
         if found:
             return found
         raise RuntimeError("Could not find dev app resource.")
-    if target.startswith("projects/"):
-        return _with_project_id(ws, target)
-    if re.match(r"^[0-9a-fA-F-]{36}$", target):
-        return ws.app_resource(target)
-    app_res = find_app_resource(ws, target)
+    if cleaned.startswith("projects/"):
+        return _canonicalize_workspace_resource(ws, cleaned)
+    if re.match(r"^[0-9a-fA-F-]{36}$", cleaned):
+        return ws.app_resource(cleaned)
+    app_res = find_app_resource(ws, cleaned)
     if not app_res:
-        raise RuntimeError(f"Could not find app resource for: {target}")
+        raise RuntimeError(f"Could not find app resource for: {cleaned}")
     return app_res
 
 
@@ -413,17 +634,20 @@ def create_deployment(
     ws: Workspace,
     deployment_id: str,
     version: str,
-    channel_type: str = "GOOGLE_TELEPHONY_PLATFORM",
+    channel_type: str,
     display_name: str | None = None,
     app_resource: str | None = None,
 ) -> str:
     """Create a channel deployment pointing to a specific CXAS app version."""
+    clean_channel = (channel_type or "").strip()
+    if not clean_channel:
+        raise ValueError("channel_type is required when creating a deployment.")
     app_res = resolve_app_resource(ws, app_resource)
     logger.info(
         "Creating deployment '%s' on %s (Channel: %s, Version: %s)...",
         deployment_id,
         app_res,
-        channel_type,
+        clean_channel,
         version,
     )
     from cxas_scrapi.core.deployments import Deployments
@@ -438,7 +662,7 @@ def create_deployment(
         deployment_id=deployment_id,
         display_name=display_name or deployment_id,
         app_version=v_target,
-        channel_type=channel_type,
+        channel_type=clean_channel,
         disable_barge_in_control=False,
         disable_dtmf=False,
     )
@@ -537,25 +761,43 @@ def promote_deployment(
 
 USAGE_LINE = (
     "Usage: python manage_app.py [--config <gecx-config.json>] "
-    "[push|resolve-resource|list-versions|create-version|list-deployments|"
+    "[push [target] [--yes] [--create-version] [--version-name NAME] [--force-active-runs]|"
+    "resolve-resource|list-versions|create-version|list-deployments|"
     "create-deployment|promote] [args...]"
 )
 
 
-def _display_name_for_target(ws: Workspace, target: str | None) -> str:
-    """Resolve the displayName written into the imported app archive."""
-    if not target or target in ("prod", "production"):
+def _display_name_for_target(
+    ws: Workspace, target: str | None, app_resource: str
+) -> str:
+    """Resolve the displayName written into the imported app archive without clobbering pilot names."""
+    if app_resource == ws.prod_app_resource:
         return ws.app_name
-    if target == "dev":
+    if target == "dev" or (ws.dev_app_id and app_resource == ws.app_resource(ws.dev_app_id)):
         return ws.dev_display_name
-    if target.startswith("projects/") or re.match(r"^[0-9a-fA-F-]{36}$", target):
-        app_res = resolve_app_resource(ws, target)
-        if app_res == ws.prod_app_resource:
-            return ws.app_name
-        if ws.dev_app_id and app_res == ws.app_resource(ws.dev_app_id):
-            return ws.dev_display_name
-        return ws.app_name
-    return target
+    if target and not target.startswith("projects/") and not re.match(
+        r"^[0-9a-fA-F-]{36}$", target
+    ):
+        return target
+    remote_app = apps_client(ws).get_app(app_resource)
+    existing_name = str(getattr(remote_app, "display_name", "") or "").strip()
+    if not existing_name:
+        raise RuntimeError(
+            f"Could not read existing display_name for explicit target '{app_resource}'; "
+            "refusing to overwrite displayName with default app_name."
+        )
+    return existing_name
+
+
+def validate_version_name(version_name: str) -> str:
+    """Reject empty, option-like, or reserved target aliases passed as an explicit version name."""
+    cleaned = (version_name or "").strip()
+    if cleaned.lower() in _RESERVED_VERSION_NAMES or cleaned.startswith("-"):
+        raise ValueError(
+            f"Invalid version name '{version_name}': must be non-empty, must not start "
+            "with '-', and must not be prod, production, or dev."
+        )
+    return cleaned
 
 
 def confirm_prod_overwrite(
@@ -568,10 +810,12 @@ def confirm_prod_overwrite(
         return
     if not sys.stdin.isatty():
         raise RuntimeError(
-            f"Refusing non-interactive OVERWRITE of prod app '{app_resource}': pass --yes to confirm."
+            f"Refusing non-interactive full OVERWRITE of prod app '{app_resource}' "
+            "(replaces entire app and clears remote evaluations): pass --yes to confirm."
         )
     sys.stderr.write(
-        f"Confirm OVERWRITE import to prod app '{ws.prod_app_id}' in project '{ws.project_id}'? [y/N]: "
+        f"Confirm full OVERWRITE import to prod app '{ws.prod_app_id}' in project '{ws.project_id}' "
+        "(replaces entire app and clears all remote evaluations)? [y/N]: "
     )
     sys.stderr.flush()
     reply = sys.stdin.readline().strip().lower()
@@ -580,13 +824,26 @@ def confirm_prod_overwrite(
 
 
 def _push_cli(ws: Workspace, args: argparse.Namespace) -> None:
-    """Execute ``push [target] [--yes] [--create-version [VERSION_NAME]]``."""
+    """Execute ``push [target] [--yes] [--create-version] [--version-name NAME] [--force-active-runs]``."""
     app_resource = resolve_app_resource(ws, args.target)
+    logger.info("Resolved push target: %s", app_resource)
+    explicit_version = (
+        validate_version_name(args.version_name)
+        if args.version_name is not None
+        else None
+    )
+    _log_overwrite_evaluation_inventory(app_resource)
     confirm_prod_overwrite(ws, app_resource, bool(args.assume_yes))
-    display_name = _display_name_for_target(ws, args.target)
-    push_app(ws, app_resource, display_name)
-    if args.create_version is not None:
-        version_name = args.create_version or datetime.now(UTC).strftime(
+    display_name = _display_name_for_target(ws, args.target, app_resource)
+    push_app(
+        ws,
+        app_resource,
+        display_name,
+        force_active_runs=bool(args.force_active_runs),
+        _inventory_logged=True,
+    )
+    if args.create_version or explicit_version is not None:
+        version_name = explicit_version or datetime.now(UTC).strftime(
             "v-%Y%m%d-%H%M%S"
         )
         create_version(ws, version_name, app_resource=app_resource)
@@ -610,13 +867,28 @@ def _promote_cli(ws: Workspace, args: argparse.Namespace) -> None:
         )
 
 
+def normalize_cli_argv(raw_args: list[str]) -> list[str]:
+    """Translate ``--create-version=NAME`` into ``--create-version --version-name NAME``."""
+    normalized: list[str] = []
+    for arg in raw_args:
+        if arg.startswith("--create-version="):
+            value = arg.split("=", 1)[1]
+            validate_version_name(value)
+            normalized.extend(["--create-version", "--version-name", value])
+        else:
+            normalized.append(arg)
+    return normalized
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI subcommand parser for manage_app.py."""
-    parser = argparse.ArgumentParser(add_help=False, prog="manage_app.py")
+    parser = argparse.ArgumentParser(
+        add_help=False, prog="manage_app.py", allow_abbrev=False
+    )
     add_config_argument(parser)
     sub = parser.add_subparsers(dest="action")
 
-    p_push = sub.add_parser("push", add_help=False)
+    p_push = sub.add_parser("push", add_help=False, allow_abbrev=False)
     p_push.add_argument("target", nargs="?", default=None)
     p_push.add_argument(
         "-y",
@@ -628,42 +900,64 @@ def build_parser() -> argparse.ArgumentParser:
     p_push.add_argument(
         "--create-version",
         dest="create_version",
-        nargs="?",
-        const="",
+        action="store_true",
+        default=False,
+    )
+    p_push.add_argument(
+        "--version-name",
+        dest="version_name",
         default=None,
+    )
+    p_push.add_argument(
+        "--force-active-runs",
+        dest="force_active_runs",
+        action="store_true",
+        default=False,
     )
     p_push.set_defaults(func=_push_cli)
 
-    p_resolve = sub.add_parser("resolve-resource", add_help=False)
+    p_resolve = sub.add_parser("resolve-resource", add_help=False, allow_abbrev=False)
     p_resolve.add_argument("target", nargs="?", default=None)
-    p_resolve.set_defaults(
-        func=lambda ws, a: print(resolve_app_resource(ws, a.target))
+    p_resolve.add_argument(
+        "--show-overwrite-inventory",
+        dest="show_overwrite_inventory",
+        action="store_true",
+        default=False,
     )
 
-    p_list_v = sub.add_parser("list-versions", add_help=False)
+    def _resolve_cli(ws: Workspace, a: argparse.Namespace) -> None:
+        res = resolve_app_resource(ws, a.target)
+        if a.show_overwrite_inventory:
+            _log_overwrite_evaluation_inventory(res)
+        print(res)
+
+    p_resolve.set_defaults(func=_resolve_cli)
+
+    p_list_v = sub.add_parser("list-versions", add_help=False, allow_abbrev=False)
     p_list_v.add_argument("target", nargs="?", default=None)
     p_list_v.set_defaults(func=lambda ws, a: list_versions(ws, a.target))
 
-    p_create_v = sub.add_parser("create-version", add_help=False)
+    p_create_v = sub.add_parser("create-version", add_help=False, allow_abbrev=False)
     p_create_v.add_argument("version_name")
     p_create_v.add_argument("description", nargs="?", default="")
     p_create_v.add_argument("target", nargs="?", default=None)
     p_create_v.set_defaults(
         func=lambda ws, a: create_version(
-            ws, a.version_name, description=a.description, app_resource=a.target
+            ws,
+            validate_version_name(a.version_name),
+            description=a.description,
+            app_resource=a.target,
         )
     )
 
-    p_list_d = sub.add_parser("list-deployments", add_help=False)
+    p_list_d = sub.add_parser("list-deployments", add_help=False, allow_abbrev=False)
     p_list_d.add_argument("target", nargs="?", default=None)
     p_list_d.set_defaults(func=lambda ws, a: list_deployments(ws, a.target))
 
-    p_create_d = sub.add_parser("create-deployment", add_help=False)
+    p_create_d = sub.add_parser("create-deployment", add_help=False, allow_abbrev=False)
     p_create_d.add_argument("deployment_id")
     p_create_d.add_argument("version")
-    p_create_d.add_argument(
-        "channel_type", nargs="?", default="GOOGLE_TELEPHONY_PLATFORM"
-    )
+    p_create_d.add_argument("channel_type")
     p_create_d.add_argument("target", nargs="?", default=None)
     p_create_d.set_defaults(
         func=lambda ws, a: create_deployment(
@@ -675,7 +969,7 @@ def build_parser() -> argparse.ArgumentParser:
         )
     )
 
-    p_promote = sub.add_parser("promote", add_help=False)
+    p_promote = sub.add_parser("promote", add_help=False, allow_abbrev=False)
     p_promote.add_argument("deployment_id")
     p_promote.add_argument("version_or_split")
     p_promote.add_argument("target", nargs="?", default=None)
@@ -684,15 +978,28 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _is_help_request(raw_args: list[str]) -> bool:
+    """Return True only for intentional top-level or subcommand help flags, not option-like values."""
+    if not raw_args:
+        return False
+    if raw_args[0] in ("help", "-h", "--help"):
+        return True
+    return (
+        len(raw_args) == 2
+        and raw_args[1] in ("-h", "--help")
+        and raw_args[0] != "create-version"
+    )
+
+
 def main(argv: list[str] | None = None) -> None:
     """Parse arguments and run the requested CXAS management subcommand."""
     raw_args = sys.argv[1:] if argv is None else argv
-    wants_help = bool(raw_args and raw_args[0] == "help")
-    if not raw_args or wants_help or any(a in ("-h", "--help") for a in raw_args):
+    if not raw_args or _is_help_request(raw_args):
         logger.info(USAGE_LINE)
         sys.exit(0 if raw_args else 1)
 
-    args = build_parser().parse_args(raw_args)
+    normalized = normalize_cli_argv(raw_args)
+    args = build_parser().parse_args(normalized)
     if not args.action:
         logger.info(USAGE_LINE)
         sys.exit(1)

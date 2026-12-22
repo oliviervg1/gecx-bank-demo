@@ -85,7 +85,14 @@ describe('MortgagePage', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Overpay' }))
     const lumpInput = screen.getByLabelText('Custom lump sum (£):')
     fireEvent.change(lumpInput, { target: { value: '5000' } })
-    expect(screen.getAllByText('£5,000.00').length).toBeGreaterThan(0)
+    expect(screen.getByTestId('mortgage-effective-lump')).toHaveTextContent('£5,000.00')
+
+    // Oversized direct entry above the £214,500 balance displays the capped effective lump sum
+    fireEvent.change(lumpInput, { target: { value: '500000' } })
+    expect(screen.getByTestId('mortgage-effective-lump')).toHaveTextContent(
+      '£214,500.00 (capped at balance)',
+    )
+    expect(screen.getByTestId('overpay-allowance-status')).not.toHaveTextContent('£500,000.00')
 
     fireEvent.click(screen.getByRole('tab', { name: 'Fixed Rates' }))
     expect(screen.getByText('£1,365.17/mo')).toBeInTheDocument()

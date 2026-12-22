@@ -102,7 +102,7 @@ def test_pending_anomaly_two_strike_ladder_and_stray_confirmation_safety(
         "Netflix": "unrecognised"
     }
     assert cancel_no_state["everyday_state"]["pending_anomaly_vendor"] == ""
-    assert cancel_no_state["everyday_state"]["pending_redirect_offer"] is False
+    assert cancel_no_state["everyday_state"]["pending_redirect_offer"] == {}
     assert cancel_no_state["everyday_state"]["last_discussed_subscription"] == {}
 
     cancel_empty_state = make_seeded_state("chloe", struct_fixtures)
@@ -125,32 +125,38 @@ def test_pending_redirect_offer_two_strike_ladder_and_bare_yes_no(
     ns["assist_everyday_banking"](
         query_type="cancel_subscription", vendor_name="Netflix", anomaly_confirmed="yes"
     )
-    assert state["everyday_state"]["pending_redirect_offer"] is True
+    assert state["everyday_state"]["pending_redirect_offer"] == {
+        "vendor": "Netflix",
+        "monthly_pence": 4500,
+    }
     seq_after_cancel = state["ui_view_state"]["seq"]
 
     # Strike 1 empty args re-asks the £45 redirect offer and increments unclear_count
     reask = ns["assist_everyday_banking"]()
     assert "£45 a month" in reask["agent_action"]
-    assert state["everyday_state"]["pending_redirect_offer"] is True
+    assert state["everyday_state"]["pending_redirect_offer"] == {
+        "vendor": "Netflix",
+        "monthly_pence": 4500,
+    }
     assert state["unclear_count"] == "1"
     assert state["ui_view_state"]["seq"] == seq_after_cancel
 
-    # Accepting via anomaly_confirmed="yes" pivots to savings_agent and resets unclear_count
-    accepted = ns["assist_everyday_banking"](anomaly_confirmed="yes")
-    assert "£45 a month freed from Netflix" in accepted["agent_action"]
+    # Accepting via explicit redirect_confirmed="yes" pivots to savings_agent and resets unclear_count
+    accepted = ns["assist_everyday_banking"](redirect_confirmed="yes")
+    assert "£45 a month from Netflix" in accepted["agent_action"]
     assert state["unclear_count"] == "0"
     assert state["target_agent"] == "savings_agent"
     assert state["handoff_context"]["freed_monthly_pence"] == 4500
 
-    # Declining via anomaly_confirmed="no" clears pending_redirect_offer and preserves vendor anomaly_by_vendor
+    # Declining via explicit redirect_confirmed="no" clears pending_redirect_offer and preserves vendor anomaly_by_vendor
     decline_state = make_seeded_state("chloe", struct_fixtures)
     dec_ns = load_controller_namespace("assist_everyday_banking", decline_state)
     dec_ns["assist_everyday_banking"](
         query_type="cancel_subscription", vendor_name="Netflix", anomaly_confirmed="yes"
     )
-    declined = dec_ns["assist_everyday_banking"](anomaly_confirmed="no")
+    declined = dec_ns["assist_everyday_banking"](redirect_confirmed="no")
     assert "leave your savings pot as it is" in declined["agent_action"]
-    assert decline_state["everyday_state"]["pending_redirect_offer"] is False
+    assert decline_state["everyday_state"]["pending_redirect_offer"] == {}
     assert decline_state["everyday_state"]["anomaly_by_vendor"] == {"Netflix": "confirmed"}
     assert decline_state.get("target_agent", "") == ""
 
@@ -164,7 +170,7 @@ def test_pending_redirect_offer_two_strike_ladder_and_bare_yes_no(
     assert s2_state["unclear_count"] == "1"
     s2_ns["assist_everyday_banking"]()
     assert s2_state["unclear_count"] == "0"
-    assert s2_state["everyday_state"]["pending_redirect_offer"] is False
+    assert s2_state["everyday_state"]["pending_redirect_offer"] == {}
     assert s2_state["ui_view_state"]["page"] == "home"
 
 

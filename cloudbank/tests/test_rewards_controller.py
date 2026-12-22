@@ -1756,7 +1756,7 @@ def test_bidirectional_spoke_pivots_and_wall_clock_weekend_weather(
     e_ns["assist_everyday_banking"](switch_intent="REWARDS")
     assert state["target_agent"] == "rewards_agent"
     assert state["handoff_context"] == {}
-    assert state["everyday_state"]["pending_redirect_offer"] is False
+    assert state["everyday_state"]["pending_redirect_offer"] == {}
     state["target_agent"] = ""
 
     # Savings -> Rewards clears stale handoff_context; Mortgages -> Rewards clears mortgage_state.
@@ -5051,3 +5051,187 @@ def test_rewards_voice_reply_active_bundle_smoke(
     assert len(_voice_mid_turn_tags(active_voice)) <= 1
     if state.get("ui_view_state", {}).get("maps_sources") and "\n- " in active_action:
         assert "This uses Google Maps data" in active_voice and "Rewards panel" in active_voice
+
+
+def test_merchant_details_preserves_same_origin_itinerary_and_invalidates_on_origin_change_or_revocation(
+    struct_fixtures: dict[str, dict[str, Any]],
+    ui_view_state_schema: dict[str, Any],
+) -> None:
+    """Verify same-origin merchant_details keeps last_itinerary_* while origin change/revocation clears it."""
+    state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns = _load_synthetic_rewards_ns(state)
+
+    plan_res = ns["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="Manchester",
+        stop_count="2",
+    )
+    _assert_rewards_envelope(plan_res, state, ui_view_state_schema)
+    stop_ids_before = list(state["rewards_state"]["last_itinerary_stop_ids"])
+    assert len(stop_ids_before) == 2
+
+    # Same-origin merchant_details MUST preserve last_itinerary_stop_ids so add_itinerary_stop still appends.
+    details_res = ns["assist_rewards"](
+        query_type="merchant_details",
+        merchant_name="Chapter One Books",
+    )
+    _assert_rewards_envelope(details_res, state, ui_view_state_schema)
+    assert state["rewards_state"]["last_itinerary_stop_ids"] == stop_ids_before
+
+    added_res = ns["assist_rewards"](query_type="add_itinerary_stop")
+    _assert_rewards_envelope(added_res, state, ui_view_state_schema)
+    stop_ids_after = list(state["rewards_state"]["last_itinerary_stop_ids"])
+    assert len(stop_ids_after) == 3
+    for prior_id in stop_ids_before:
+        assert prior_id in stop_ids_after
+
+    # Explicit origin city change on merchant_details MUST invalidate the Manchester itinerary.
+    london_res = ns["assist_rewards"](
+        query_type="merchant_details",
+        merchant_name="Koya Soho",
+        location_override="London",
+    )
+    _assert_rewards_envelope(london_res, state, ui_view_state_schema)
+    assert state["rewards_state"]["last_itinerary_stop_ids"] == []
+
+    # Browser-location revocation before merchant_details MUST also invalidate the old itinerary.
+    st_rev = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    st_rev["customer_location"] = {
+        "lat": 53.4832,
+        "lng": -2.2361,
+        "source": "browser",
+        "grant_id": 1,
+    }
+    ns_rev = _load_synthetic_rewards_ns(st_rev)
+    ns_rev["assist_rewards"](
+        query_type="weekend_itinerary", categories="all", stop_count="2"
+    )
+    assert len(st_rev["rewards_state"]["last_itinerary_stop_ids"]) == 2
+    st_rev["customer_location"] = {}
+    rev_details = ns_rev["assist_rewards"](
+        query_type="merchant_details", merchant_name="Chapter One Books"
+    )
+    _assert_rewards_envelope(rev_details, st_rev, ui_view_state_schema)
+    assert st_rev["rewards_state"]["last_itinerary_stop_ids"] == []
+
+
+def test_uk_street_names_near_participating_cities_corroborated_and_non_uk_rejected(
+    struct_fixtures: dict[str, dict[str, Any]],
+) -> None:
+    """Verify UK streets sharing tokens with non-UK places are accepted near participating cities."""
+    state = make_seeded_state("chloe", struct_fixtures)
+    ns = _load_synthetic_rewards_ns(state)
+    check = ns["_is_corroborated_uk_place"]
+
+    assert check("Jersey Street, Ancoats, Manchester", "Ancoats, Manchester M4 6JG", 450.0) is True
+    assert check("Cork Street, Mayfair, London", "Mayfair, London W1S 3NQ", 1200.0) is True
+    assert check("Cork, Ireland", "County Cork, Ireland", 310_000.0) is False
+    assert check("Saint Helier, Jersey", "Channel Islands, Jersey", 280_000.0) is False
+
+
+def test_navigate_home_and_profile_clear_transient_rewards_stage(
+    struct_fixtures: dict[str, dict[str, Any]],
+    ui_view_state_schema: dict[str, Any],
+) -> None:
+    """Verify NAVIGATE_HOME and NAVIGATE_PROFILE clear awaiting_* stages and pending slots."""
+    for nav_intent in ("NAVIGATE_HOME", "NAVIGATE_PROFILE"):
+        state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+        ns = _load_synthetic_rewards_ns(state)
+        ns["assist_rewards"](query_type="nearby_offers")
+        assert state["rewards_state"]["stage"] == "awaiting_location"
+
+        res = ns["assist_rewards"](switch_intent=nav_intent)
+        _assert_rewards_envelope(res, state, ui_view_state_schema)
+        assert state["rewards_state"]["stage"] == ""
+        assert state["rewards_state"]["pending_intent"] == ""
+        assert state["rewards_state"]["last_itinerary_stop_ids"] == []
+
+
+def test_mcp_error_diagnostics_and_top_level_exception_are_pii_safe(
+    struct_fixtures: dict[str, dict[str, Any]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify MCP error logs only emit int status_code + symbolic code and top-level except hides messages."""
+    state = make_seeded_state("chloe", struct_fixtures)
+    ns = _load_synthetic_rewards_ns(state)
+    unwrap = ns["_unwrap_mcp_response"]
+
+    class _StatusResp:
+        def __init__(self, *, ok: bool, status_code: Any, text: str = "err") -> None:
+            self.ok = ok
+            self.status_code = status_code
+            self.text = text
+
+        def json(self) -> dict[str, Any]:
+            return {}
+
+    with caplog.at_level("WARNING"):
+        # Outer address-like error string and compact postcode/name -> mapped to UNKNOWN_ERROR_CODE
+        body1, err1 = unwrap(
+            {"status": "error", "error": "19 Lever Street 53.4801,-2.2512"},
+            op_name="search_places",
+        )
+        assert body1 is None and err1 is True
+        body1b, err1b = unwrap(
+            {"status": "error", "error": "M11BY"},
+            op_name="search_places",
+        )
+        assert body1b is None and err1b is True
+        body1c, err1c = unwrap(
+            {"status": "error", "code": "UNITOM"},
+            op_name="search_places",
+        )
+        assert body1c is None and err1c is True
+
+        # Inner text_output address-like error_code and compact postcode/name -> mapped to UNKNOWN_ERROR_CODE
+        body2, err2 = unwrap(
+            {"text_output": [json.dumps({"isError": True, "error_code": "221B Baker Street"})]},
+            op_name="compute_routes",
+        )
+        assert body2 is None and err2 is True
+        body2b, err2b = unwrap(
+            {"text_output": [json.dumps({"isError": True, "error": "M11BY"})]},
+            op_name="compute_routes",
+        )
+        assert body2b is None and err2b is True
+        body2c, err2c = unwrap(
+            {"text_output": [json.dumps({"isError": True, "error_code": "UNITOM"})]},
+            op_name="compute_routes",
+        )
+        assert body2c is None and err2c is True
+
+        # Valid allowlisted symbolic error code + int HTTP status vs bool status
+        body3, err3 = unwrap(
+            {"status": "error", "code": "RESOURCE_EXHAUSTED"},
+            op_name="lookup_weather",
+        )
+        assert body3 is None and err3 is True
+        body4, err4 = unwrap(_StatusResp(ok=False, status_code=429), op_name="search_places")
+        assert body4 is None and err4 is True
+        body5, err5 = unwrap(_StatusResp(ok=False, status_code=True), op_name="search_places")
+        assert body5 is None and err5 is True
+
+    assert "19 Lever Street" not in caplog.text
+    assert "53.4801" not in caplog.text
+    assert "221B Baker Street" not in caplog.text
+    assert "M11BY" not in caplog.text
+    assert "UNITOM" not in caplog.text
+    assert "UNKNOWN_ERROR_CODE" in caplog.text
+    assert "RESOURCE_EXHAUSTED" in caplog.text
+    assert "status_code=429" in caplog.text
+    assert "status_code=True" not in caplog.text
+
+    # Top-level exception logs class + file:line without leaking the exception message.
+    caplog.clear()
+
+    def _boom(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("secret-address-42-oxford-street-51.515")
+
+    ns["_dispatch_rewards"] = _boom
+    with caplog.at_level("ERROR"):
+        out = ns["assist_rewards"](query_type="nearby_offers")
+    assert "temporary issue" in out["agent_action"]
+    assert "RuntimeError" in caplog.text
+    assert "secret-address-42-oxford-street-51.515" not in caplog.text
+    assert ":" in caplog.text

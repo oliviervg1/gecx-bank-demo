@@ -1463,4 +1463,23 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
     expect(lateGrantARewards.state.latestUiState?.page).toBe('savings')
     expect(lateGrantARewards.state.activeAgentName).toBe('savings_agent')
   })
+
+  it('concatenates stateful-proxy sanitized deltas and cumulative replays cleanly', () => {
+    const ready = connectedReadyState('sess-stream-deltas')
+    const afterDeltas = step(
+      ready,
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'text', text: 'Your balance is', partial: true } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'text', text: '£1,200.', partial: true } },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Your balance is £1,200. Anything else?', partial: false },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 1 } },
+    ).state
+
+    expect(afterDeltas.turns).toHaveLength(1)
+    expect(afterDeltas.turns[0]?.text).toBe('Your balance is £1,200. Anything else?')
+    expect(afterDeltas.turns[0]?.partial).toBe(false)
+  })
 })

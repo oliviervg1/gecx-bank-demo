@@ -18,18 +18,27 @@ Core invariants:
 
 ```mermaid
 flowchart TD
-    Entry["assist_everyday_banking(query_type, category, vendor_name, period, anomaly_confirmed, switch_intent)"] --> Norm["Normalise customer_snapshot & read everyday_state"]
-    Norm --> Switch{"switch_intent != ''?"}
-    Switch -->|"SAVINGS / MORTGAGES"| Pivot["_stage_spoke_pivot(): copy freed_monthly_pence to handoff_context + set target_agent"]
-    Switch -->|"REWARDS"| RewardsPivot["Clear handoff_context, pending_anomaly_vendor, pending_redirect_offer + set target_agent = rewards_agent"]
-    Switch -->|"NAVIGATE_HOME / NAVIGATE_PROFILE / CAPABILITIES / FAREWELL"| LocalNav["_handle_switch_intent() locally + clear pending flags"]
-    Switch -->|"Empty"| Offer{"pending_redirect_offer and bare yes/no?"}
-    Offer -->|"Yes -> SAVINGS / No -> stay"| OfferReply["_handle_redirect_offer_reply()"]
-    Offer -->|"Otherwise"| Dispatch{"query_type / inferred slot"}
+    Entry["assist_everyday_banking(...) -> _route_everyday_entry()"] --> SupSwitch{"Superseding switch_intent? (REWARDS / NAVIGATE_* / CAPABILITIES / FAREWELL)"}
+    SupSwitch -->|"Yes"| LocalNav["Clear pending_redirect_offer + _handle_switch_intent()"]
+    SupSwitch -->|"No"| Dispute{"anomaly_confirmed == 'no'?"}
+    Dispute -->|"Yes + switch_intent"| DisputeSwitch["Clear pending_redirect_offer + _handle_switch_intent()"]
+    Dispute -->|"Yes (local)"| Norm["Normalise customer_snapshot & dispatch local query"]
+    Dispute -->|"No"| OfferAccept{"redirect_confirmed == 'yes' and no domain query?"}
+    OfferAccept -->|"Yes"| OfferReply["_handle_redirect_offer_acceptance(): copy pending_redirect_offer to handoff_context + stage target_agent"]
+    OfferAccept -->|"No"| OfferDecline{"redirect_confirmed == 'no'?"}
+    OfferDecline -->|"Yes + switch_intent"| DeclineSwitch["Clear pending_redirect_offer + _handle_switch_intent()"]
+    OfferDecline -->|"Yes (no domain query)"| DeclineMsg["Clear pending_redirect_offer + confirm decline"]
+    OfferDecline -->|"Yes + domain query"| Norm
+    OfferDecline -->|"No"| DomainYes{"redirect_confirmed == 'yes' + domain query?"}
+    DomainYes -->|"Yes"| Norm
+    DomainYes -->|"No"| Switch{"Remaining switch_intent (SAVINGS / MORTGAGES)?"}
+    Switch -->|"Yes"| Pivot["_stage_spoke_pivot(): clear pending_redirect_offer, handoff_context = {}, stage target_agent"]
+    Switch -->|"No"| Norm
+    Norm --> Dispatch{"_dispatch_everyday(): query_type / inferred slot"}
     Dispatch -->|"balance"| Bal["_handle_balance() -> page: home"]
     Dispatch -->|"overview"| Ov["_handle_overview() -> page: spending, view: overview"]
     Dispatch -->|"anomaly_followup"| Anom["_handle_anomaly_followup(yes | no) on is_anomaly row"]
-    Dispatch -->|"cancel_subscription"| Cancel["_handle_cancel_subscription(): allowlisted search_help + <untrusted_web_snippet>"]
+    Dispatch -->|"cancel_subscription"| Cancel["_handle_cancel_subscription(): allowlisted search_help + bind pending_redirect_offer"]
     Dispatch -->|"category / vendor / trend / subscriptions"| Views["Emit matching Spending subview + integer-pence summary"]
     Dispatch -->|"Empty / Unusable"| Unclear["_handle_empty_or_unclear(): increment unclear_count, clear pending on Strike 2"]
 ```
@@ -63,6 +72,7 @@ def assist_everyday_banking(
     vendor_name: str = "",
     period: Literal["", "this_month", "last_month", "two_months_ago"] = "",
     anomaly_confirmed: Literal["", "yes", "no"] = "",
+    redirect_confirmed: Literal["", "yes", "no"] = "",
     switch_intent: Literal[
         "",
         "SAVINGS",
@@ -82,7 +92,8 @@ def assist_everyday_banking(
 | `category` | `Literal[...]` | No (default `""`) | Spending category for category drilldowns (`"groceries"`, `"coffee_shops"`, `"eating_out"`, `"subscriptions"`, `"transport"`, `"shopping"`, `"bills"`, `"entertainment"`). |
 | `vendor_name` | `str` | No (default `""`) | Merchant or subscription provider spoken by the caller (resolved against `snapshot["transactions"]`). |
 | `period` | `Literal[...]` | No (default `""`) | Statement month scope (`"this_month"`, `"last_month"`, or `"two_months_ago"`). |
-| `anomaly_confirmed` | `Literal["", "yes", "no"]` | No (default `""`) | `"yes"` when confirming a flagged charge (or accepting a pending savings redirect offer), `"no"` when disputing or declining. |
+| `anomaly_confirmed` | `Literal["", "yes", "no"]` | No (default `""`) | `"yes"` when confirming a flagged charge, `"no"` when disputing it. |
+| `redirect_confirmed` | `Literal["", "yes", "no"]` | No (default `""`) | `"yes"` when explicitly accepting an active freed-subscription redirect offer (defaults to Savings unless `switch_intent="MORTGAGES"` is set), `"no"` when declining it. |
 | `switch_intent` | `Literal[...]` | No (default `""`) | Cross-product pivot or local navigation (`"SAVINGS"`, `"MORTGAGES"`, `"REWARDS"`, `"NAVIGATE_HOME"`, `"NAVIGATE_PROFILE"`, `"CAPABILITIES"`, `"FAREWELL"`). |
 
 ## 4. Sub-Flow Details & Session State Reads/Writes
@@ -91,7 +102,7 @@ def assist_everyday_banking(
 
 - `_normalize_snapshot`, `_parse_demo_date`, `_month_name_for_offset()`, `_format_gbp`, `_format_bps`, and `_emit_ui_view`: coerce `protobuf.Struct` numbers to `int`, validate `demo_date` via `datetime.date` (spliced from `controller_common.py`), format currency and rates, and increment `ui_view_state.seq` (attaching per-merchant `anomaly_by_vendor`).
 - `_normalize_vendor_forms`, `_contains_token_sequence`, `_vendors_equal`, and `_match_vendor_rows`: Unicode exact and whole-token vendor matching across customer transactions.
-- `_handle_switch_intent`, `_stage_spoke_pivot()`, and `_handle_redirect_offer_reply()`: spoke-local navigation with pending-flag and `handoff_context` cleanup, `pass_count > 4` loop guard, `handoff_context` staging for `SAVINGS` / `MORTGAGES`, and explicit `handoff_context`, `pending_anomaly_vendor`, and `pending_redirect_offer` cleanup on `REWARDS` pivots.
+- `_route_everyday_entry`, `_handle_switch_intent`, `_stage_spoke_pivot()`, and `_handle_redirect_offer_acceptance()`: entry routing precedence (superseding switches and disputes before redirect acceptance), spoke-local navigation with pending-flag and `handoff_context` cleanup, `pass_count > 4` loop guard, `handoff_context` staging for `SAVINGS` / `MORTGAGES`, and explicit `handoff_context`, `pending_anomaly_vendor`, and `pending_redirect_offer` cleanup on `REWARDS` pivots.
 - `_handle_balance()`, `_month_delta_clause()`, `_overview_with_anomaly()`, and `_handle_overview()`: current account balance, monthly spend totals, month-on-month delta, and unconfirmed anomaly prompt.
 - `_mark_anomaly_unrecognised()`, `_handle_anomaly_followup()`, `_resolve_cancellation_target()`, `_record_cancellation_state`, `_sanitize_diagnosis_text`, `_unwrap_search_response`, `_lookup_cancellation_guidance`, and `_handle_cancel_subscription()`: per-vendor `anomaly_by_vendor` tracking (including `"no"` alongside cancellation or deferred queries) and exact `https://` official-host allowlisted `tools.search_help` wrapping with hardened contact-detail stripping and `<untrusted_web_snippet>` delimiters.
 - `_handle_category()`, `_handle_vendor()`, `_format_trend_direction()`, `_handle_trend()`, `_handle_subscriptions()`, and `_handle_empty_or_unclear()`: per-view aggregations and bounded 2-strike unclear recovery.
@@ -103,8 +114,8 @@ def assist_everyday_banking(
 | `customer_snapshot` | Read | Reads `accounts.current` (`current`), `accounts.savings` (`savings`), and `transactions`. |
 | `demo_date` / `first_name` | Read | Anchors calendar month names and personalises farewells. |
 | `pass_count` | Read | Bounds cross-spoke pivots (`int(pass_count) > 4` stops ping-pong loops). |
-| `handoff_context` | Write | Populated with `{from_agent, vendor, freed_monthly_pence}` when pivoting to `SAVINGS` or `MORTGAGES`; cleared to `{}` on `REWARDS`, `NAVIGATE_HOME`, or `NAVIGATE_PROFILE` (alongside `pending_anomaly_vendor` and `pending_redirect_offer`). |
-| `everyday_state` | Read / Write | Tracks `pending_anomaly_vendor`, `anomaly_by_vendor`, `pending_redirect_offer`, and `last_discussed_subscription`. |
+| `handoff_context` | Write | Populated with `{from_agent, vendor, freed_monthly_pence}` only when `redirect_confirmed="yes"` consumes an active `pending_redirect_offer`; cleared to `{}` on plain `switch_intent` pivots, `REWARDS`, `NAVIGATE_HOME`, or `NAVIGATE_PROFILE`. |
+| `everyday_state` | Read / Write | Tracks `pending_anomaly_vendor`, `anomaly_by_vendor`, `pending_redirect_offer` (`{vendor, monthly_pence}` or `{}`), and `last_discussed_subscription` (used solely as a cancellation referent). |
 | `ui_view_state` | Read / Write | Emits `home`, `profile`, or `spending` (`overview`, `category`, `vendor`, `trend`, `subscriptions`) with canonical `highlight_vendor`, `anomaly_status`, and per-merchant `anomaly_by_vendor`. |
 | `target_agent` | Write | Stages `savings_agent`, `mortgage_agent`, or `rewards_agent` on cross-spoke pivots. |
 | `unclear_count` | Read / Write | Resets to `"0"` on valid queries; increments across pending/unmatched turns and clears pending flags on Strike 2. |

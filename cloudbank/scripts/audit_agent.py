@@ -328,17 +328,28 @@ def _audit_app_and_agents_json(
             rel = agent_json.relative_to(workspace).as_posix()
             acfg = json.loads(agent_json.read_text(encoding="utf-8"))
             if "modelSettings" in acfg:
-                agent_model = str((acfg.get("modelSettings") or {}).get("model") or "")
-                if agent_model != TARGET_MODEL:
+                if model == TARGET_MODEL:
                     findings.append(
                         AuditFinding(
                             "P0",
                             "CV201",
                             rel,
                             1,
-                            f"Agent overrides modelSettings.model to {agent_model!r} instead of inheriting {TARGET_MODEL!r}.",
+                            f"Agent defines modelSettings instead of omitting it to inherit app-level {TARGET_MODEL!r}.",
                         )
                     )
+                else:
+                    agent_model = str((acfg.get("modelSettings") or {}).get("model") or "")
+                    if agent_model != TARGET_MODEL:
+                        findings.append(
+                            AuditFinding(
+                                "P0",
+                                "CV201",
+                                rel,
+                                1,
+                                f"Agent overrides modelSettings.model to {agent_model!r} instead of inheriting {TARGET_MODEL!r}.",
+                            )
+                        )
     return findings
 
 

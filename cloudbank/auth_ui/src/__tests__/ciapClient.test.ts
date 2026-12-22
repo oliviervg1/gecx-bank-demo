@@ -225,4 +225,35 @@ describe('createCloudbankAuthHandler', () => {
     expect(mapAuthError({ code: 'permission-denied' }).message).toMatch(/not authorized/)
     expect(mapAuthError(new Error('opaque')).message).toMatch(/could not be completed/)
   })
+
+  it('rejects signInWithEmailPassword and sendPasswordReset with zero SDK calls in Google-only mode', async () => {
+    const {
+      sdk,
+      signInWithEmailAndPassword,
+      sendPasswordResetEmail,
+    } = makeFakeSdk()
+    const callbacks = {
+      onLoadingChange: vi.fn(),
+      onSignInReady: vi.fn(),
+      onSignedOut: vi.fn(),
+      onError: vi.fn(),
+    }
+    const googleOnlyConfig: AuthUiConfig = {
+      ...SAMPLE_CONFIG,
+      allowedProviders: ['google.com'],
+    }
+    const handler = createCloudbankAuthHandler(googleOnlyConfig, callbacks, sdk)
+    const auth = handler.getAuth(googleOnlyConfig.apiKey, googleOnlyConfig.tenantId)
+    void handler.startSignIn(auth)
+    const session = callbacks.onSignInReady.mock.calls[0]?.[0]
+
+    await expect(
+      session.signInWithEmailPassword('reviewer@example.com', 'secret-pass'),
+    ).rejects.toEqual({ code: 'auth/admin-restricted-operation' })
+    await expect(
+      session.sendPasswordReset('reviewer@example.com'),
+    ).rejects.toEqual({ code: 'auth/admin-restricted-operation' })
+    expect(signInWithEmailAndPassword).not.toHaveBeenCalled()
+    expect(sendPasswordResetEmail).not.toHaveBeenCalled()
+  })
 })

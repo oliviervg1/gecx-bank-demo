@@ -141,6 +141,7 @@ export function createCloudbankAuthHandler(
   callbacks: AuthUiCallbacks,
   sdk: FirebaseModularSdk = DEFAULT_FIREBASE_SDK,
 ): AuthenticationHandler {
+  const allowPassword = config.allowedProviders.includes('password')
   const allowGoogle = config.allowedProviders.includes('google.com')
 
   const getOrInitTenantAuth = (apiKey: string, tenantId: string | null): Auth => {
@@ -197,6 +198,9 @@ export function createCloudbankAuthHandler(
           tenantId: config.tenantId,
           emailHint: match?.email ?? '',
           async signInWithEmailPassword(email: string, password: string): Promise<void> {
+            if (!allowPassword) {
+              throw { code: 'auth/admin-restricted-operation' }
+            }
             const trimmedEmail = email.trim()
             if (!trimmedEmail || !password) {
               throw { code: 'auth/invalid-credential' }
@@ -214,6 +218,9 @@ export function createCloudbankAuthHandler(
             resolve(credential)
           },
           async sendPasswordReset(email: string): Promise<void> {
+            if (!allowPassword) {
+              throw { code: 'auth/admin-restricted-operation' }
+            }
             const trimmedEmail = email.trim()
             if (!trimmedEmail) {
               throw { code: 'auth/invalid-email' }
@@ -257,4 +264,73 @@ export function startCiapAuthentication(
     // Errors are already forwarded to `handler.handleError`.
   })
   return ciap
+}
+
+export type StartAuthFn = (config: AuthUiConfig, callbacks: AuthUiCallbacks) => unknown
+
+export interface AuthSessionController {
+  subscribe(callbacks: AuthUiCallbacks): () => void
+}
+
+export function createCiapAuthController(
+  config: AuthUiConfig,
+  startAuth: StartAuthFn = startCiapAuthentication,
+): AuthSessionController {
+  const subscribers = new Set<AuthUiCallbacks>()
+  let started = false
+  let loading = true
+  let status: 'loading' | 'signin' | 'signedout' | 'error' = 'loading'
+  let currentSession: SignInSession | null = null
+  let currentError: FriendlyError | null = null
+
+  const broadcastCallbacks: AuthUiCallbacks = {
+    onLoadingChange(nextLoading) {
+      loading = nextLoading
+      for (const sub of subscribers) sub.onLoadingChange(nextLoading)
+    },
+    onSignInReady(session) {
+      loading = false
+      status = 'signin'
+      currentSession = session
+      currentError = null
+      for (const sub of subscribers) sub.onSignInReady(session)
+    },
+    onSignedOut() {
+      loading = false
+      status = 'signedout'
+      currentSession = null
+      currentError = null
+      for (const sub of subscribers) sub.onSignedOut()
+    },
+    onError(error) {
+      loading = false
+      status = 'error'
+      currentError = error
+      for (const sub of subscribers) sub.onError(error)
+    },
+  }
+
+  return {
+    subscribe(callbacks: AuthUiCallbacks): () => void {
+      subscribers.add(callbacks)
+      if (!started) {
+        started = true
+        startAuth(config, broadcastCallbacks)
+      } else {
+        // Replay coherent terminal/ready status FIRST, then current loading flag so an
+        // in-flight progress state is not clobbered by onSignInReady's setBusy(false).
+        if (status === 'signin' && currentSession) {
+          callbacks.onSignInReady(currentSession)
+        } else if (status === 'signedout') {
+          callbacks.onSignedOut()
+        } else if (status === 'error' && currentError) {
+          callbacks.onError(currentError)
+        }
+        callbacks.onLoadingChange(loading)
+      }
+      return () => {
+        subscribers.delete(callbacks)
+      }
+    },
+  }
 }

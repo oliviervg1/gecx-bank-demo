@@ -340,10 +340,11 @@ def test_push_sh_pipeline_order_and_no_push_eval() -> None:
         "uv run --locked python scripts/sync_shared.py --check",
         "uv run --locked cxas lint",
         "uv run --locked python scripts/audit_agent.py --workspace=cxas_app/Cloudbank --report",
+        'uv run --locked python scripts/run_golden_evals.py --config "${CONFIG_FILE}" preflight',
         "uv run --locked pytest -v",
-        'uv run --locked python scripts/manage_app.py --config "${CONFIG_FILE}" push',
-        'uv run --locked python scripts/run_golden_evals.py --config "${CONFIG_FILE}" sync',
-        'uv run --locked python scripts/manage_app.py --config "${CONFIG_FILE}" create-version',
+        'uv run --locked python scripts/manage_app.py --config "${CONFIG_FILE}" push "${TARGET_RESOURCE}"',
+        'uv run --locked python scripts/run_golden_evals.py --config "${CONFIG_FILE}" sync "${TARGET_RESOURCE}"',
+        'uv run --locked python scripts/manage_app.py --config "${CONFIG_FILE}" create-version "${VERSION_NAME}" "" "${TARGET_RESOURCE}"',
     ]
     positions = []
     for step in required_steps:
@@ -358,7 +359,7 @@ def test_push_sh_pipeline_order_and_no_push_eval() -> None:
 def test_push_sh_prod_confirmation_env_overrides_and_target_parsing(
     tmp_path: Path,
 ) -> None:
-    """Verify push.sh enforces --yes on prod, supports CLOUDBANK_* env vars, and parses targets."""
+    """Verify push.sh enforces --yes on prod, fails fast on missing Maps SA, and resolves targets unambiguously."""
     work = tmp_path / "cb"
     work.mkdir()
     (work / "push.sh").write_text(
@@ -374,11 +375,37 @@ def test_push_sh_prod_confirmation_env_overrides_and_target_parsing(
     uv_log = tmp_path / "uv_calls.log"
     fake_uv = bin_dir / "uv"
     fake_uv.write_text(
-        f'#!/usr/bin/env bash\necho "$*" >> {uv_log}\n',
+        f"""#!/usr/bin/env bash
+echo "$*" >> {uv_log}
+if [[ "$*" == *"resolve-resource"* ]]; then
+  target="${{@: -1}}"
+  case "$target" in
+    prod|production) echo "projects/${{CLOUDBANK_GCP_PROJECT_ID}}/locations/${{CLOUDBANK_LOCATION}}/apps/${{CLOUDBANK_APP_ID}}" ;;
+    dev) echo "projects/${{CLOUDBANK_GCP_PROJECT_ID}}/locations/${{CLOUDBANK_LOCATION}}/apps/22222222-2222-3333-4444-555555555555" ;;
+    projects/*) echo "$target" ;;
+    *) echo "projects/${{CLOUDBANK_GCP_PROJECT_ID}}/locations/${{CLOUDBANK_LOCATION}}/apps/$target" ;;
+  esac
+fi
+if [[ "${{FAKE_FAIL_STEP:-}}" != "" && "$*" == *"${{FAKE_FAIL_STEP}}"* ]]; then
+  exit 1
+fi
+""",
         encoding="utf-8",
     )
     fake_uv.chmod(0o755)
-    base_env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
+    clean_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k
+        not in {
+            "CLOUDBANK_GCP_PROJECT_ID",
+            "CLOUDBANK_LOCATION",
+            "CLOUDBANK_APP_ID",
+            "CLOUDBANK_MAPS_MCP_SERVICE_ACCOUNT",
+            "FAKE_FAIL_STEP",
+        }
+    }
+    base_env = {**clean_env, "PATH": f"{bin_dir}:{clean_env.get('PATH', '')}"}
 
     # 1. Placeholder config without CLOUDBANK_* env overrides refuses to run
     r_placeholder = subprocess.run(
@@ -391,14 +418,34 @@ def test_push_sh_prod_confirmation_env_overrides_and_target_parsing(
     assert r_placeholder.returncode != 0
     assert "set real gcp_project_id" in r_placeholder.stderr
 
-    env = {
+    # 2. Missing maps_mcp_service_account fails fast before running any step
+    env_no_maps = {
         **base_env,
         "CLOUDBANK_GCP_PROJECT_ID": "test-bank-proj",
         "CLOUDBANK_LOCATION": "eu",
         "CLOUDBANK_APP_ID": "11111111-2222-3333-4444-555555555555",
     }
+    r_no_maps = subprocess.run(
+        ["bash", str(work / "push.sh"), "--yes"],
+        env=env_no_maps,
+        input="",
+        capture_output=True,
+        text=True,
+    )
+    assert r_no_maps.returncode != 0
+    assert "maps_mcp_service_account" in r_no_maps.stderr
+    assert not uv_log.exists()
 
-    # 2. Non-interactive prod OVERWRITE without --yes refuses to run
+    env = {
+        **env_no_maps,
+        "CLOUDBANK_MAPS_MCP_SERVICE_ACCOUNT": "maps-mcp@test-bank-proj.iam.gserviceaccount.com",
+    }
+    prod_res = "projects/test-bank-proj/locations/eu/apps/11111111-2222-3333-4444-555555555555"
+    dev_res = "projects/test-bank-proj/locations/eu/apps/22222222-2222-3333-4444-555555555555"
+    pilot_uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    pilot_res = f"projects/test-bank-proj/locations/eu/apps/{pilot_uuid}"
+
+    # 3. Non-interactive prod OVERWRITE without --yes refuses to run
     uv_log.write_text("", encoding="utf-8")
     r_no_yes = subprocess.run(
         ["bash", str(work / "push.sh")],
@@ -409,9 +456,10 @@ def test_push_sh_prod_confirmation_env_overrides_and_target_parsing(
     )
     assert r_no_yes.returncode != 0
     assert "requires --yes" in r_no_yes.stderr
-    assert uv_log.read_text(encoding="utf-8") == ""
+    assert "push " not in uv_log.read_text(encoding="utf-8")
 
-    # 3. Prod OVERWRITE with --yes succeeds using gecx-config.example.json + env overrides
+    # 4. Prod OVERWRITE with --yes runs preflight BEFORE push and reuses canonical target
+    uv_log.write_text("", encoding="utf-8")
     r_prod_yes = subprocess.run(
         ["bash", str(work / "push.sh"), "--yes"],
         env=env,
@@ -421,20 +469,31 @@ def test_push_sh_prod_confirmation_env_overrides_and_target_parsing(
     )
     assert r_prod_yes.returncode == 0, r_prod_yes.stderr
     calls_prod = uv_log.read_text(encoding="utf-8").splitlines()
-    assert any("scripts/sync_shared.py --check" in c for c in calls_prod)
-    assert any(
-        "scripts/manage_app.py --config gecx-config.example.json push prod" in c
-        for c in calls_prod
-    )
-    assert any(
-        "scripts/run_golden_evals.py --config gecx-config.example.json sync prod" in c
-        for c in calls_prod
-    )
+    preflight_idx = next(i for i, c in enumerate(calls_prod) if "run_golden_evals.py --config gecx-config.example.json preflight" in c)
+    push_idx = next(i for i, c in enumerate(calls_prod) if f"manage_app.py --config gecx-config.example.json push {prod_res}" in c)
+    sync_idx = next(i for i, c in enumerate(calls_prod) if f"run_golden_evals.py --config gecx-config.example.json sync {prod_res} --yes" in c)
+    assert preflight_idx < push_idx < sync_idx
 
-    # 4. ./push.sh dev --create-version v1 -> target='dev', version='v1' (no --yes needed for dev)
+    # 5. ./push.sh --yes --create-version <pilot-uuid> targets pilot UUID (never hijacks to prod!)
+    uv_log.write_text("", encoding="utf-8")
+    r_pilot = subprocess.run(
+        ["bash", str(work / "push.sh"), "--yes", "--create-version", pilot_uuid],
+        env=env,
+        input="",
+        capture_output=True,
+        text=True,
+    )
+    assert r_pilot.returncode == 0, r_pilot.stderr
+    calls_pilot = uv_log.read_text(encoding="utf-8").splitlines()
+    assert any(f"push {pilot_res}" in c for c in calls_pilot)
+    assert any(f"sync {pilot_res}" in c for c in calls_pilot)
+    assert any("create-version v-" in c and c.endswith(f" {pilot_res}") for c in calls_pilot)
+    assert not any(prod_res in c for c in calls_pilot)
+
+    # 6. Explicit --create-version=v1 and --version-name v2 bind cleanly on dev
     uv_log.write_text("", encoding="utf-8")
     r_dev = subprocess.run(
-        ["bash", str(work / "push.sh"), "dev", "--create-version", "v1"],
+        ["bash", str(work / "push.sh"), "dev", "--create-version=v1"],
         env=env,
         input="",
         capture_output=True,
@@ -442,31 +501,67 @@ def test_push_sh_prod_confirmation_env_overrides_and_target_parsing(
     )
     assert r_dev.returncode == 0, r_dev.stderr
     calls_dev = uv_log.read_text(encoding="utf-8").splitlines()
-    assert any(
-        "scripts/manage_app.py --config gecx-config.example.json push dev" in c
-        for c in calls_dev
-    )
-    assert any(
-        "scripts/manage_app.py --config gecx-config.example.json create-version v1  dev" in c
-        for c in calls_dev
-    )
+    assert any(f"push {dev_res}" in c for c in calls_dev)
+    assert any(f"create-version v1  {dev_res}" in c for c in calls_dev)
 
-    # 5. ./push.sh --create-version dev -> target='dev', auto-timestamped version (never version='dev')
-    uv_log.write_text("", encoding="utf-8")
-    r_dev_auto = subprocess.run(
-        ["bash", str(work / "push.sh"), "--create-version", "dev"],
+    # 7. Duplicate positional target arguments are rejected loudly
+    r_dup = subprocess.run(
+        ["bash", str(work / "push.sh"), "dev", "prod"],
         env=env,
         input="",
         capture_output=True,
         text=True,
     )
-    assert r_dev_auto.returncode == 0, r_dev_auto.stderr
-    calls_auto = uv_log.read_text(encoding="utf-8").splitlines()
-    assert any(
-        "scripts/manage_app.py --config gecx-config.example.json push dev" in c
-        for c in calls_auto
+    assert r_dup.returncode != 0
+    assert "unexpected extra positional argument" in r_dup.stderr
+
+    # 8. Preflight failure blocks OVERWRITE import completely
+    uv_log.write_text("", encoding="utf-8")
+    r_preflight_fail = subprocess.run(
+        ["bash", str(work / "push.sh"), "dev"],
+        env={**env, "FAKE_FAIL_STEP": "preflight"},
+        input="",
+        capture_output=True,
+        text=True,
     )
-    assert any("create-version v-" in c and c.endswith(" dev") for c in calls_auto)
+    assert r_preflight_fail.returncode != 0
+    assert not any("manage_app.py --config gecx-config.example.json push" in c for c in uv_log.read_text(encoding="utf-8").splitlines())
+
+    # 9. Sync failure after push prints recovery guidance and skips create-version
+    uv_log.write_text("", encoding="utf-8")
+    r_sync_fail = subprocess.run(
+        ["bash", str(work / "push.sh"), "dev", "--version-name", "v-should-not-create"],
+        env={**env, "FAKE_FAIL_STEP": " sync "},
+        input="",
+        capture_output=True,
+        text=True,
+    )
+    assert r_sync_fail.returncode != 0
+    assert "skipping version snapshot" in r_sync_fail.stderr
+    assert f"sync {dev_res} --yes" in r_sync_fail.stderr
+    assert not any("create-version" in c for c in uv_log.read_text(encoding="utf-8").splitlines())
+
+    # 10. Invalid option-like, whitespace-only, or padded/uppercase reserved version names fail BEFORE any remote work
+    for bad_args in (
+        ["dev", "--create-version=--help"],
+        ["dev", "--version-name", "--help"],
+        ["dev", "--version-name", "  PROD  "],
+        ["dev", "--create-version=DEV"],
+        ["dev", "--create-version=   "],
+    ):
+        uv_log.write_text("", encoding="utf-8")
+        r_bad_ver = subprocess.run(
+            ["bash", str(work / "push.sh"), *bad_args],
+            env=env,
+            input="",
+            capture_output=True,
+            text=True,
+        )
+        assert r_bad_ver.returncode != 0, f"Expected failure for {bad_args}"
+        assert "invalid version name" in r_bad_ver.stderr
+        assert uv_log.read_text(encoding="utf-8") == "", (
+            f"Invalid version args {bad_args} must not run uv/push commands"
+        )
 
 
 def test_documented_proxy_ports_match_vite_and_proxy_defaults() -> None:

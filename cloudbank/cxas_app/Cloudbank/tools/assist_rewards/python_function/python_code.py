@@ -1827,7 +1827,7 @@ def assist_rewards(
     Pass only the arguments spoken by the caller on this turn. In voice mode only,
     you may speak one brief, varied conversational pacing phrase before slow live
     Google Maps lookups (when ``query_type`` is ``"nearby_offers"``,
-    ``"weekend_itinerary"``, or ``"merchant_details"``).
+    ``"weekend_itinerary"``, ``"add_itinerary_stop"``, or ``"merchant_details"``).
     Keep pre-call speech silent on ``query_type="source_info"``, ``switch_intent``,
     area/category confirmation turns, and all text-mode turns.
 
@@ -1884,7 +1884,13 @@ def assist_rewards(
             _clean_text_input(merchant_name),
         )
     except Exception as exc:
-        logger.error("assist_rewards failed (%s)", type(exc).__name__)
+        file_name, line_no = _deepest_traceback_location(exc)
+        logger.error(
+            "assist_rewards failed (%s at %s:%d)",
+            type(exc).__name__,
+            file_name,
+            line_no,
+        )
         return {
             "agent_action": "I'm sorry, I ran into a temporary issue checking local rewards. Please try asking again in a moment."
         }
@@ -2598,22 +2604,137 @@ def _start_mcp_call(op_name: str, payload: dict[str, Any]) -> Any:
     raise ValueError(f"Unsupported Maps MCP operation: {op_name}")
 
 
-def _unwrap_mcp_response(resp: Any) -> tuple[dict[str, Any] | None, bool]:
+def _deepest_traceback_location(exc: BaseException) -> tuple[str, int]:
+    """Return safe (basename, lineno) for the deepest traceback frame without logging messages."""
+    try:
+        tb = exc.__traceback__
+        if tb is None:
+            return "<unknown>", 0
+        while tb.tb_next is not None:
+            tb = tb.tb_next
+        filename = str(tb.tb_frame.f_code.co_filename or "<unknown>")
+        basename = filename.rsplit("/", 1)[-1].rsplit("\\", 1)[-1] or "<unknown>"
+        return basename, int(tb.tb_lineno or 0)
+    except Exception:
+        return "<unknown>", 0
+
+
+_ALLOWED_MCP_ERROR_CODES = frozenset(
+    {
+        "CANCELLED",
+        "UNKNOWN",
+        "INVALID_ARGUMENT",
+        "DEADLINE_EXCEEDED",
+        "NOT_FOUND",
+        "ALREADY_EXISTS",
+        "PERMISSION_DENIED",
+        "RESOURCE_EXHAUSTED",
+        "FAILED_PRECONDITION",
+        "ABORTED",
+        "OUT_OF_RANGE",
+        "UNIMPLEMENTED",
+        "INTERNAL",
+        "UNAVAILABLE",
+        "DATA_LOSS",
+        "UNAUTHENTICATED",
+        "BAD_REQUEST",
+        "UNAUTHORIZED",
+        "FORBIDDEN",
+        "TOO_MANY_REQUESTS",
+        "SERVICE_UNAVAILABLE",
+        "GATEWAY_TIMEOUT",
+        "TIMEOUT",
+    }
+)
+
+
+def _safe_error_code(raw: Any) -> str:
+    """Allow only known canonical symbolic gRPC/HTTP error codes; map everything else safely."""
+    if isinstance(raw, str) and raw in _ALLOWED_MCP_ERROR_CODES:
+        return raw
+    return "UNKNOWN_ERROR_CODE"
+
+
+def _extract_mcp_error_code(body: dict[str, Any]) -> str:
+    """Extract an allowlisted symbolic error code strictly from structured code fields."""
+    for key in ("error_code", "errorCode", "code"):
+        if key in body:
+            return _safe_error_code(body.get(key))
+    err_field = body.get("error")
+    if isinstance(err_field, dict):
+        for key in ("code", "status", "error_code"):
+            if key in err_field:
+                return _safe_error_code(err_field.get(key))
+    return "UNKNOWN_ERROR_CODE"
+
+
+def _safe_http_status(resp: Any) -> int | None:
+    """Read integer HTTP status_code if present on an ExternalResponse without raising."""
+    try:
+        raw_status = resp.status_code
+    except Exception:
+        return None
+    if isinstance(raw_status, int) and not isinstance(raw_status, bool):
+        return raw_status
+    return None
+
+
+def _log_mcp_error(
+    op_name: str,
+    status_code: int | None,
+    body: dict[str, Any] | None = None,
+    *,
+    reason: str = "error",
+) -> None:
+    """Log strictly safe integer status_code and symbolic error code; never raise."""
+    try:
+        label = op_name or "mcp"
+        status_str = str(status_code) if status_code is not None else "none"
+        if body is not None:
+            err_code = _extract_mcp_error_code(body)
+            logger.warning(
+                "assist_rewards %s %s (status_code=%s, error_code=%s)",
+                label,
+                reason,
+                status_str,
+                err_code,
+            )
+        else:
+            logger.warning(
+                "assist_rewards %s %s (status_code=%s)",
+                label,
+                reason,
+                status_str,
+            )
+    except Exception:
+        pass
+
+
+def _unwrap_mcp_response(
+    resp: Any, op_name: str = ""
+) -> tuple[dict[str, Any] | None, bool]:
     """Unwrap live CXAS ExternalResponse or fake dict; return (payload_dict, had_error)."""
     if resp is None:
+        _log_mcp_error(op_name, None, reason="empty_response")
         return None, True
+    status_code: int | None = None
     if isinstance(resp, dict):
         body: Any = resp
     else:
+        status_code = _safe_http_status(resp)
         if not resp.ok or not resp.text:
+            _log_mcp_error(op_name, status_code, reason="http_error")
             return None, True
         try:
             body = resp.json()
         except Exception:
+            _log_mcp_error(op_name, status_code, reason="invalid_json")
             return None, True
     if not isinstance(body, dict):
+        _log_mcp_error(op_name, status_code, reason="non_dict_payload")
         return None, True
     if body.get("status") == "error" or body.get("isError") is True:
+        _log_mcp_error(op_name, status_code, body, reason="error_envelope")
         return None, True
 
     if isinstance(body.get("structuredContent"), dict):
@@ -2628,11 +2749,14 @@ def _unwrap_mcp_response(resp: Any) -> tuple[dict[str, Any] | None, bool]:
                 try:
                     parsed = json.loads(first)
                 except Exception:
+                    _log_mcp_error(op_name, status_code, reason="invalid_text_output_json")
                     return None, True
                 if not isinstance(parsed, dict):
+                    _log_mcp_error(op_name, status_code, reason="non_dict_text_output")
                     return None, True
                 body = parsed
             else:
+                _log_mcp_error(op_name, status_code, reason="empty_text_output")
                 return None, True
         elif isinstance(body.get("content"), list) and body["content"]:
             first_content = body["content"][0]
@@ -2640,12 +2764,15 @@ def _unwrap_mcp_response(resp: Any) -> tuple[dict[str, Any] | None, bool]:
                 try:
                     parsed = json.loads(first_content["text"])
                 except Exception:
+                    _log_mcp_error(op_name, status_code, reason="invalid_content_json")
                     return None, True
                 if not isinstance(parsed, dict):
+                    _log_mcp_error(op_name, status_code, reason="non_dict_content")
                     return None, True
                 body = parsed
 
     if body.get("status") == "error" or body.get("isError") is True:
+        _log_mcp_error(op_name, status_code, body, reason="inner_error_envelope")
         return None, True
     return body, False
 
@@ -2669,7 +2796,7 @@ def _execute_mcp_batch(
 
     for key, op_name, fut in launched:
         try:
-            body, had_err = _unwrap_mcp_response(fut())
+            body, had_err = _unwrap_mcp_response(fut(), op_name=op_name)
         except Exception as exc:
             logger.warning("assist_rewards %s resolve failed (%s)", op_name, type(exc).__name__)
             body, had_err = None, True
@@ -2712,6 +2839,8 @@ def _is_corroborated_uk_place(
     title: str, scoped_summary: str, nearest_dist_m: float
 ) -> bool:
     """Reject non-UK locations inside the lat/lng rectangle and require positive UK corroboration."""
+    if nearest_dist_m <= _OUT_OF_AREA_METERS:
+        return True
     combined = f"{title} {scoped_summary}"
     low_combined = combined.lower()
     has_northern_ireland = "northern ireland" in low_combined
@@ -2720,8 +2849,6 @@ def _is_corroborated_uk_place(
     if set(_norm_tokens(scrubbed_for_non_uk)) & _NON_UK_GEO_TOKENS:
         return False
     if has_northern_ireland or "united kingdom" in low_combined or "great britain" in low_combined:
-        return True
-    if nearest_dist_m <= _OUT_OF_AREA_METERS:
         return True
     if set(_norm_tokens(combined)) & _UK_GEO_CORROBORATORS:
         return True
@@ -7396,7 +7523,8 @@ def _handle_merchant_details(
     rewards_st["pending_itinerary_extend"] = False
     rewards_st["pending_itinerary_retry"] = False
     rewards_st["pending_day_parts"] = []
-    _clear_last_itinerary(rewards_st)
+    # Preserve last_itinerary_* on same-origin venue details; invalidate on origin change or revocation.
+    _sync_origin_change_and_revocation(rewards_st, origin, str(origin["city_slug"]))
     context.state["rewards_state"] = rewards_st
 
     o_lat3 = _quantize_coord_3dp(float(origin["lat"]))
@@ -7588,6 +7716,12 @@ def _handle_switch_intent(switch_intent: str) -> dict:
         return _farewell_response()
 
     if switch_intent in ("NAVIGATE_HOME", "NAVIGATE_PROFILE", "CAPABILITIES"):
+        if switch_intent in ("NAVIGATE_HOME", "NAVIGATE_PROFILE"):
+            rewards_st = dict(context.state.get("rewards_state") or {})
+            if rewards_st:
+                _clear_transient_stage(rewards_st)
+                rewards_st["last_overview_ids"] = []
+                context.state["rewards_state"] = rewards_st
         return _shared_navigation_response(switch_intent)
 
     if switch_intent in ("EVERYDAY_BANKING", "SAVINGS", "MORTGAGES"):

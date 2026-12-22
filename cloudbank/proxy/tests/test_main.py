@@ -3009,3 +3009,157 @@ def test_ws_start_rejects_stale_v1_clients_fresh_and_resumed_before_upstream(
             assert close_exc.value.code == 1008
 
     assert connect_calls == 0
+
+
+def test_main_persists_sanitizer_state_across_go_away_clears_on_stop_and_guards_overlapping_legs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F15: main.py preserves sanitizer state on GoAway resume, clears on ClientStop, and rejects stale overlapping writes."""
+    _set_valid_gcp_env(monkeypatch)
+    monkeypatch.setattr(main._tokens, "get_token", _async_return("tok-san-resume"))
+
+    leg_scripts: list[list[dict[str, Any]]] = [
+        [
+            {"sessionOutput": {"text": "Hello <untrusted_web_snippet>SECRET", "turnCompleted": False}},
+            {"goAway": {}},
+        ],
+        [
+            {"sessionOutput": {"text": "STILL_HIDDEN</untrusted_web_snippet>Safe.", "turnCompleted": True}},
+            {"sessionOutput": {"text": "Ping <untrusted_web_snippet>PENDING_ON_STOP", "turnCompleted": False}},
+        ],
+        [
+            {"sessionOutput": {"text": "OldLeg <untrusted_web_snippet>OLD_BLOCK", "turnCompleted": False}},
+        ],
+        [
+            {
+                "sessionOutput": {
+                    "text": "</untrusted_web_snippet>NewLeg [Diagnosis context: NEW_DIAG",
+                    "turnCompleted": False,
+                }
+            },
+            {"goAway": {}},
+        ],
+    ]
+    conn_idx = 0
+    upstreams: list[_ScriptedUpstream] = []
+
+    class _ScriptedUpstream:
+        def __init__(self, script: list[dict[str, Any]]) -> None:
+            self._queue: asyncio.Queue[str | None] = asyncio.Queue()
+            for item in script:
+                self._queue.put_nowait(json.dumps(item))
+            self._loop: asyncio.AbstractEventLoop | None = None
+
+        def inject_threadsafe(self, payload: dict[str, Any]) -> None:
+            assert self._loop is not None
+            self._loop.call_soon_threadsafe(self._queue.put_nowait, json.dumps(payload))
+
+        async def __aenter__(self) -> _ScriptedUpstream:
+            self._loop = asyncio.get_running_loop()
+            return self
+
+        async def __aexit__(self, *_exc: Any) -> None:
+            pass
+
+        async def send(self, _raw: str) -> None:
+            pass
+
+        def __aiter__(self) -> _ScriptedUpstream:
+            return self
+
+        async def __anext__(self) -> str:
+            item = await self._queue.get()
+            if item is None:
+                raise StopAsyncIteration
+            return item
+
+        async def close(self) -> None:
+            self._queue.put_nowait(None)
+
+    def _fake_connect(*_args: Any, **_kwargs: Any) -> _ScriptedUpstream:
+        nonlocal conn_idx
+        script = leg_scripts[conn_idx]
+        conn_idx += 1
+        inst = _ScriptedUpstream(script)
+        upstreams.append(inst)
+        return inst
+
+    monkeypatch.setattr(main.websockets, "connect", _fake_connect)
+
+    # Part A: GoAway preserves sanitizer state across resume; terminal stop clears it (zero sleep)
+    with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws1:
+        ws1.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
+        ready1 = json.loads(ws1.receive_text())
+        sid = ready1["sessionId"]
+        msg1 = json.loads(ws1.receive_text())
+        assert msg1 == {"type": "text", "text": "Hello", "partial": True}
+        go_away = json.loads(ws1.receive_text())
+        assert go_away["type"] == "go_away"
+
+    assert main._session_sanitizer_states.get(sid) == {"b": "untrusted_web_snippet"}
+
+    with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws2:
+        ws2.send_text(
+            json.dumps({"type": "start", "persona": "chloe", "sessionId": sid, "clientVersion": 2})
+        )
+        ready2 = json.loads(ws2.receive_text())
+        assert ready2["sessionId"] == sid
+        msg2 = json.loads(ws2.receive_text())
+        assert msg2 == {"type": "text", "text": "Safe.", "partial": False}
+        tc = json.loads(ws2.receive_text())
+        assert tc["type"] == "turn_complete"
+        # Observable sync: receiving "Ping" proves relay ingested `<untrusted_web_snippet>PENDING_ON_STOP`.
+        ping = json.loads(ws2.receive_text())
+        assert ping == {"type": "text", "text": "Ping", "partial": True}
+        ws2.send_text(json.dumps({"type": "stop"}))
+
+    assert sid not in main._session_sanitizer_states
+    assert sid not in main._session_attachments
+
+    # Part B (F8): True overlapping legs — ws_old stays open while ws_new attaches, updates state,
+    # and while ws_old emits a stale state transition + terminal stop; ws_new's snapshot MUST survive!
+    with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws_old:
+        ws_old.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
+        ready_old = json.loads(ws_old.receive_text())
+        sid_overlap = ready_old["sessionId"]
+        old_msg = json.loads(ws_old.receive_text())
+        assert old_msg == {"type": "text", "text": "OldLeg", "partial": True}
+        old_upstream = upstreams[-1]
+
+        with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws_new:
+            ws_new.send_text(
+                json.dumps(
+                    {
+                        "type": "start",
+                        "persona": "chloe",
+                        "sessionId": sid_overlap,
+                        "clientVersion": 2,
+                    }
+                )
+            )
+            ready_new = json.loads(ws_new.receive_text())
+            assert ready_new["sessionId"] == sid_overlap
+            new_msg = json.loads(ws_new.receive_text())
+            assert new_msg == {"type": "text", "text": "NewLeg", "partial": True}
+            new_ga = json.loads(ws_new.receive_text())
+            assert new_ga["type"] == "go_away"
+            assert main._session_sanitizer_states.get(sid_overlap) == {"d": 1}
+
+            # Trigger an older-leg state update while BOTH ws_old and ws_new are simultaneously open!
+            old_upstream.inject_threadsafe(
+                {
+                    "sessionOutput": {
+                        "text": "</untrusted_web_snippet>OldPing <state_update>STALE_OLD",
+                        "turnCompleted": False,
+                    }
+                }
+            )
+            old_ping = json.loads(ws_old.receive_text())
+            assert old_ping == {"type": "text", "text": "OldPing", "partial": True}
+            assert main._session_sanitizer_states.get(sid_overlap) == {"d": 1}
+
+        assert main._session_sanitizer_states.get(sid_overlap) == {"d": 1}
+        # Closing ws_old with terminal stop after ws_new exited MUST NOT clear ws_new's saved snapshot!
+        ws_old.send_text(json.dumps({"type": "stop"}))
+
+    assert main._session_sanitizer_states.get(sid_overlap) == {"d": 1}

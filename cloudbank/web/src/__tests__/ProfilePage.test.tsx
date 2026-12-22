@@ -50,7 +50,8 @@ describe('ProfilePage & app-level sign-out', () => {
     expect(screen.getByText('Chloe Williams')).toBeInTheDocument()
     expect(screen.getByText('chloe.williams@example.com')).toBeInTheDocument()
     expect(screen.getByText('Debit Card Controls')).toBeInTheDocument()
-    expect(screen.getByText(/0808 157 0100/)).toBeInTheDocument()
+    expect(screen.getByText(/Samaritans 116 123/)).toBeInTheDocument()
+    expect(screen.queryByText(/0808 157 0100/)).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Freeze card' }))
     expect(screen.getByRole('button', { name: 'Unfreeze' })).toBeInTheDocument()

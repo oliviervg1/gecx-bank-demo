@@ -154,6 +154,7 @@ conversations:
         tool_calls:
           - action: assist_everyday_banking
             args:
+              redirect_confirmed: "yes"
               switch_intent: "SAVINGS"
           - action: transfer_to_agent
             args:
@@ -163,7 +164,7 @@ conversations:
               query_type: "projection"
         agent:
           - "# silent"
-          - "Your Home Emergency Pot currently holds £4,850 at 4.50% AER as of November. Adding £45 a month from Netflix lifts your monthly saving to £245, shaving 4 months off your timeline and reaching your £10,000 target in 19 months, by June 2028."
+          - "Your Home Emergency Pot currently holds £4,850 at 4.50% AER as of November. Redirecting £45 a month from Netflix would lift your monthly saving to £245, shaving 4 months off your timeline and reaching your £10,000 target in 19 months, by June 2028."
 
       - user: "And what if I overpaid my mortgage by £200 a month instead?"
         tool_calls:

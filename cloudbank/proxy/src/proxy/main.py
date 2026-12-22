@@ -247,6 +247,10 @@ _session_personas: collections.OrderedDict[str, tuple[Persona, str | None]] = (
 _session_persona_timestamps: dict[str, float] = {}
 # Bounded per-session opaque override reset UUIDs (never coordinates), pruned with bindings.
 _session_clear_override_ids: dict[str, str] = {}
+# Bounded per-session streaming sanitizer state (<= 512 UTF-8 bytes), pruned with bindings.
+_session_sanitizer_states: dict[str, dict[str, Any]] = {}
+# Active per-session attachment tokens so an older overlapping leg never overwrites a newer leg.
+_session_attachments: dict[str, object] = {}
 _active_session_ids: dict[str, int] = {}
 _active_user_sessions: dict[str, int] = {}
 
@@ -406,6 +410,8 @@ def _prune_expired_session_bindings(now: float) -> None:
         _session_personas.pop(sid, None)
         _session_persona_timestamps.pop(sid, None)
         _session_clear_override_ids.pop(sid, None)
+        _session_sanitizer_states.pop(sid, None)
+        _session_attachments.pop(sid, None)
 
 
 def _validate_session_id_and_persona(
@@ -475,6 +481,8 @@ def _record_session_binding(
         _session_personas.pop(evict_sid, None)
         _session_persona_timestamps.pop(evict_sid, None)
         _session_clear_override_ids.pop(evict_sid, None)
+        _session_sanitizer_states.pop(evict_sid, None)
+        _session_attachments.pop(evict_sid, None)
 
 
 def _mark_session_active(session_id: str) -> None:
@@ -1594,19 +1602,37 @@ async def _run_session(ws: WebSocket, *, iap_sub: str | None = None) -> None:
                 resolved_session_id, start.persona, iap_sub=iap_sub
             )
             _mark_session_active(resolved_session_id)
+            attachment_token = object()
+            _session_attachments[resolved_session_id] = attachment_token
             initial_clear_override_id = (
                 _session_clear_override_ids.get(resolved_session_id)
                 if is_resume
                 else None
             )
+            initial_sanitizer_state = (
+                _session_sanitizer_states.get(resolved_session_id)
+                if is_resume
+                else None
+            )
             if not is_resume:
                 _session_clear_override_ids.pop(resolved_session_id, None)
+                _session_sanitizer_states.pop(resolved_session_id, None)
 
             def _update_clear_override_id(clear_id: str | None) -> None:
+                if _session_attachments.get(resolved_session_id) is not attachment_token:
+                    return
                 if clear_id is None:
                     _session_clear_override_ids.pop(resolved_session_id, None)
                 elif resolved_session_id in _session_personas:
                     _session_clear_override_ids[resolved_session_id] = clear_id
+
+            def _update_sanitizer_state(state: dict[str, Any] | None) -> None:
+                if _session_attachments.get(resolved_session_id) is not attachment_token:
+                    return
+                if state is None:
+                    _session_sanitizer_states.pop(resolved_session_id, None)
+                elif resolved_session_id in _session_personas:
+                    _session_sanitizer_states[resolved_session_id] = state
 
             try:
                 relay = Relay(
@@ -1621,9 +1647,20 @@ async def _run_session(ws: WebSocket, *, iap_sub: str | None = None) -> None:
                     max_session_seconds=_max_session_seconds(),
                     initial_clear_override_id=initial_clear_override_id,
                     on_clear_override_id_change=_update_clear_override_id,
+                    initial_sanitizer_state=initial_sanitizer_state,
+                    on_sanitizer_state_change=_update_sanitizer_state,
                 )
                 await relay.run(start=start)
             finally:
+                if (
+                    relay is not None
+                    and relay.terminal_close
+                    and _session_attachments.get(resolved_session_id)
+                    is attachment_token
+                ):
+                    _session_sanitizer_states.pop(resolved_session_id, None)
+                if _session_attachments.get(resolved_session_id) is attachment_token:
+                    _session_attachments.pop(resolved_session_id, None)
                 _mark_session_inactive(resolved_session_id)
     except BinaryFrameError:
         log.warning("closing session after unsupported binary client frame")

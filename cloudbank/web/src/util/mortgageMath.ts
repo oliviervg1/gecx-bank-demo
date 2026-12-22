@@ -121,6 +121,37 @@ export function renewalPaymentPence(
   return low
 }
 
+function firstYearMonthlyOverpaymentPence(
+  openingBalancePence: number,
+  interestRateBps: number,
+  scheduledPence: number,
+  monthlyOverpaymentPence: number,
+): number {
+  if (openingBalancePence <= 0 || monthlyOverpaymentPence <= 0) {
+    return 0
+  }
+  let bal = openingBalancePence
+  const totalPayment = scheduledPence + monthlyOverpaymentPence
+  let totalExtra = 0
+  for (let monthIdx = 1; monthIdx <= 12; monthIdx += 1) {
+    const interest = halfUp(bal * interestRateBps, 120_000)
+    const due = bal + interest
+    if (due <= totalPayment) {
+      const scheduledPaid = Math.min(due, scheduledPence)
+      totalExtra += Math.max(0, due - scheduledPaid)
+      return totalExtra
+    }
+    // Check non-amortizing early exit BEFORE counting monthIdx so monthIdx is counted once.
+    if (interest >= totalPayment) {
+      totalExtra += (13 - monthIdx) * monthlyOverpaymentPence
+      return totalExtra
+    }
+    totalExtra += monthlyOverpaymentPence
+    bal = due - totalPayment
+  }
+  return totalExtra
+}
+
 export function projectOverpayment(
   mortgage: MortgageAccount,
   monthlyOverpaymentPence: number,
@@ -142,10 +173,13 @@ export function projectOverpayment(
     0,
     mortgage.annual_overpayment_allowance_pence - mortgage.overpaid_this_year_pence,
   )
-  const firstYearOverpay = Math.min(
-    balancePence,
-    effectiveLump + Math.min(12, proj.months) * monthlyOverpaymentPence,
+  const firstYearMonthly = firstYearMonthlyOverpaymentPence(
+    balancePence - effectiveLump,
+    rateBps,
+    scheduledPence,
+    monthlyOverpaymentPence,
   )
+  const firstYearOverpay = Math.min(balancePence, effectiveLump + firstYearMonthly)
   const exceeds = firstYearOverpay > remainingAllowance
   const excess = Math.max(0, firstYearOverpay - remainingAllowance)
   const bothAmortize = Boolean(base.paid_off && proj.paid_off)

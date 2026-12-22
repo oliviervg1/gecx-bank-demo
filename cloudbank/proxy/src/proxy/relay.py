@@ -33,6 +33,7 @@ import base64
 import collections
 import contextlib
 import functools
+import hashlib
 import json
 import logging
 import math
@@ -346,22 +347,7 @@ _FALLBACK_COMPOSITE_TAG_WORDS: frozenset[str] = frozenset(
     }
 )
 
-_PLATFORM_ENVELOPE_CLOSED_RE = re.compile(
-    r"<\s*(?:state_update|context|event)\b[^>]*>.*?<\s*/\s*(?:state_update|context|event)\s*>",
-    re.IGNORECASE | re.DOTALL,
-)
-_PLATFORM_ENVELOPE_UNCLOSED_RE = re.compile(
-    r"<\s*(?:state_update|context|event)\b[^>]*>.*\Z",
-    re.IGNORECASE | re.DOTALL,
-)
-_UNTRUSTED_SNIPPET_CLOSED_RE = re.compile(
-    r"<\s*untrusted_web_snippet\b[^>]*>.*?<\s*/\s*untrusted_web_snippet\s*>",
-    re.IGNORECASE | re.DOTALL,
-)
-_UNTRUSTED_SNIPPET_UNCLOSED_RE = re.compile(
-    r"<\s*untrusted_web_snippet\b[^>]*>.*\Z",
-    re.IGNORECASE | re.DOTALL,
-)
+_BLOCK_TAG_NAMES = ("untrusted_web_snippet", "state_update", "context", "event")
 _UNTRUSTED_SNIPPET_STRAY_CLOSE_RE = re.compile(
     r"<\s*/\s*untrusted_web_snippet\s*>",
     re.IGNORECASE,
@@ -372,9 +358,27 @@ _PROSODY_OR_BREAK_TAG_RE = re.compile(
     re.IGNORECASE,
 )
 _AGENT_TOKEN_RE = re.compile(r"\{@AGENT:\s*[A-Za-z0-9_]+\}", re.IGNORECASE)
-_CANDIDATE_ANGLE_TAG_RE = re.compile(
-    r"(?<![A-Za-z0-9])</?\s*([A-Za-z][A-Za-z-]*(?:\s+[A-Za-z][A-Za-z-]*){0,4})\s*/?>(?![A-Za-z0-9])"
+_STREAM_BLOCK_OPEN_RE = re.compile(
+    r"<\s*(untrusted_web_snippet|state_update|context|event)\b[^>]*>",
+    re.IGNORECASE,
 )
+_STREAM_BLOCK_CLOSE_RES: dict[str, re.Pattern[str]] = {
+    tag: re.compile(rf"<\s*/\s*{tag}\s*>", re.IGNORECASE) for tag in _BLOCK_TAG_NAMES
+}
+_STREAM_ANGLE_TAG_RE = re.compile(
+    r"</?\s*([A-Za-z][A-Za-z-]*(?:\s+[A-Za-z][A-Za-z-]*){0,4})\s*/?>"
+)
+_STREAM_OVERFLOW_OPEN_RE = re.compile(
+    r"<\s*(untrusted_web_snippet|state_update|context|event|prosody|break)\b",
+    re.IGNORECASE,
+)
+_KNOWN_TAG_WORD_RE = re.compile(r"([A-Za-z][A-Za-z0-9_]*)")
+_VOCAL_TAG_WORD_RE = re.compile(r"([A-Za-z][A-Za-z-]*)")
+_DIAGNOSIS_BRACKET_RE = re.compile(r"[\[\]]")
+_MAX_STREAM_PENDING_CHARS = 128
+_MAX_STREAM_EXPORT_BYTES = 512
+_MIN_REPLAY_PREFIX_CHARS = 4
+_MAX_DIAGNOSIS_DEPTH = 1_000_000
 _URL_CONTROL_OR_SPACE_RE = re.compile(r"[\x00-\x20\x7f]")
 _MAPS_URI_FORBIDDEN_RE = re.compile(r"(?:\.\.|%2[eE]|\\|[<>\s\x00-\x1f\x7f])")
 
@@ -642,35 +646,6 @@ def is_allowed_maps_attribution_url(raw_url: str) -> bool:
     return False
 
 
-def _strip_diagnosis_blocks(text: str) -> str:
-    """Strip bracket-balanced `[diagnosis context: ...]` notes case-insensitively."""
-    cursor = 0
-    chunks: list[str] = []
-    n = len(text)
-    while cursor < n:
-        match = _DIAGNOSIS_START_RE.search(text, cursor)
-        if match is None:
-            chunks.append(text[cursor:])
-            break
-        start = match.start()
-        chunks.append(text[cursor:start])
-        depth = 0
-        idx = start
-        while idx < n:
-            ch = text[idx]
-            if ch == "[":
-                depth += 1
-            elif ch == "]":
-                depth -= 1
-                if depth == 0:
-                    idx += 1
-                    break
-            idx += 1
-        chunks.append(" ")
-        cursor = idx
-    return "".join(chunks)
-
-
 def _cap_newlines(raw_breaks: str) -> str:
     """Bound boundary line breaks to at most one paragraph break (`\\n\\n`)."""
     count = raw_breaks.count("\n")
@@ -722,32 +697,565 @@ def _normalize_prose_whitespace(
     return f"{lead}{inner}{trail}"
 
 
+def _is_ascii_alnum(ch: str | None) -> bool:
+    return bool(ch and ch.isascii() and ch.isalnum())
+
+
+def _is_closing_tag_prefix(rem: str, block_tag: str) -> bool:
+    """Return True if ``rem`` (starting with '<') can still complete ``</block_tag>``."""
+    if not rem.startswith("<"):
+        return False
+    body = rem[1:].lstrip()
+    if not body:
+        return True
+    if not body.startswith("/"):
+        return False
+    after_slash = body[1:].lstrip().lower()
+    if not after_slash:
+        return True
+    if block_tag.startswith(after_slash):
+        return True
+    if after_slash.startswith(block_tag) and after_slash[len(block_tag) :].strip() == "":
+        return True
+    return False
+
+
+def _skip_spaces(buf: str, pos: int) -> int:
+    """Advance ``pos`` past contiguous whitespace without slicing ``buf``."""
+    n = len(buf)
+    while pos < n and buf[pos].isspace():
+        pos += 1
+    return pos
+
+
+def _classify_incomplete_angle(
+    buf: str, start: int, vocab: frozenset[str]
+) -> str:
+    """Classify an unclosed '<...' trailing fragment in O(1) bounded lookahead (no full suffix copy)."""
+    n = len(buf)
+    if start >= n or buf[start] != "<":
+        return "benign"
+    pos = _skip_spaces(buf, start + 1)
+    if pos >= n:
+        return "hold"
+    is_close = buf[pos] == "/"
+    if is_close:
+        pos = _skip_spaces(buf, pos + 1)
+        if pos >= n:
+            return "hold"
+
+    total_len = n - start
+    known_tags = (*_BLOCK_TAG_NAMES, "prosody", "break")
+
+    # 1. Check known block/prosody/break tags first with strict \b boundary ([A-Za-z0-9_]).
+    known_match = _KNOWN_TAG_WORD_RE.match(buf, pos)
+    if known_match is None:
+        return "benign"
+    known_word = known_match.group(1).lower()
+    after_known = known_match.end()
+    if after_known >= n:
+        if any(tag.startswith(known_word) for tag in known_tags):
+            return "hold"
+        if any(v.startswith(known_word) for v in vocab):
+            return "hold"
+        return "benign"
+
+    # Any character at after_known is outside [A-Za-z0-9_], so it forms a regex \b boundary.
+    if not is_close and known_word in _BLOCK_TAG_NAMES:
+        return f"overflow:{known_word}" if total_len > _MAX_STREAM_PENDING_CHARS else "hold"
+    if is_close and known_word in _BLOCK_TAG_NAMES:
+        if _skip_spaces(buf, after_known) >= n:
+            return "hold"
+        return "benign"
+    if known_word in ("prosody", "break"):
+        return "overflow:inline" if total_len > _MAX_STREAM_PENDING_CHARS else "hold"
+
+    # 2. Check Composite v2 vocal angle tags with bounded prefix slice.
+    vocal_match = _VOCAL_TAG_WORD_RE.match(buf, pos)
+    if vocal_match is None:
+        return "benign"
+    vocal_word = vocal_match.group(1).lower()
+    after_vocal = vocal_match.end()
+    if after_vocal >= n:
+        return "hold" if any(v.startswith(vocal_word) for v in vocab) else "benign"
+
+    if vocal_word in vocab and buf[after_vocal].isspace():
+        # Vocal tags hold at most 5 words; inspect bounded slice only.
+        if total_len > _MAX_STREAM_PENDING_CHARS * 2:
+            return "benign"
+        candidate_raw = buf[pos:n]
+        candidate_body = candidate_raw.rstrip()
+        if candidate_body.endswith("/"):
+            candidate_body = candidate_body[:-1].rstrip()
+        if re.fullmatch(r"[A-Za-z\s-]+", candidate_body):
+            parts = candidate_body.lower().split()
+            if len(parts) <= 5 and all(p in vocab for p in parts[:-1]):
+                last_part = parts[-1]
+                if candidate_raw[-1].isspace() or candidate_raw.rstrip().endswith("/"):
+                    if last_part in vocab:
+                        return (
+                            "overflow:inline"
+                            if total_len > _MAX_STREAM_PENDING_CHARS
+                            else "hold"
+                        )
+                elif any(v.startswith(last_part) for v in vocab):
+                    return (
+                        "overflow:inline"
+                        if total_len > _MAX_STREAM_PENDING_CHARS
+                        else "hold"
+                    )
+    return "benign"
+
+
+def _classify_incomplete_diagnosis(buf: str, start: int) -> str:
+    """Classify an unclosed '[...' trailing fragment for ``[diagnosis context:`` without suffix copies."""
+    n = len(buf)
+    if start >= n or buf[start] != "[":
+        return "benign"
+    pos = _skip_spaces(buf, start + 1)
+    if pos >= n:
+        return "hold"
+    head = buf[pos : min(n, pos + 10)].lower()
+    if n - pos <= len("diagnosis") and "diagnosis".startswith(head):
+        return "hold"
+    if not head.startswith("diagnosis"):
+        return "benign"
+    pos += len("diagnosis")
+    if pos >= n or not buf[pos].isspace():
+        return "benign"
+    pos = _skip_spaces(buf, pos)
+    if pos >= n:
+        return "hold"
+    ctx_head = buf[pos : min(n, pos + 8)].lower()
+    if n - pos <= len("context") and "context".startswith(ctx_head):
+        return "hold"
+    if not ctx_head.startswith("context"):
+        return "benign"
+    pos += len("context")
+    if _skip_spaces(buf, pos) >= n:
+        return "hold"
+    return "benign"
+
+
+def _classify_incomplete_agent_token(buf: str, start: int) -> str:
+    """Classify an unclosed '{...' trailing fragment for ``{@AGENT: ...}`` without suffix copies."""
+    n = len(buf)
+    if start >= n or buf[start] != "{":
+        return "benign"
+    prefix = "{@agent:"
+    rem_len = n - start
+    head = buf[start : min(n, start + len(prefix))].lower()
+    if rem_len <= len(prefix):
+        return "hold" if prefix.startswith(head) else "benign"
+    if head != prefix:
+        return "benign"
+    pos = _skip_spaces(buf, start + len(prefix))
+    scan_end = min(n, pos + _MAX_STREAM_PENDING_CHARS + 1)
+    if not re.fullmatch(r"[A-Za-z0-9_]*", buf[pos:scan_end]):
+        return "benign"
+    if rem_len > _MAX_STREAM_PENDING_CHARS:
+        return "overflow:agent_token"
+    return "hold"
+
+
+def _is_suppressed_unclosed_pending(pending: str) -> bool:
+    """Return True when an unclosed trailing fragment at turn end should be dropped fail-closed."""
+    if not pending:
+        return False
+    low = pending.lower()
+    if low.startswith("{@agent:"):
+        return True
+    if _classify_incomplete_diagnosis(pending, 0) == "hold" and "diagnosis" in low:
+        return True
+    if pending.startswith("<"):
+        inner = pending[1:].lstrip()
+        if inner.startswith("/"):
+            inner = inner[1:].lstrip()
+        m = _KNOWN_TAG_WORD_RE.match(inner)
+        if m:
+            word = m.group(1).lower()
+            if word in (*_BLOCK_TAG_NAMES, "prosody", "break"):
+                return True
+    return False
+
+
+class StreamingTextSanitizer:
+    """Stateful, bounded per-turn sanitizer for streaming upstream assistant text.
+
+    Strips `<untrusted_web_snippet>`, `<state_update>`, `<context>`, `<event>`,
+    `[diagnosis context: ...]`, `<prosody>`, `<break>`, `{@AGENT: ...}`, and
+    Composite v2 vocal angle tags even when split across arbitrary chunk or
+    same-session `goAway` resume boundaries.
+    """
+
+    def __init__(self, initial_state: Mapping[str, Any] | None = None) -> None:
+        self.active_block: str | None = None
+        self.diagnosis_depth: int = 0
+        self.suppress_to_turn_end: bool = False
+        self.overflow_tag_kind: str | None = None
+        self.pending: str = ""
+        self._last_emitted_char: str | None = None
+        self._consumed_len: int = 0
+        self._consumed_sha256: Any = hashlib.sha256()
+        self._turn_baseline: dict[str, Any] | None = None
+        if initial_state:
+            self.import_state(initial_state)
+
+    def reset(self) -> None:
+        self.active_block = None
+        self.diagnosis_depth = 0
+        self.suppress_to_turn_end = False
+        self.overflow_tag_kind = None
+        self.pending = ""
+        self._last_emitted_char = None
+        self._consumed_len = 0
+        self._consumed_sha256 = hashlib.sha256()
+        self._turn_baseline = None
+
+    def has_active_state(self) -> bool:
+        return bool(
+            self.suppress_to_turn_end
+            or self.active_block is not None
+            or self.diagnosis_depth > 0
+            or self.overflow_tag_kind is not None
+            or self.pending
+        )
+
+    def export_state(self) -> dict[str, Any] | None:
+        """Export bounded continuation state (guaranteed <= 512 UTF-8 bytes) for GoAway resume."""
+        if not self.has_active_state():
+            return None
+        state: dict[str, Any] = {}
+        if self.suppress_to_turn_end:
+            state["s"] = True
+            return state
+        if self.active_block is not None:
+            state["b"] = self.active_block
+        if self.diagnosis_depth > 0:
+            if self.diagnosis_depth > _MAX_DIAGNOSIS_DEPTH:
+                return {"s": True}
+            state["d"] = self.diagnosis_depth
+        if self.overflow_tag_kind is not None:
+            state["o"] = self.overflow_tag_kind
+        if self.pending:
+            state["p"] = self.pending
+        encoded = json.dumps(state, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(encoded) <= _MAX_STREAM_EXPORT_BYTES:
+            return state
+
+        # Fail closed on UTF-8 byte overflow: promote recognized openers to overflow_tag_kind.
+        if self.pending:
+            vocab = _composite_tag_words()
+            cls = _classify_incomplete_angle(self.pending, 0, vocab)
+            if cls.startswith("overflow:"):
+                state["o"] = cls.split(":", 1)[1]
+            elif self.pending.startswith("<"):
+                m = _STREAM_OVERFLOW_OPEN_RE.match(self.pending)
+                if m:
+                    word = m.group(1).lower()
+                    state["o"] = word if word in _BLOCK_TAG_NAMES else "inline"
+            elif self.pending.lower().startswith("{@agent:"):
+                state["o"] = "agent_token"
+            elif _classify_incomplete_diagnosis(self.pending, 0) == "hold":
+                return {"s": True}
+            state.pop("p", None)
+        return state if state else None
+
+    def _apply_parser_baseline(self, state: Mapping[str, Any] | None) -> None:
+        """Reset parser state to blank (fresh turn) or to the bounded imported resumed baseline."""
+        self.active_block = None
+        self.diagnosis_depth = 0
+        self.suppress_to_turn_end = False
+        self.overflow_tag_kind = None
+        self.pending = ""
+        self._last_emitted_char = None
+        if not state:
+            return
+        if state.get("s") is True:
+            self.suppress_to_turn_end = True
+            return
+        b = state.get("b")
+        if isinstance(b, str) and b in _BLOCK_TAG_NAMES:
+            self.active_block = b
+        d = state.get("d")
+        if isinstance(d, int) and not isinstance(d, bool) and d > 0:
+            if d > _MAX_DIAGNOSIS_DEPTH:
+                self.suppress_to_turn_end = True
+            else:
+                self.diagnosis_depth = d
+        o = state.get("o")
+        if isinstance(o, str) and o in (*_BLOCK_TAG_NAMES, "inline", "agent_token"):
+            self.overflow_tag_kind = o
+        p = state.get("p")
+        if isinstance(p, str) and len(p) <= _MAX_STREAM_PENDING_CHARS:
+            self.pending = p
+
+    def import_state(self, state: Mapping[str, Any]) -> None:
+        """Restore bounded continuation state on verified same-session resume."""
+        self.reset()
+        self._apply_parser_baseline(state)
+        if self.has_active_state():
+            # Preserve the bounded imported baseline for the lifetime of this resumed turn so
+            # verified cumulative replays re-parse from the resumed parser state (never blank).
+            self._turn_baseline = self.export_state()
+
+    def _is_cumulative_replay(self, raw: str) -> bool:
+        """Verify whether `raw` replays/extends the exact full consumed raw turn via rolling SHA-256."""
+        if self._consumed_len == 0:
+            return False
+        if self._turn_baseline is None:
+            if self._consumed_len < _MIN_REPLAY_PREFIX_CHARS:
+                return False
+            if len(raw) <= self._consumed_len:
+                return False
+        else:
+            if len(raw) < self._consumed_len:
+                return False
+        candidate_hash = hashlib.sha256(
+            raw[: self._consumed_len].encode("utf-8")
+        ).digest()
+        return candidate_hash == self._consumed_sha256.digest()
+
+    def _compact_pending(self, rem: str) -> str:
+        """Keep whitespace-padded pending fragments compact under _MAX_STREAM_PENDING_CHARS."""
+        if len(rem) <= _MAX_STREAM_PENDING_CHARS:
+            return rem
+        return re.sub(r"\s+", " ", rem)[:_MAX_STREAM_PENDING_CHARS]
+
+    def _consume_overflow(self, buf: str, i: int, out: list[str]) -> int:
+        closer = "}" if self.overflow_tag_kind == "agent_token" else ">"
+        end_idx = buf.find(closer, i)
+        if end_idx == -1:
+            return len(buf)
+        kind = self.overflow_tag_kind
+        self.overflow_tag_kind = None
+        if kind in _BLOCK_TAG_NAMES:
+            self.active_block = kind
+        else:
+            out.append(" ")
+            self._last_emitted_char = " "
+        return end_idx + 1
+
+    def _consume_active_block(
+        self, buf: str, i: int, block_tag: str, out: list[str]
+    ) -> int:
+        close_re = _STREAM_BLOCK_CLOSE_RES[block_tag]
+        close_match = close_re.search(buf, i)
+        if close_match is not None:
+            self.active_block = None
+            out.append(" ")
+            self._last_emitted_char = " "
+            return close_match.end()
+        last_lt = buf.rfind("<", i)
+        if last_lt != -1:
+            tail = buf[last_lt:]
+            if _is_closing_tag_prefix(tail, block_tag):
+                self.pending = self._compact_pending(tail)
+        return len(buf)
+
+    def _consume_diagnosis(self, buf: str, i: int, out: list[str]) -> int:
+        match = _DIAGNOSIS_BRACKET_RE.search(buf, i)
+        if match is None:
+            return len(buf)
+        ch = match.group(0)
+        if ch == "[":
+            self.diagnosis_depth += 1
+            if self.diagnosis_depth > _MAX_DIAGNOSIS_DEPTH:
+                self.suppress_to_turn_end = True
+                return len(buf)
+        else:
+            self.diagnosis_depth -= 1
+            if self.diagnosis_depth == 0:
+                out.append(" ")
+                self._last_emitted_char = " "
+        return match.end()
+
+    def _consume_angle(
+        self,
+        buf: str,
+        i: int,
+        last_gt: int,
+        vocab: frozenset[str],
+        out: list[str],
+    ) -> int:
+        m_block = _STREAM_BLOCK_OPEN_RE.match(buf, i)
+        if m_block is not None:
+            self.active_block = m_block.group(1).lower()
+            return m_block.end()
+
+        m_stray = _UNTRUSTED_SNIPPET_STRAY_CLOSE_RE.match(buf, i)
+        if m_stray is not None:
+            out.append(" ")
+            self._last_emitted_char = " "
+            return m_stray.end()
+
+        m_pros = _PROSODY_OR_BREAK_TAG_RE.match(buf, i)
+        if m_pros is not None:
+            out.append(" ")
+            self._last_emitted_char = " "
+            return m_pros.end()
+
+        m_angle = _STREAM_ANGLE_TAG_RE.match(buf, i)
+        if m_angle is not None:
+            end_pos = m_angle.end()
+            next_ch = buf[end_pos] if end_pos < len(buf) else None
+            words = m_angle.group(1).strip().lower().split()
+            if (
+                words
+                and all(w in vocab for w in words)
+                and not _is_ascii_alnum(self._last_emitted_char)
+                and not _is_ascii_alnum(next_ch)
+            ):
+                out.append(" ")
+                self._last_emitted_char = " "
+                return end_pos
+            out.append("<")
+            self._last_emitted_char = "<"
+            return i + 1
+
+        if i > last_gt:
+            cls = _classify_incomplete_angle(buf, i, vocab)
+            if cls == "hold":
+                self.pending = self._compact_pending(buf[i:])
+                return len(buf)
+            if cls.startswith("overflow:"):
+                self.overflow_tag_kind = cls.split(":", 1)[1]
+                return len(buf)
+
+        out.append("<")
+        self._last_emitted_char = "<"
+        return i + 1
+
+    def _consume_bracket(
+        self,
+        buf: str,
+        i: int,
+        last_colon: int,
+        last_rbracket: int,
+        out: list[str],
+    ) -> int:
+        m_diag = _DIAGNOSIS_START_RE.match(buf, i)
+        if m_diag is not None:
+            self.diagnosis_depth = 1
+            return m_diag.end()
+        if i > last_colon and i > last_rbracket:
+            if _classify_incomplete_diagnosis(buf, i) == "hold":
+                self.pending = self._compact_pending(buf[i:])
+                return len(buf)
+        out.append("[")
+        self._last_emitted_char = "["
+        return i + 1
+
+    def _consume_brace(
+        self, buf: str, i: int, last_rbrace: int, out: list[str]
+    ) -> int:
+        m_agent = _AGENT_TOKEN_RE.match(buf, i)
+        if m_agent is not None:
+            out.append(" ")
+            self._last_emitted_char = " "
+            return m_agent.end()
+        if i > last_rbrace:
+            cls = _classify_incomplete_agent_token(buf, i)
+            if cls == "hold":
+                self.pending = self._compact_pending(buf[i:])
+                return len(buf)
+            if cls == "overflow:agent_token":
+                self.overflow_tag_kind = "agent_token"
+                return len(buf)
+        out.append("{")
+        self._last_emitted_char = "{"
+        return i + 1
+
+    def feed(self, raw: str, *, preserve_edge_newlines: bool = False) -> str:
+        """Process one incoming text chunk and return the sanitized output ready to emit."""
+        if not raw:
+            return ""
+
+        if self._is_cumulative_replay(raw):
+            # Verified full-prefix cumulative replay (or identical retransmission on resumed turn):
+            # restore this turn's starting baseline (blank for fresh turn, bounded imported state
+            # for resumed turn) and re-parse so active suppression is faithfully re-entered.
+            self._apply_parser_baseline(self._turn_baseline)
+            self._consumed_sha256 = hashlib.sha256(raw.encode("utf-8"))
+            self._consumed_len = len(raw)
+        else:
+            self._consumed_sha256.update(raw.encode("utf-8"))
+            self._consumed_len += len(raw)
+
+        if self.suppress_to_turn_end:
+            return ""
+
+        buf = self.pending + raw
+        self.pending = ""
+        vocab = _composite_tag_words()
+        last_gt = buf.rfind(">")
+        last_colon = buf.rfind(":")
+        last_rbracket = buf.rfind("]")
+        last_rbrace = buf.rfind("}")
+        out: list[str] = []
+        i = 0
+        n = len(buf)
+
+        while i < n:
+            if self.suppress_to_turn_end:
+                break
+            if self.overflow_tag_kind is not None:
+                i = self._consume_overflow(buf, i, out)
+                continue
+            if self.active_block is not None:
+                i = self._consume_active_block(buf, i, self.active_block, out)
+                continue
+            if self.diagnosis_depth > 0:
+                i = self._consume_diagnosis(buf, i, out)
+                continue
+
+            ch = buf[i]
+            if ch == "<":
+                i = self._consume_angle(buf, i, last_gt, vocab, out)
+            elif ch == "[":
+                i = self._consume_bracket(buf, i, last_colon, last_rbracket, out)
+            elif ch == "{":
+                i = self._consume_brace(buf, i, last_rbrace, out)
+            else:
+                out.append(ch)
+                self._last_emitted_char = ch
+                i += 1
+
+        return _normalize_prose_whitespace(
+            "".join(out), preserve_edge_newlines=preserve_edge_newlines
+        )
+
+    def flush(self, *, preserve_edge_newlines: bool = False) -> str:
+        """Flush safe benign pending text at turn end, dropping unclosed suppressed markup fail-closed."""
+        flushed = ""
+        if (
+            not self.suppress_to_turn_end
+            and self.active_block is None
+            and self.diagnosis_depth == 0
+            and self.overflow_tag_kind is None
+            and self.pending
+            and not _is_suppressed_unclosed_pending(self.pending)
+        ):
+            flushed = _normalize_prose_whitespace(
+                self.pending, preserve_edge_newlines=preserve_edge_newlines
+            )
+        self.reset()
+        return flushed
+
+
 def sanitize_server_text(raw: str, *, preserve_edge_newlines: bool = False) -> str:
-    """Sanitize outbound assistant text before forwarding `ServerText` to clients."""
+    """Sanitize outbound assistant text using the same stateful sanitizer in one-shot mode."""
     if not raw:
         return ""
-
-    cleaned = _PLATFORM_ENVELOPE_CLOSED_RE.sub(" ", raw)
-    cleaned = _PLATFORM_ENVELOPE_UNCLOSED_RE.sub(" ", cleaned)
-    cleaned = _UNTRUSTED_SNIPPET_CLOSED_RE.sub(" ", cleaned)
-    cleaned = _UNTRUSTED_SNIPPET_UNCLOSED_RE.sub(" ", cleaned)
-    cleaned = _UNTRUSTED_SNIPPET_STRAY_CLOSE_RE.sub(" ", cleaned)
-    cleaned = _strip_diagnosis_blocks(cleaned)
-    cleaned = _PROSODY_OR_BREAK_TAG_RE.sub(" ", cleaned)
-    cleaned = _AGENT_TOKEN_RE.sub(" ", cleaned)
-
-    vocab = _composite_tag_words()
-
-    def _replace_angle_tag(match: re.Match[str]) -> str:
-        inner_words = match.group(1).strip().lower().split()
-        if inner_words and all(word in vocab for word in inner_words):
-            return " "
-        return match.group(0)
-
-    cleaned = _CANDIDATE_ANGLE_TAG_RE.sub(_replace_angle_tag, cleaned)
-    return _normalize_prose_whitespace(
-        cleaned, preserve_edge_newlines=preserve_edge_newlines
-    )
+    sanitizer = StreamingTextSanitizer()
+    part1 = sanitizer.feed(raw, preserve_edge_newlines=preserve_edge_newlines)
+    part2 = sanitizer.flush(preserve_edge_newlines=preserve_edge_newlines)
+    if part1 and part2:
+        sep = "" if part1.endswith("\n") or part2.startswith("\n") else " "
+        return _normalize_prose_whitespace(
+            f"{part1}{sep}{part2}", preserve_edge_newlines=preserve_edge_newlines
+        )
+    return part1 or part2
 
 
 def _frame_has_meaningful_activity(frame: Mapping[str, Any]) -> bool:
@@ -986,9 +1494,15 @@ class Relay:
     location_throttle_seconds: float = DEFAULT_LOCATION_THROTTLE_SECONDS
     initial_clear_override_id: str | None = None
     on_clear_override_id_change: Callable[[str | None], None] | None = None
+    initial_sanitizer_state: Mapping[str, Any] | None = None
+    on_sanitizer_state_change: Callable[[dict[str, Any] | None], None] | None = None
 
     ended_cleanly: bool = field(default=False, init=False)
+    terminal_close: bool = field(default=False, init=False)
     _max_ui_seq: int = field(default=0, init=False)
+    _text_sanitizer: StreamingTextSanitizer = field(
+        default_factory=StreamingTextSanitizer, init=False
+    )
     _malformed_frame_strikes: int = field(default=0, init=False)
     _turn_in_progress: bool = field(default=False, init=False)
     _pending_end_session: bool = field(default=False, init=False)
@@ -1054,6 +1568,9 @@ class Relay:
             )
         )
         self._max_ui_seq = (start.lastUiSeq or 0) if resuming else 0
+        self._text_sanitizer = StreamingTextSanitizer(
+            initial_state=self.initial_sanitizer_state if resuming else None
+        )
 
         await self._send_initial_config()
         if not resuming and self.persona_variables is not None:
@@ -1138,6 +1655,9 @@ class Relay:
             )
             if idle_remaining <= 0 or lifetime_remaining <= 0:
                 self.ended_cleanly = True
+                self.terminal_close = True
+                self._text_sanitizer.reset()
+                self._notify_sanitizer_state()
                 expiry_message = (
                     "Session paused due to inactivity"
                     if idle_remaining <= 0
@@ -1176,6 +1696,9 @@ class Relay:
         )
         if self._malformed_frame_strikes >= MAX_MALFORMED_CLIENT_FRAMES:
             self.ended_cleanly = True
+            self.terminal_close = True
+            self._text_sanitizer.reset()
+            self._notify_sanitizer_state()
             await self.browser.close(code=1008)
             return True
         return False
@@ -1208,6 +1731,9 @@ class Relay:
                     continue
                 if isinstance(msg, ClientStop):
                     self.ended_cleanly = True
+                    self.terminal_close = True
+                    self._text_sanitizer.reset()
+                    self._notify_sanitizer_state()
                     break
                 if isinstance(msg, AudioFrame):
                     await self._forward_or_queue_turn_frame(
@@ -1404,6 +1930,10 @@ class Relay:
             if self._pending_end_session and not self._end_emitted:
                 self._pending_end_session = False
                 self._end_emitted = True
+                self.ended_cleanly = True
+                self.terminal_close = True
+                self._text_sanitizer.reset()
+                self._notify_sanitizer_state()
                 with contextlib.suppress(Exception):
                     await self.browser.send_text(serialize_server_msg(ServerEnd()))
             self._stop_siblings()
@@ -1419,6 +1949,10 @@ class Relay:
             return None
         self._max_ui_seq = seq_int
         return ServerUiState(state=cleaned, tier=tier)
+
+    def _notify_sanitizer_state(self) -> None:
+        if self.on_sanitizer_state_change is not None:
+            self.on_sanitizer_state_change(self._text_sanitizer.export_state())
 
     def _translate_upstream(self, frame: dict[str, Any]) -> Iterator[ServerMsg]:
         so = _pick(frame, "sessionOutput", "session_output")
@@ -1448,16 +1982,28 @@ class Relay:
                     yield audio_msg
 
             text_val = so.get("text")
+            clean_text = ""
             if isinstance(text_val, str) and text_val:
-                clean_text = sanitize_server_text(
+                clean_text = self._text_sanitizer.feed(
                     text_val, preserve_edge_newlines=True
                 )
-                if turn_completed:
-                    clean_text = clean_text.rstrip("\n")
-                if clean_text:
-                    if clean_text.strip("\n"):
-                        self._turn_in_progress = True
-                    yield ServerText(text=clean_text, partial=not turn_completed)
+            if turn_completed:
+                flushed = self._text_sanitizer.flush(preserve_edge_newlines=True)
+                if clean_text and flushed:
+                    sep = "" if clean_text.endswith("\n") or flushed.startswith("\n") else " "
+                    clean_text = _normalize_prose_whitespace(
+                        f"{clean_text}{sep}{flushed}",
+                        preserve_edge_newlines=True,
+                    )
+                elif flushed:
+                    clean_text = flushed
+                clean_text = clean_text.rstrip("\n")
+            self._notify_sanitizer_state()
+
+            if clean_text:
+                if clean_text.strip("\n"):
+                    self._turn_in_progress = True
+                yield ServerText(text=clean_text, partial=not turn_completed)
 
             if "payload" in so and so["payload"] is not None:
                 tier: Literal[1, 2] = 2 if turn_completed else 1
@@ -1493,6 +2039,9 @@ class Relay:
                     self._pending_end_session = False
                     self._end_emitted = True
                     self.ended_cleanly = True
+                    self.terminal_close = True
+                    self._text_sanitizer.reset()
+                    self._notify_sanitizer_state()
                     yield ServerEnd()
 
         rr = _pick(frame, "recognitionResult", "recognition_result")
@@ -1504,9 +2053,12 @@ class Relay:
 
         if _has_any(frame, "interruptionSignal", "interruption_signal"):
             self._turn_in_progress = False
+            self._text_sanitizer.reset()
+            self._notify_sanitizer_state()
             yield ServerInterrupt()
 
         if _has_any(frame, "goAway", "go_away"):
+            self._notify_sanitizer_state()
             yield ServerGoAway(sessionId=self.session_id)
 
         if has_end_session and not self._end_emitted:
@@ -1517,6 +2069,9 @@ class Relay:
             else:
                 self._pending_end_session = False
                 self._end_emitted = True
+                self.terminal_close = True
+                self._text_sanitizer.reset()
+                self._notify_sanitizer_state()
                 yield ServerEnd()
 
 

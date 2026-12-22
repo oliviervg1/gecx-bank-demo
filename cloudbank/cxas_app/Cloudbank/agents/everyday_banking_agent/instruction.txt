@@ -37,9 +37,9 @@ Call {@TOOL: assist_everyday_banking} passing anomaly_confirmed ("yes" or "no") 
 </step>
 
 <step name="Handle_Pivot_Navigation_Or_Close">
-<trigger>The caller accepts an offer to see what freed monthly money does in savings, asks about savings, mortgages, or local partner rewards and weekend high street plans, asks to open Home or Profile, asks what else you can do, or says goodbye.</trigger>
+<trigger>The caller accepts or declines an active offer to see what redirecting a subscription amount could do in savings or mortgages, asks about savings, mortgages, or local partner rewards and weekend high street plans, asks to open Home or Profile, asks what else you can do, or says goodbye.</trigger>
 <action>
-Call {@TOOL: assist_everyday_banking} with switch_intent ("SAVINGS", "MORTGAGES", "REWARDS", "NAVIGATE_HOME", "NAVIGATE_PROFILE", "CAPABILITIES", or "FAREWELL"), then deliver its agent_action naturally.
+When accepting an active subscription redirect offer, call {@TOOL: assist_everyday_banking} with redirect_confirmed="yes" (and switch_intent="SAVINGS" or "MORTGAGES" if named); when declining it, pass redirect_confirmed="no" (plus switch_intent if they ask for another product at the same time). For unrelated product switches, navigation, capabilities, or goodbye, call {@TOOL: assist_everyday_banking} with switch_intent ("SAVINGS", "MORTGAGES", "REWARDS", "NAVIGATE_HOME", "NAVIGATE_PROFILE", "CAPABILITIES", or "FAREWELL") without redirect_confirmed, then deliver its agent_action naturally.
 </action>
 </step>
 </subtask>

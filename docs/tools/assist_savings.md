@@ -9,7 +9,7 @@
 `assist_savings` owns savings pot summaries, AER vs gross contractual interest rate inquiries, and month-by-month compound goal completion projections.
 
 Core invariants:
-- Hop-safe `handoff_context` consumption: preserves `context.state["handoff_context"]` when `switch_intent` performs a corrective hop to `EVERYDAY_BANKING` or `MORTGAGES`, clears `context.state["handoff_context"] = {}` on `REWARDS` pivots (an intentional exception to cross-spoke preservation) and on `NAVIGATE_HOME` / `NAVIGATE_PROFILE`, and consumes then clears `context.state["handoff_context"] = {}` on local savings turns. When `query_type in ("", "projection")` and `extra_monthly_amount <= 0`, it applies `freed_monthly_pence` from a subscription discussed in Everyday Banking and attributes the vendor name in `agent_action`.
+- Hop-safe `handoff_context` consumption: preserves `context.state["handoff_context"]` when `switch_intent` performs a corrective hop to `EVERYDAY_BANKING` or `MORTGAGES` as well as across empty-snapshot or Strike 1 unclear retries, clears `context.state["handoff_context"] = {}` on `REWARDS` pivots (an intentional exception to cross-spoke preservation), `NAVIGATE_HOME` / `NAVIGATE_PROFILE`, and Strike 2 reset, and consumes then clears `context.state["handoff_context"] = {}` only once a valid local savings handler executes. When `query_type in ("", "projection")` and `extra_monthly_amount <= 0`, it applies `freed_monthly_pence` from an explicitly accepted redirect offer in Everyday Banking and frames the projection conditionally without claiming the subscription has already been cancelled.
 - Exact integer compounding (`gross_rate_bps` vs `aer_bps`): simulates up to `600` months using `_half_up(pot * gross_rate_bps, 120_000)` per month while quoting `aer_bps` in speech, matching `cloudbank/web/src/util/savingsMath.ts` (`BigInt` `halfUp`) and `cloudbank/shared/parity_vectors.json` penny-for-penny.
 - Validated calendar dates, natural phrasing & unified navigation: validates `demo_date` via `datetime.date` (`2000 <= year <= 2100`, defaulting to `(2026, 11, 24)`), formats standard goal-projection replies in two concise British English sentences without parenthetical dates (while shorter one-sentence replies cover goal-already-met and unreachable-target edge cases), invokes silently without pre-call filler in both voice and text modes, and uses shared helpers synced from `cloudbank/cxas_shared/controller_common.py` for `NAVIGATE_HOME`, `NAVIGATE_PROFILE`, `CAPABILITIES`, and `FAREWELL`.
 
@@ -21,13 +21,12 @@ flowchart TD
     Switch -->|"EVERYDAY_BANKING / MORTGAGES"| Stage["Preserve handoff_context and stage target_agent (with loop guard)"]
     Switch -->|"REWARDS"| RewardsStage["Clear handoff_context = {} and stage target_agent = rewards_agent"]
     Switch -->|"NAVIGATE_HOME / NAVIGATE_PROFILE / CAPABILITIES / FAREWELL"| LocalNav["_handle_switch_intent() locally"]
-    Switch -->|"Empty"| Consume["Capture & clear handoff_context = {}, convert floats via _to_pence()"]
-    Consume --> Norm["Normalise customer_snapshot & validate demo_date"]
+    Switch -->|"Empty"| Norm["Normalise customer_snapshot & validate demo_date (preserve handoff_context on missing snapshot / Strike 1)"]
     Norm --> Mode{"Effective query_type"}
-    Mode -->|"summary"| Sum["_handle_summary(): emit ui_view_state(page=savings, extra_monthly_pence=0)"]
-    Mode -->|"interest_rate"| Rate["_handle_interest_rate(): quote AER + 12-month compound interest"]
-    Mode -->|"projection (or defaulted from handoff / amount > 0)"| Proj["_handle_projection(): _project_savings_goal() + emit Savings UI"]
-    Mode -->|"Empty / Unclear"| Unclear["_handle_unclear() (2-strike non-terminating ladder)"]
+    Mode -->|"summary"| Sum["Clear handoff_context, emit ui_view_state(page=savings, extra_monthly_pence=0)"]
+    Mode -->|"interest_rate"| Rate["Clear handoff_context, quote AER + 12-month compound interest"]
+    Mode -->|"projection (or defaulted from handoff / amount > 0)"| Proj["Consume & clear handoff_context, _project_savings_goal() + emit Savings UI"]
+    Mode -->|"Empty / Unclear"| Unclear["_handle_unclear() (preserve handoff_context on Strike 1; clear on Strike 2)"]
 ```
 
 ## 3. Tool Signature & Parameters

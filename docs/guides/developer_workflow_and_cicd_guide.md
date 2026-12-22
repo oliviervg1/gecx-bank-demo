@@ -124,23 +124,28 @@ Before your first push, complete these setup and safety prerequisites:
 # Deploy to a configured dev target (dev_deployed_app_id in gecx-config.json) or explicit app UUID
 (cd cloudbank && ./push.sh dev)
 
-# Deploy, sync goldens, and snapshot an immutable CXAS version
-(cd cloudbank && ./push.sh --yes --create-version v-release-1)
+# Deploy, sync goldens, and snapshot an immutable CXAS version (auto-named or explicit --version-name / --create-version=NAME)
+(cd cloudbank && ./push.sh --yes --create-version)
+(cd cloudbank && ./push.sh --yes --version-name v-release-1)
+(cd cloudbank && ./push.sh --yes --create-version=v-release-1 dev)
 ```
 
 What `./push.sh` enforces in chronological order:
-1. Confirms `OVERWRITE` intent whenever the resolved target matches `prod` (`--yes` or interactive terminal prompt, whether invoked as `prod`, app display name, UUID, or full resource path).
-2. Runs `scripts/sync_shared.py --check`, `uv run --locked cxas lint`, `scripts/audit_agent.py`, and `uv run --locked pytest -v` in sequence.
-3. Runs `scripts/manage_app.py --config "${CONFIG_FILE}" push "${TARGET}"`, which imports `cxas_app/Cloudbank` with `conflict_strategy="OVERWRITE"`, fails closed on any `ImportAppResponse.warnings`, and calls `verify_expected_tools` so neither missing tools nor orphaned legacy tools remain on the server.
-4. Runs `scripts/run_golden_evals.py --config "${CONFIG_FILE}" sync "${TARGET}"`, compiling multi-agent turns in execution order (`toolCall -> agentResponse -> agentTransfer`) to re-populate server-side evaluations cleared by `OVERWRITE`.
-5. Optionally snapshots an immutable version via `scripts/manage_app.py --config "${CONFIG_FILE}" create-version`.
+1. Fails fast if `maps_mcp_service_account` is missing or still a placeholder, rejects duplicate positional targets or empty/reserved version names, resolves the canonical `projects/<project>/locations/<location>/apps/<id>` target resource once via `manage_app.py resolve-resource`, and confirms `OVERWRITE` intent whenever the resolved target matches `prod` (`--yes` or interactive terminal prompt, whether invoked as `prod`, app display name, UUID, or full resource path).
+2. Runs `scripts/sync_shared.py --check`, `uv run --locked cxas lint`, `scripts/audit_agent.py`, zero-RPC offline golden validation (`scripts/run_golden_evals.py --config "${CONFIG_FILE}" preflight`), and `uv run --locked pytest -v` before any remote write.
+3. Runs `scripts/manage_app.py --config "${CONFIG_FILE}" push "${TARGET_RESOURCE}"`, which blocks while active `RUNNING`/`QUEUED` evaluation runs exist on that target (even with `--yes`, unless `--force-active-runs` is explicitly passed), preserves existing remote `display_name` on non-prod/non-dev pilot UUIDs, logs the full remote evaluation overwrite inventory before confirmation, imports `cxas_app/Cloudbank` with `conflict_strategy="OVERWRITE"` (which clears all remote evaluations on the target before the scoped `sync` below), fails closed on any `ImportAppResponse.warnings`, and calls `verify_expected_tools` so neither missing tools nor orphaned legacy tools remain on the server.
+4. Runs `scripts/run_golden_evals.py --config "${CONFIG_FILE}" sync "${TARGET_RESOURCE}"`, binding remote tool/agent IDs before deletion, refusing to touch unrelated goldens or non-golden scenarios (aborting on any display-name collision, dataset reference, or active run), deleting only exact matched managed goldens, creating replacements via `create_evaluation`, verifying the exact remote managed golden name set, and printing an actionable recovery command without creating a version if upload fails partway.
+5. Optionally snapshots an immutable version via `scripts/manage_app.py --config "${CONFIG_FILE}" create-version "${VERSION_NAME}" "" "${TARGET_RESOURCE}"`.
 
-To inspect versions, manage channel deployments, or execute live platform NAIVE golden evaluations:
+To inspect versions, manage channel deployments, execute live platform NAIVE golden evaluations (with honest first-pass reporting and opt-in `--retry-failed`), or cancel and delete every active evaluation run on a target explicitly (use `cleanup-runs` with care because it terminates every active run on that app, not only stale runs):
 
 ```bash
 (cd cloudbank && uv run --locked python scripts/manage_app.py --config gecx-config.json list-versions prod)
 (cd cloudbank && uv run --locked python scripts/manage_app.py --config gecx-config.json list-deployments prod)
+(cd cloudbank && uv run --locked python scripts/run_golden_evals.py --config gecx-config.json preflight)
+(cd cloudbank && uv run --locked python scripts/run_golden_evals.py --config gecx-config.json sync prod --yes)
 (cd cloudbank && uv run --locked python scripts/run_golden_evals.py --config gecx-config.json run prod FAKE)
+(cd cloudbank && uv run --locked python scripts/run_golden_evals.py --config gecx-config.json cleanup-runs prod)
 ```
 
 ---

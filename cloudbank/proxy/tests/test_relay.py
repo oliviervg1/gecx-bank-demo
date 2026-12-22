@@ -2117,3 +2117,393 @@ async def test_relay_strips_prosody_and_composite_tags_across_streamed_frame_bou
         await browser.close()
         await fake_upstream.close()
         await task
+
+
+@pytest.mark.asyncio
+async def test_relay_stateful_sanitizer_strips_split_tags_blocks_overflow_interrupt_and_resume() -> None:
+    """Split markup, overlong block openers, nested diagnosis blocks, interrupts, and GoAway resume stay leak-free."""
+    browser = FakeBrowser()
+    fake_upstream = FakeUpstream()
+    persisted_state: dict[str, object] = {"state": None}
+
+    relay = Relay(
+        browser=browser,
+        upstream=fake_upstream,
+        app_resource="apps/x",
+        session_id="s-split-1",
+        on_sanitizer_state_change=lambda st: persisted_state.__setitem__("state", st),
+    )
+    task = asyncio.create_task(
+        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
+    )
+    try:
+        await fake_upstream.recv_from_proxy()
+
+        # Turn 1: split <prosody>, split <warm>, split [Diagnosis context: ...] with nested brackets, benign < and [.
+        await fake_upstream.inject({"sessionOutput": {"text": "Balance < ", "turnCompleted": False}})
+        await fake_upstream.inject({"sessionOutput": {"text": "£50 [1] <prosody ", "turnCompleted": False}})
+        await fake_upstream.inject({"sessionOutput": {"text": 'rate="90%"><wa', "turnCompleted": False}})
+        await fake_upstream.inject({"sessionOutput": {"text": "rm> Hello [DIAGNOSIS ", "turnCompleted": False}})
+        await fake_upstream.inject({"sessionOutput": {"text": "context: internal [nested] note", "turnCompleted": False}})
+        await fake_upstream.inject({"sessionOutput": {"text": "] world.", "turnCompleted": True, "turnIndex": 1}})
+        await browser.wait_for_message("turn_complete")
+
+        # Turn 2: interruptionSignal resets an unclosed <untrusted_web_snippet> before Turn 3.
+        await fake_upstream.inject({"sessionOutput": {"text": "Start <untrusted_web_snippet>leaked", "turnCompleted": False}})
+        await fake_upstream.inject({"interruptionSignal": {}})
+        await browser.wait_for_message("interrupt")
+        assert persisted_state["state"] is None
+
+        # Turn 3: overlong (>128 char) block opener enters active_block suppression and survives GoAway resume.
+        long_attr = "x" * 160
+        await fake_upstream.inject(
+            {
+                "sessionOutput": {
+                    "text": f'Before < UNTRUSTED_WEB_SNIPPET data="{long_attr}',
+                    "turnCompleted": False,
+                }
+            }
+        )
+        await fake_upstream.inject(
+            {
+                "sessionOutput": {
+                    "text": '">secret body part 1 < / UNTRUSTED_',
+                    "turnCompleted": False,
+                }
+            }
+        )
+        await fake_upstream.inject({"goAway": {}})
+        await browser.wait_for_message("go_away")
+
+        assert persisted_state["state"] is not None
+        assert len(json.dumps(persisted_state["state"]).encode("utf-8")) <= 512
+
+        leg1_texts = [m["text"] for m in browser.parsed_messages() if m["type"] == "text"]
+        joined_leg1 = " ".join(leg1_texts)
+        for forbidden in ("prosody", "<wa", "rm>", "DIAGNOSIS", "internal", "nested", "leaked", "UNTRUSTED", "secret", long_attr[:20]):
+            assert forbidden not in joined_leg1
+        assert "Balance" in joined_leg1
+        assert "< £50 [1]" in joined_leg1
+        assert "Hello" in joined_leg1
+        assert "world." in joined_leg1
+        assert "Before" in joined_leg1
+    finally:
+        await browser.close()
+        await fake_upstream.close()
+        await task
+
+    # Verified same-ID resume restores bounded suppression state across the new Relay instance.
+    resumed_browser = FakeBrowser()
+    resumed_upstream = FakeUpstream()
+    resumed_relay = Relay(
+        browser=resumed_browser,
+        upstream=resumed_upstream,
+        app_resource="apps/x",
+        session_id="s-split-1",
+        is_resume=True,
+        initial_sanitizer_state=persisted_state["state"],  # type: ignore[arg-type]
+        on_sanitizer_state_change=lambda st: persisted_state.__setitem__("state", st),
+    )
+    resumed_task = asyncio.create_task(
+        resumed_relay.run(
+            start=ClientStart(
+                type="start",
+                persona="chloe",
+                sessionId="s-split-1",
+                clientVersion=2,
+            )
+        )
+    )
+    try:
+        await resumed_upstream.recv_from_proxy()
+        await resumed_upstream.inject(
+            {
+                "sessionOutput": {
+                    "text": "WEB_SNIPPET > After resumed.",
+                    "turnCompleted": True,
+                    "turnIndex": 3,
+                }
+            }
+        )
+        await resumed_browser.wait_for_message("turn_complete")
+        resumed_texts = [
+            (m["text"], m["partial"])
+            for m in resumed_browser.parsed_messages()
+            if m["type"] == "text"
+        ]
+        assert resumed_texts == [("After resumed.", False)]
+        assert persisted_state["state"] is None
+    finally:
+        await resumed_browser.close()
+        await resumed_upstream.close()
+        await resumed_task
+
+
+def test_streaming_sanitizer_cumulative_replay_with_split_snippet_and_long_delta_bounds() -> None:
+    """Cumulative replay with active suppression re-sanitizes cleanly without retaining raw suppressed text."""
+    from proxy.relay import StreamingTextSanitizer
+
+    s = StreamingTextSanitizer()
+    assert s.feed("Intro <untrusted_web_snippet>hidden") == "Intro"
+    assert s.active_block == "untrusted_web_snippet"
+    # Cumulative replay of the same turn closes the block cleanly.
+    assert (
+        s.feed("Intro <untrusted_web_snippet>hidden</untrusted_web_snippet> done.")
+        == "Intro done."
+    )
+    assert s.flush() == ""
+
+    # Unclosed suppressed tag at turn end is dropped fail-closed while benign trailing '<' flushes.
+    s2 = StreamingTextSanitizer()
+    assert s2.feed("Safe <prosody rate=") == "Safe"
+    assert s2.flush() == ""
+
+    s3 = StreamingTextSanitizer()
+    assert s3.feed("Safe <") == "Safe"
+    assert s3.flush() == "<"
+
+    # Multibyte pending export (>512 UTF-8 bytes) stays within 512 UTF-8 bytes fail-closed.
+    s4 = StreamingTextSanitizer()
+    s4.pending = '<untrusted_web_snippet attr="' + ("😀" * 125)
+    exported = s4.export_state()
+    assert exported is not None
+    assert len(json.dumps(exported, ensure_ascii=False).encode("utf-8")) <= 512
+    assert exported.get("o") == "untrusted_web_snippet"
+    assert "p" not in exported
+
+
+@pytest.mark.anyio
+async def test_streaming_sanitizer_repeated_short_prefix_and_deep_diagnosis_resume_and_every_split() -> None:
+    """F1/F2 regressions: short prefix never drops active suppression, every split matches one-shot, deep >64 diagnosis resumes safely."""
+    from proxy.relay import StreamingTextSanitizer, sanitize_server_text
+
+    # 1. F1: Single-space or short-word first chunk followed by suppressed block + repeated prefix MUST NOT leak!
+    browser = FakeBrowser()
+    upstream = FakeUpstream()
+    relay = Relay(browser=browser, upstream=upstream, app_resource="apps/x", session_id="s-f1")
+    task = asyncio.create_task(
+        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
+    )
+    try:
+        await browser.wait_for_message("ready")
+        await upstream.inject({"sessionOutput": {"text": " ", "turnCompleted": False}})
+        await upstream.inject(
+            {"sessionOutput": {"text": "<untrusted_web_snippet>SECRET ", "turnCompleted": False}}
+        )
+        # Ordinary delta starting with the exact same first-chunk prefix (" ") MUST stay suppressed!
+        await upstream.inject(
+            {"sessionOutput": {"text": " LEAKED_IF_RESET</untrusted_web_snippet>Visible.", "turnCompleted": True}}
+        )
+        await browser.wait_for_message("turn_complete")
+        texts = [m["text"] for m in browser.parsed_messages() if m["type"] == "text"]
+        assert " ".join(texts) == "Visible."
+        assert not any("SECRET" in t or "LEAKED" in t for t in texts)
+    finally:
+        await browser.close()
+        await upstream.close()
+        await task
+
+    # 1b. F1 (Round 2): Resumed cumulative body frames (>=4 chars) MUST NOT reset imported suppression!
+    for label, init_state, close_suffix, expected_tail in (
+        ("block", {"b": "untrusted_web_snippet"}, "</untrusted_web_snippet>Safe tail.", "Safe tail."),
+        ("diagnosis", {"d": 2}, "]] Safe diag tail.", "Safe diag tail."),
+        ("suppress_end", {"s": True}, "</untrusted_web_snippet>Hidden tail.", ""),
+    ):
+        b_res = FakeBrowser()
+        u_res = FakeUpstream()
+        r_res = Relay(
+            browser=b_res,
+            upstream=u_res,
+            app_resource="apps/x",
+            session_id=f"s-f1-{label}",
+            is_resume=True,
+            initial_sanitizer_state=init_state,
+        )
+        t_res = asyncio.create_task(
+            r_res.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
+        )
+        try:
+            await b_res.wait_for_message("ready")
+            await u_res.inject({"sessionOutput": {"text": "SECRET_BODY", "turnCompleted": False}})
+            await u_res.inject(
+                {
+                    "sessionOutput": {
+                        "text": f"SECRET_BODY cumulative extension{close_suffix}",
+                        "turnCompleted": True,
+                    }
+                }
+            )
+            await b_res.wait_for_message("turn_complete")
+            out_texts = [m["text"] for m in b_res.parsed_messages() if m["type"] == "text"]
+            assert " ".join(out_texts) == expected_tail
+            assert not any("SECRET_BODY" in t or "cumulative extension" in t for t in out_texts)
+        finally:
+            await b_res.close()
+            await u_res.close()
+            await t_res
+
+    # 1c. F1 (Round 3): Closure in FIRST resumed partial frame, followed by identical retransmission
+    #     and cumulative extension MUST re-enter the imported baseline and never leak the repeated body!
+    for label, init_state, first_partial, second_cumulative, expected_frames in (
+        (
+            "block_close_first",
+            {"b": "untrusted_web_snippet"},
+            "SECRET_BODY</untrusted_web_snippet>Safe.",
+            "SECRET_BODY</untrusted_web_snippet>Safe. More.",
+            ["Safe.", "Safe.", "Safe. More."],
+        ),
+        (
+            "diag_close_first",
+            {"d": 2},
+            "SECRET_DIAG]] Safe.",
+            "SECRET_DIAG]] Safe. More.",
+            ["Safe.", "Safe.", "Safe. More."],
+        ),
+        (
+            "short_diag_close_first",
+            {"d": 1},
+            "X] Safe.",
+            "X] Safe. More.",
+            ["Safe.", "Safe.", "Safe. More."],
+        ),
+    ):
+        b_c = FakeBrowser()
+        u_c = FakeUpstream()
+        r_c = Relay(
+            browser=b_c,
+            upstream=u_c,
+            app_resource="apps/x",
+            session_id=f"s-f1-r3-{label}",
+            is_resume=True,
+            initial_sanitizer_state=init_state,
+        )
+        t_c = asyncio.create_task(
+            r_c.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
+        )
+        try:
+            await b_c.wait_for_message("ready")
+            # Frame 1: closes block/diagnosis in first partial frame
+            await u_c.inject({"sessionOutput": {"text": first_partial, "turnCompleted": False}})
+            # Frame 2: identical retransmission of first partial frame
+            await u_c.inject({"sessionOutput": {"text": first_partial, "turnCompleted": False}})
+            # Frame 3: cumulative extension after closure
+            await u_c.inject({"sessionOutput": {"text": second_cumulative, "turnCompleted": True}})
+            await b_c.wait_for_message("turn_complete")
+            raw_frames = [m["text"] for m in b_c.parsed_messages() if m["type"] == "text"]
+            assert raw_frames == expected_frames
+            for frame_text in raw_frames:
+                assert "SECRET" not in frame_text
+                assert "X]" not in frame_text
+                assert "untrusted_web_snippet" not in frame_text
+        finally:
+            await b_c.close()
+            await u_c.close()
+            await t_c
+
+    # 1d. Whitespace-first resumed partial -> cumulative closure -> cumulative extension (each with 1 leading space)
+    b_ws = FakeBrowser()
+    u_ws = FakeUpstream()
+    r_ws = Relay(
+        browser=b_ws,
+        upstream=u_ws,
+        app_resource="apps/x",
+        session_id="s-f1-r4-ws-first",
+        is_resume=True,
+        initial_sanitizer_state={"b": "untrusted_web_snippet"},
+    )
+    t_ws = asyncio.create_task(
+        r_ws.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
+    )
+    try:
+        await b_ws.wait_for_message("ready")
+        await u_ws.inject({"sessionOutput": {"text": " ", "turnCompleted": False}})
+        await u_ws.inject(
+            {
+                "sessionOutput": {
+                    "text": " SECRET_WS</untrusted_web_snippet>Safe.",
+                    "turnCompleted": False,
+                }
+            }
+        )
+        await u_ws.inject(
+            {
+                "sessionOutput": {
+                    "text": " SECRET_WS</untrusted_web_snippet>Safe. More.",
+                    "turnCompleted": True,
+                }
+            }
+        )
+        await b_ws.wait_for_message("turn_complete")
+        ws_frames = [m["text"] for m in b_ws.parsed_messages() if m["type"] == "text"]
+        assert ws_frames == ["Safe.", "Safe. More."]
+        assert all("SECRET_WS" not in f and "untrusted_web_snippet" not in f for f in ws_frames)
+    finally:
+        await b_ws.close()
+        await u_ws.close()
+        await t_ws
+
+    # 2. F2: Every 2-way split across punctuation/word boundaries matches LITERAL safe expected output!
+    samples: list[tuple[str, str]] = [
+        ("Hi <untrusted_web_snippet:meta>secret</untrusted_web_snippet> ok", "Hi ok"),
+        ("Hi <untrusted_web_snippet-attr>secret</untrusted_web_snippet> ok", "Hi ok"),
+        ('Start <untrusted_web_snippet attr="1">secret</untrusted_web_snippet> end', "Start end"),
+        ('Start <prosody:rate="90%">ok</prosody> end', "Start ok end"),
+        ("Start <prosody-custom>ok</prosody> end", "Start ok end"),
+        (
+            "Hi <untrusted_web_snippet_extra>keep</untrusted_web_snippet_extra> ok",
+            "Hi <untrusted_web_snippet_extra>keep</untrusted_web_snippet_extra> ok",
+        ),
+        ("Before [Diagnosis context: outer [nested]] after", "Before after"),
+    ]
+    for sample, expected in samples:
+        assert sanitize_server_text(sample) == expected
+        for split_idx in range(1, len(sample)):
+            st = StreamingTextSanitizer()
+            p1 = st.feed(sample[:split_idx])
+            p2 = st.feed(sample[split_idx:])
+            p3 = st.flush()
+            left = p1
+            right = " ".join(part for part in (p2, p3) if part)
+            if left and right:
+                direct_token_split = (
+                    not sample[split_idx - 1].isspace()
+                    and not sample[split_idx].isspace()
+                    and sample[:split_idx].endswith(left.split()[-1])
+                    and sample[split_idx:].startswith(right.split()[0])
+                )
+                held_close_tag_split = (
+                    right.startswith("</") and f"{left[-1]}{right[:2]}" in sample
+                )
+                sep = "" if (direct_token_split or held_close_tag_split) else " "
+                combined = f"{left}{sep}{right}"
+            else:
+                combined = left or right
+            assert " ".join(combined.split()) == expected, (
+                f"Split mismatch at idx={split_idx} for {sample!r}: got {combined!r} != {expected!r}"
+            )
+            if "secret" in sample:
+                assert "secret" not in combined
+            if "Diagnosis" in sample:
+                assert "Diagnosis" not in combined and "nested" not in combined
+
+    # 3. F7: Linear-time scan on punctuation-heavy inputs without quadratic suffix copying.
+    for heavy in ("<" * 10_000, "[" * 10_000, "{" * 10_000):
+        st_heavy = StreamingTextSanitizer()
+        out_h1 = st_heavy.feed(heavy)
+        out_h2 = st_heavy.flush()
+        assert len(out_h1) + len(out_h2) == 10_000
+
+    # 4. F2: Deeply nested diagnosis (> 64 unmatched '[') preserves exact depth across GoAway export/import.
+    deep_open = "Before [Diagnosis context: " + ("[" * 80) + "secret"
+    s_leg1 = StreamingTextSanitizer()
+    assert s_leg1.feed(deep_open) == "Before"
+    assert s_leg1.diagnosis_depth == 81
+    snap = s_leg1.export_state()
+    assert snap is not None and snap["d"] == 81
+
+    s_leg2 = StreamingTextSanitizer(initial_state=snap)
+    assert s_leg2.diagnosis_depth == 81
+    # Closing only 65 brackets MUST keep suppression active (old min(d, 64) bug leaked here!).
+    assert s_leg2.feed(("]" * 65) + "STILL_SECRET") == ""
+    assert s_leg2.feed(("]" * 16) + "Safe tail.") == "Safe tail."
+    assert s_leg2.flush() == ""

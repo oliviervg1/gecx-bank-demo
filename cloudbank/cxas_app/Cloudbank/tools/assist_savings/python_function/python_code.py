@@ -52,7 +52,6 @@ def assist_savings(
             return _handle_switch_intent(clean_switch)
 
         handoff = dict(context.state.get("handoff_context") or {})
-        context.state["handoff_context"] = {}
         snapshot = _normalize_snapshot(context.state.get("customer_snapshot") or {})
         if not snapshot:
             return {
@@ -253,9 +252,11 @@ def _dispatch_savings(
     )
 
     if query == "interest_rate":
+        context.state["handoff_context"] = {}
         context.state["unclear_count"] = "0"
         return _handle_interest_rate(sav, statement_month)
     if query == "projection":
+        context.state["handoff_context"] = {}
         context.state["unclear_count"] = "0"
         return _handle_projection(
             sav,
@@ -266,6 +267,7 @@ def _dispatch_savings(
             anchor_month,
         )
     if query == "summary":
+        context.state["handoff_context"] = {}
         context.state["unclear_count"] = "0"
         return _handle_summary(sav, anchor_year, anchor_month)
     return _handle_unclear()
@@ -436,15 +438,21 @@ def _format_projection_reply(
     proj_date = _target_month_label(anchor_year, anchor_month, proj_months)
     if extra_pence > 0 and not base["unreachable"] and base["months_to_goal"] is not None:
         months_saved = int(base["months_to_goal"]) - proj_months
-        source_note = f" from {handoff_vendor}" if handoff_vendor else ""
         saved_clause = (
             f"shaving {months_saved} {'month' if months_saved == 1 else 'months'} off your timeline and "
             if months_saved > 0
             else ""
         )
+        if handoff_vendor:
+            return (
+                f"Your {sav['goal_name']} currently holds {_format_gbp(sav['balance_pence'])} at "
+                f"{_format_bps(sav['aer_bps'])} AER as of {statement_month}. Redirecting {_format_gbp(extra_pence)} a month from {handoff_vendor} "
+                f"would lift your monthly saving to {_format_gbp(total_monthly)}, {saved_clause}"
+                f"reaching your {_format_gbp(target_pence)} target in {proj_months} months, by {proj_date}."
+            )
         return (
             f"Your {sav['goal_name']} currently holds {_format_gbp(sav['balance_pence'])} at "
-            f"{_format_bps(sav['aer_bps'])} AER as of {statement_month}. Adding {_format_gbp(extra_pence)} a month{source_note} "
+            f"{_format_bps(sav['aer_bps'])} AER as of {statement_month}. Adding {_format_gbp(extra_pence)} a month "
             f"lifts your monthly saving to {_format_gbp(total_monthly)}, {saved_clause}"
             f"reaching your {_format_gbp(target_pence)} target in {proj_months} months, by {proj_date}."
         )
