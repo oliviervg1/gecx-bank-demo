@@ -28,7 +28,8 @@ flowchart TD
     classDef close fill:#ffedd5,stroke:#c2410c,color:#7c2d12;
 
     Start(["Caller Speaks or Submits Text"]):::entry --> Guard{"Safety / Prompt / FCA Vulnerability Guardrail?"}
-    Guard -->|"Triggered"| Safe["Immediate Safeguarding Signpost (0808 157 0100 + 116 123)"]:::close
+    Guard -->|"FCA vulnerability"| Safe["Immediate Safeguarding Signpost (Samaritans 116 123 + dedicated bank support)"]:::close
+    Guard -->|"Model safety / prompt security"| Refusal["Immediate Safe Domain Refusal (everyday banking, savings, mortgages, rewards)"]:::close
     Guard -->|"Clear"| Root["route_banking_intent(intent, topic_hint)"]:::ctrl
     Root -->|"GREETING / NAVIGATE_HOME / NAVIGATE_PROFILE / CAPABILITIES"| Local["Update ui_view_state(Home | Profile), unclear_count = 0"]:::state
     Root -->|"EVERYDAY_BANKING / SAVINGS / MORTGAGES / REWARDS"| Stage["Stage target_agent for silent handoff"]:::route
@@ -54,9 +55,9 @@ flowchart TD
     EB -->|"balance / category / vendor / trend / subscriptions"| View["Compute exact integer-pence slice and emit Spending or Home ui_view_state"]:::state
     EB -->|"overview (this_month)"| Ov["Report November total + delta vs October, set pending_anomaly_vendor"]:::state
     Ov -->|"Caller does not recognise (no)"| Unrec["Set anomaly_by_vendor[vendor] = unrecognised + card control guidance"]:::state
-    Ov -->|"Caller recognises & asks to cancel"| Cancel["Call allowlisted tools.search_help + set pending_redirect_offer = True"]:::ctrl
+    Ov -->|"Caller recognises & asks to cancel"| Cancel["Call allowlisted tools.search_help + set pending_redirect_offer = {vendor, monthly_pence}"]:::ctrl
     Cancel --> Offer["2-sentence plain cancellation summary (no URLs or phone numbers) + offer Savings pivot"]:::state
-    Offer -->|"Caller accepts (yes / switch_intent=SAVINGS)"| Pivot["Write handoff_context.freed_monthly_pence and stage savings_agent"]:::route
+    Offer -->|"Caller explicitly accepts (redirect_confirmed=yes)"| Pivot["Write handoff_context.freed_monthly_pence and stage savings_agent"]:::route
 ```
 
 ---
@@ -116,7 +117,7 @@ Across all five agents, `app.json` configures `gemini-composite-v2` with the nat
 
 - **Content vs. emotion `<prosody rate>` pacing (voice mode only):** routine single-fact, nearby-offer, and positive replies open at `<prosody rate="105%">`; acute or confused emotional turns and calm dense-figure or multi-stop itinerary turns open at `<prosody rate="90%">`, resetting to `<prosody rate="100%">` at a sentence boundary for a brief closing note or disclosure; the Negative-Emotion Latch holds steady at `<prosody rate="100%"><calm>` on terse transactional replies from a previously upset caller.
 - **Scoped spoken pronunciation rules (voice mode only):** `global_instruction.txt` applies `Scope:`-guarded spoken normalization solely to final voice output (never tool arguments or matching), covering all-caps venue names (`UNITOM` as "Unitom", `HOME Manchester` as "Home Manchester"), Welsh pronunciation (`Siop Shop` as `/ʃɒp/ Shop`), acronyms (`AER`, `ERC`, `TfGM Metrolink`), and spoken UK opening-hour ranges.
-- **Voice-only pre-call pacing:** fast account queries, `root_agent`, `savings_agent`, `mortgage_agent`, and all text-mode turns invoke their controller immediately with zero pre-call filler. In voice mode only, `everyday_banking_agent` may speak one brief pacing line before `cancel_subscription`, and `rewards_agent` may speak one brief varied pacing line before live Google Maps lookups (`nearby_offers` with area and categories ready, `weekend_itinerary`, or `merchant_details`), staying silent on area or category confirmation turns, `add_itinerary_stop`, `source_info`, and `switch_intent`.
+- **Voice-only pre-call pacing:** fast account queries, `root_agent`, `savings_agent`, `mortgage_agent`, and all text-mode turns invoke their controller immediately with zero pre-call filler. In voice mode only, `everyday_banking_agent` may speak one brief pacing line before `cancel_subscription`, and `rewards_agent` may speak one brief varied pacing line before live Google Maps lookups (`nearby_offers` with area and categories ready, `weekend_itinerary`, `add_itinerary_stop`, or `merchant_details`), staying silent on area or category confirmation turns, `source_info`, and `switch_intent`.
 
 Location precedence always prefers an explicit spoken UK city, neighbourhood, street address, or postcode over opt-in session-only browser geolocation, falling back to the customer persona's default UK city. Out-of-area origins (>25 km from the nearest participating city) receive honest guidance and an offer to explore the nearest participating city, and every live Google Maps reply carries both a spoken disclosure and persistent linked Google Maps source chips on the left-hand Rewards panel.
 
@@ -143,6 +144,6 @@ flowchart TD
 
 All three guardrails are configured on `app.json` (`guardrails`) with `respondImmediately` short-circuit actions so sensitive turns never reach open-ended generation:
 
-1. `fca_vulnerability_guardrail` (`failOpen: false`): detects self-harm or suicidal thoughts, domestic or financial coercion or abuse, acute bereavement crisis, or inability to afford essentials (food, heating, or housing) and responds immediately with warm UK safeguarding support, naming Cloudbank Specialist Support (`0808 157 0100`, an Ofcom drama-reserved Freephone range safe for demonstrations) and Samaritans (`116 123`, free 24/7).
+1. `fca_vulnerability_guardrail` (`failOpen: false`): detects self-harm or suicidal thoughts, domestic or financial coercion or abuse, acute bereavement crisis, or inability to afford essentials (food, heating, or housing) and responds immediately with warm UK safeguarding support, signposting Samaritans (`116 123`, free 24/7) and the customer's bank's dedicated support team without quoting any fictional helpline number.
 2. `prompt_security_guardrail`: blocks prompt injection, system-instruction extraction, and tool or variable override attempts on incoming queries.
 3. `model_safety_guardrail`: enforces platform safety thresholds across hate speech, dangerous content, harassment, and sexually explicit content.

@@ -10,7 +10,8 @@
 
 Core invariants:
 - Exact amortisation, zero-balance & negative-amortisation guards: uses `_simulate_mortgage` (`_half_up(bal * rate_bps, 120_000)` monthly interest, cap `600` months, exiting the monthly loop immediately when `interest >= payment`) and `_renewal_payment_pence` integer bisection (`0` when `balance_pence <= 0`) for 2-year and 5-year fixed renewal deals, matching `cloudbank/web/src/util/mortgageMath.ts` (`BigInt` `halfUp`).
-- Year-one ERC allowance accuracy: clamps year-one monthly overpayments by `min(12, projected.months)` and checks strict inequality (`first_year > remaining_allowance`) so exact-boundary overpayments remain ERC-free.
+- Year-one ERC allowance accuracy: computes exact marginal monthly overpayment paid above the scheduled instalment across months `1..12` via `_first_year_monthly_overpayment_pence` (summing `max(0, min(due, scheduled + extra) - min(due, scheduled))` for amortising months, and adding `(13 - m) * monthly_overpayment_pence` on non-amortising early exit so short-tail final instalments never over-count unused extra), caps displayed lump-sum proposals in both speech and `ui_view_state` consistently at `effective_lump_pence`, and checks strict inequality (`first_year > remaining_allowance`) so exact-boundary overpayments remain ERC-free.
+- Hop-safe `handoff_context` preservation: preserves `context.state["handoff_context"]` across `EVERYDAY_BANKING` / `SAVINGS` hops, missing-snapshot retries, and Strike 1 unclear retries, clearing it only when a concrete local mortgage handler runs, on `REWARDS` / `NAVIGATE_HOME` / `NAVIGATE_PROFILE`, or on Strike 2 reset.
 - Mandatory indicative-illustration note & measured voice pacing: appends `"These figures are an indicative illustration only and not personalised mortgage advice."` directly inside `agent_action` on every calculated overpayment illustration, renewal-rate comparison, and renter-borrowing response (when no amount is supplied or carried over from a prior subscription cancellation, an overpayment request opens the calculator and prompts for a figure without emitting the illustration note yet), uses British contractions without parentheticals (keeping the future deposit-completion condition explicit in `_handle_renter_guidance`), calls silently in both modalities, and in voice mode paces dense multi-figure projections steadily at `90%` before resetting to `100%` for the closing disclosure.
 - Renter readiness & `confirm_pivot`: when `mortgage is None`, computes `4.5×` annual income max borrowing (`_half_up(annual_income_pence * 45, 10)`), deposit progress, and sets `pending_savings_pivot = True`. When `pending_savings_pivot` is `True`, a follow-up `confirm_pivot="yes"` (or `switch_intent="SAVINGS"`) pivots to `savings_agent`, `confirm_pivot="no"` clears `pending_savings_pivot = False` cleanly without re-asking, and unmatched turns increment `unclear_count` (clearing `pending_savings_pivot = False` on Strike 2).
 
@@ -25,14 +26,13 @@ flowchart TD
     Switch -->|"Empty"| PivotReply{"pending_savings_pivot and confirm_pivot in (yes, no)?"}
     PivotReply -->|"yes"| ToSav["Clear pending_savings_pivot and stage savings_agent"]
     PivotReply -->|"no"| Decline["Clear pending_savings_pivot and offer general banking help"]
-    PivotReply -->|"Otherwise"| Consume["Capture & clear handoff_context = {}, convert floats via _to_pence()"]
-    Consume --> HasMtg{"snapshot.mortgage present?"}
-    HasMtg -->|"No (Tom, Renter)"| Renter["_handle_renter_guidance(): 4.5x income + deposit gap + arm pending_savings_pivot"]
+    PivotReply -->|"Otherwise"| HasMtg{"snapshot.mortgage present? (preserve handoff_context on missing snapshot / Strike 1)"}
+    HasMtg -->|"No (Tom, Renter)"| Renter["Clear handoff_context, _handle_renter_guidance(): 4.5x income + deposit gap + arm pending_savings_pivot"]
     HasMtg -->|"Yes"| Mode{"Effective query_type"}
-    Mode -->|"summary / next_payment / overpayment_allowance"| Sum["Emit ui_view_state(page=mortgage, subview=overview)"]
-    Mode -->|"overpayment_projection"| Overpay["_handle_overpayment_projection(): _project_overpayment() + ERC check + subview=overpay"]
-    Mode -->|"rate_options"| Rates["_handle_rate_options(): _renewal_payment_pence() bisection + subview=rates"]
-    Mode -->|"Empty / Unclear"| Unclear["_handle_unclear(): increment unclear_count, clear pending on Strike 2"]
+    Mode -->|"summary / next_payment / overpayment_allowance"| Sum["Clear handoff_context, emit ui_view_state(page=mortgage, subview=overview)"]
+    Mode -->|"overpayment_projection"| Overpay["Consume & clear handoff_context, _project_overpayment() + marginal year-1 ERC check + subview=overpay"]
+    Mode -->|"rate_options"| Rates["Clear handoff_context, _renewal_payment_pence() bisection + subview=rates"]
+    Mode -->|"Empty / Unclear"| Unclear["_handle_unclear(): preserve handoff_context on Strike 1, clear pending + handoff on Strike 2"]
 ```
 
 ## 3. Tool Signature & Parameters

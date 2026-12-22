@@ -73,7 +73,6 @@ def assist_mortgages(
             return _handle_pivot_confirmation(clean_confirm)
 
         handoff = dict(context.state.get("handoff_context") or {})
-        context.state["handoff_context"] = {}
         snapshot = _normalize_snapshot(context.state.get("customer_snapshot") or {})
         if not snapshot:
             return {
@@ -283,6 +282,7 @@ def _dispatch_mortgage(
             and mortgage_st.get("pending_savings_pivot")
         ):
             return _handle_unclear()
+        context.state["handoff_context"] = {}
         context.state["unclear_count"] = "0"
         return _handle_renter_guidance(snapshot, statement_month)
 
@@ -314,6 +314,7 @@ def _dispatch_mortgage(
     handler = handlers.get(query)
     if handler is None:
         return _handle_unclear()
+    context.state["handoff_context"] = {}
     context.state["unclear_count"] = "0"
     return handler()
 
@@ -383,6 +384,35 @@ def _renewal_payment_pence(
     return low
 
 
+def _first_year_monthly_overpayment_pence(
+    opening_balance_pence: int,
+    interest_rate_bps: int,
+    scheduled_pence: int,
+    monthly_overpayment_pence: int,
+) -> int:
+    """Accumulate actual marginal monthly overpayment paid in months 1..12."""
+    if opening_balance_pence <= 0 or monthly_overpayment_pence <= 0:
+        return 0
+    bal = opening_balance_pence
+    total_payment = scheduled_pence + monthly_overpayment_pence
+    total_extra = 0
+    for month_idx in range(1, 13):
+        interest = _half_up(bal * interest_rate_bps, 120_000)
+        due = bal + interest
+        if due <= total_payment:
+            actual_paid = due
+            scheduled_paid = min(due, scheduled_pence)
+            total_extra += max(0, actual_paid - scheduled_paid)
+            return total_extra
+        # Check non-amortizing early exit BEFORE counting month_idx so month_idx is counted once.
+        if interest >= total_payment:
+            total_extra += (13 - month_idx) * monthly_overpayment_pence
+            return total_extra
+        total_extra += monthly_overpayment_pence
+        bal = due - total_payment
+    return total_extra
+
+
 def _project_overpayment(
     mortgage: dict[str, Any],
     monthly_overpayment_pence: int,
@@ -406,10 +436,13 @@ def _project_overpayment(
         mortgage["annual_overpayment_allowance_pence"]
         - mortgage["overpaid_this_year_pence"],
     )
-    first_year_overpay = min(
-        balance_pence,
-        effective_lump + min(12, proj["months"]) * monthly_overpayment_pence,
+    first_year_monthly = _first_year_monthly_overpayment_pence(
+        balance_pence - effective_lump,
+        rate_bps,
+        scheduled_pence,
+        monthly_overpayment_pence,
     )
+    first_year_overpay = min(balance_pence, effective_lump + first_year_monthly)
     exceeds = first_year_overpay > remaining_allowance
     excess = max(0, first_year_overpay - remaining_allowance)
     both_amortize = bool(base["paid_off"] and proj["paid_off"])
@@ -645,16 +678,17 @@ def _handle_overpayment_projection(
 ) -> dict:
     """Project term reduction, interest saved, and ERC-free cap check."""
     context.state["mortgage_state"] = {}
+    effective_lump = min(max(0, lump_pence), mg["balance_pence"])
     _emit_ui_view(
         {
             "page": "mortgage",
             "subview": "overpay",
             "monthly_overpayment_pence": monthly_pence,
-            "lump_sum_overpayment_pence": lump_pence,
+            "lump_sum_overpayment_pence": effective_lump,
         }
     )
 
-    if monthly_pence <= 0 and lump_pence <= 0:
+    if monthly_pence <= 0 and effective_lump <= 0:
         rem_allow = max(
             0, mg["annual_overpayment_allowance_pence"] - mg["overpaid_this_year_pence"]
         )
@@ -666,10 +700,10 @@ def _handle_overpayment_projection(
             )
         }
 
-    res = _project_overpayment(mg, monthly_pence, lump_pence)
+    res = _project_overpayment(mg, monthly_pence, effective_lump)
     return {
         "agent_action": _format_overpayment_reply(
-            res, monthly_pence, lump_pence, statement_month
+            res, monthly_pence, effective_lump, statement_month
         )
     }
 

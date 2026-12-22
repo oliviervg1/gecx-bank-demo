@@ -1,55 +1,49 @@
 #!/usr/bin/env bash
-# Deploy the Cloudbank CXAS bundle and sync multi-segment NAIVE golden evaluations.
-#
-# Resolves GCP project, location, and target app id dynamically from
-# CLOUDBANK_GCP_PROJECT_ID / CLOUDBANK_LOCATION / CLOUDBANK_APP_ID environment
-# variables or local `cloudbank/gecx-config.json` (never hardcoded).
-#
-# Pipeline:
-#   1. Shared callback & persona evaluation sync check (`sync_shared.py --check`)
-#   2. CXAS structural & evaluation lint (`cxas lint`, zero warnings)
-#   3. Composite v2 voice & guardrail readiness audit (`audit_agent.py`)
-#   4. Offline Python controller, callback, and parity suite (`pytest`)
-#   5. Overwrite import via `scripts/manage_app.py push` (fails on any
-#      `ImportAppResponse.warnings` and verifies expected tool declarations so
-#      renamed or deleted tools never linger as orphans)
-#   6. Multi-segment NAIVE golden evaluation sync via
-#      `scripts/run_golden_evals.py sync` (never `cxas push-eval`, which
-#      mis-orders `agentResponse` before `agentTransfer` on multi-agent turns)
-#   7. Optional immutable CXAS version snapshot (`--create-version [v-name]`)
-#      created AFTER golden evaluations are synced.
+# Deploy the Cloudbank CX Agent Studio bundle with full verification,
+# zero-RPC golden preflight, OVERWRITE import, and managed golden sync.
 #
 # Usage:
-#   ./cloudbank/push.sh --yes                          # deploy to prod app (non-interactive)
-#   ./cloudbank/push.sh dev                            # deploy to dev target
-#   ./cloudbank/push.sh --yes --create-version [name]  # deploy + sync goldens + snapshot version
+#   ./push.sh [target] [--yes] [--create-version] [--version-name NAME] [--force-active-runs]
+#
+# Examples:
+#   ./push.sh dev
+#   ./push.sh dev --create-version=v-20261222
+#   ./push.sh prod --yes --version-name v-release-1
+#   ./push.sh <pilot-uuid> --create-version
+
 set -euo pipefail
 
-cd "$(dirname "$0")"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "${SCRIPT_DIR}"
 
-if ! command -v jq >/dev/null 2>&1; then
-  echo "error: jq is required to parse gecx-config.json" >&2
+if [ -f "gecx-config.json" ]; then
+  CONFIG_FILE="gecx-config.json"
+elif [ -f "gecx-config.example.json" ]; then
+  CONFIG_FILE="gecx-config.example.json"
+else
+  echo "error: neither gecx-config.json nor gecx-config.example.json found in ${SCRIPT_DIR}" >&2
   exit 1
 fi
 
-CONFIG_FILE="gecx-config.json"
-if [ ! -f "$CONFIG_FILE" ]; then
-  if [ -f "gecx-config.example.json" ]; then
-    CONFIG_FILE="gecx-config.example.json"
-  else
-    echo "error: neither gecx-config.json nor gecx-config.example.json found in $(pwd)" >&2
-    exit 1
-  fi
-fi
+read_cfg_key() {
+  python3 - "$CONFIG_FILE" "$1" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+val = data.get(sys.argv[2], "")
+print("" if val is None else str(val))
+PY
+}
 
-CFG_PROJECT=$(jq -r '.gcp_project_id // empty' "$CONFIG_FILE")
-CFG_LOCATION=$(jq -r '.location // empty' "$CONFIG_FILE")
-CFG_APP_ID=$(jq -r '.deployed_app_id // empty' "$CONFIG_FILE")
-CFG_APP_NAME=$(jq -r '.app_name // "Cloudbank"' "$CONFIG_FILE")
+CFG_PROJECT="$(read_cfg_key gcp_project_id)"
+CFG_LOCATION="$(read_cfg_key location)"
+CFG_APP_ID="$(read_cfg_key deployed_app_id)"
+CFG_APP_NAME="$(read_cfg_key app_name)"
+CFG_MAPS_SA="$(read_cfg_key maps_mcp_service_account)"
 
 PROJECT="${CLOUDBANK_GCP_PROJECT_ID:-$CFG_PROJECT}"
 LOCATION="${CLOUDBANK_LOCATION:-$CFG_LOCATION}"
 APP_ID="${CLOUDBANK_APP_ID:-$CFG_APP_ID}"
+MAPS_SA="${CLOUDBANK_MAPS_MCP_SERVICE_ACCOUNT:-$CFG_MAPS_SA}"
 
 if [ -z "$PROJECT" ] || [ "$PROJECT" = "null" ] || [[ "$PROJECT" == \<*\> ]] || \
    [ -z "$LOCATION" ] || [ "$LOCATION" = "null" ] || [[ "$LOCATION" == \<*\> ]] || \
@@ -58,12 +52,34 @@ if [ -z "$PROJECT" ] || [ "$PROJECT" = "null" ] || [[ "$PROJECT" == \<*\> ]] || 
   exit 1
 fi
 
+if [ -z "$MAPS_SA" ] || [ "$MAPS_SA" = "null" ] || [[ "$MAPS_SA" == \<*\> ]]; then
+  echo "error: set real maps_mcp_service_account in gecx-config.json or CLOUDBANK_MAPS_MCP_SERVICE_ACCOUNT before pushing" >&2
+  exit 1
+fi
+
 export GOOGLE_CLOUD_QUOTA_PROJECT="${GOOGLE_CLOUD_QUOTA_PROJECT:-$PROJECT}"
 
 TARGET="prod"
+TARGET_SET="false"
 ASSUME_YES="false"
 CREATE_VERSION="false"
 VERSION_NAME=""
+FORCE_ACTIVE_RUNS="false"
+
+validate_version_name() {
+  local raw="$1"
+  local trimmed
+  trimmed="$(printf '%s' "$raw" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  local lowered
+  lowered="$(printf '%s' "$trimmed" | tr '[:upper:]' '[:lower:]')"
+  case "$lowered" in
+    ""|prod|production|dev|-*)
+      echo "error: invalid version name '$raw' (must be non-empty, must not start with '-', and must not be prod/production/dev)" >&2
+      exit 1
+      ;;
+  esac
+  VERSION_NAME="$trimmed"
+}
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -71,29 +87,34 @@ while [ $# -gt 0 ]; do
       ASSUME_YES="true"
       shift
       ;;
+    --force-active-runs)
+      FORCE_ACTIVE_RUNS="true"
+      shift
+      ;;
     --create-version)
       CREATE_VERSION="true"
       shift
-      if [ $# -gt 0 ] && [[ "$1" != -* ]] && [ -z "$VERSION_NAME" ]; then
-        case "$1" in
-          prod|production|dev)
-            ;;
-          *)
-            VERSION_NAME="$1"
-            shift
-            ;;
-        esac
-      fi
       ;;
     --create-version=*)
       CREATE_VERSION="true"
       VERSION_NAME="${1#*=}"
-      case "$VERSION_NAME" in
-        ""|prod|production|dev)
-          echo "error: invalid version name '$VERSION_NAME'" >&2
-          exit 1
-          ;;
-      esac
+      validate_version_name "$VERSION_NAME"
+      shift
+      ;;
+    --version-name)
+      if [ $# -lt 2 ]; then
+        echo "error: --version-name requires a value" >&2
+        exit 1
+      fi
+      CREATE_VERSION="true"
+      VERSION_NAME="$2"
+      validate_version_name "$VERSION_NAME"
+      shift 2
+      ;;
+    --version-name=*)
+      CREATE_VERSION="true"
+      VERSION_NAME="${1#*=}"
+      validate_version_name "$VERSION_NAME"
       shift
       ;;
     -*)
@@ -101,14 +122,27 @@ while [ $# -gt 0 ]; do
       exit 1
       ;;
     *)
+      if [ "$TARGET_SET" = "true" ]; then
+        echo "error: unexpected extra positional argument '$1' (target already set to '${TARGET}'). Use --version-name NAME or --create-version=NAME to specify a version name." >&2
+        exit 1
+      fi
       TARGET="$1"
+      TARGET_SET="true"
       shift
       ;;
   esac
 done
 
+TARGET_RESOURCE="$(uv run --locked python scripts/manage_app.py --config "${CONFIG_FILE}" resolve-resource "${TARGET}")"
+if [ -z "$TARGET_RESOURCE" ]; then
+  echo "error: failed to resolve canonical target resource for '${TARGET}'" >&2
+  exit 1
+fi
+
+PROD_RESOURCE="projects/${PROJECT}/locations/${LOCATION}/apps/${APP_ID}"
 IS_PROD_TARGET="false"
-if [ "$TARGET" = "prod" ] || [ "$TARGET" = "production" ] || \
+if [ "$TARGET_RESOURCE" = "$PROD_RESOURCE" ] || \
+   [ "$TARGET" = "prod" ] || [ "$TARGET" = "production" ] || \
    [ "$TARGET" = "$CFG_APP_NAME" ] || [ "$TARGET" = "$APP_ID" ] || \
    [[ "$TARGET" == */apps/"$APP_ID" ]]; then
   IS_PROD_TARGET="true"
@@ -117,7 +151,8 @@ fi
 if [ "$IS_PROD_TARGET" = "true" ]; then
   if [ "$ASSUME_YES" != "true" ]; then
     if [ -t 0 ]; then
-      printf "Confirm OVERWRITE import to prod app '%s' in project '%s'? [y/N]: " "$APP_ID" "$PROJECT" >&2
+      uv run --locked python scripts/manage_app.py --config "${CONFIG_FILE}" resolve-resource --show-overwrite-inventory "${TARGET_RESOURCE}" >/dev/null
+      printf "Confirm full OVERWRITE import to prod app '%s' (replaces entire app and clears remote evaluations)? [y/N]: " "$TARGET_RESOURCE" >&2
       read -r REPLY
       case "$REPLY" in
         y|Y|yes|YES)
@@ -136,34 +171,53 @@ if [ "$IS_PROD_TARGET" = "true" ]; then
 fi
 
 PUSH_EXTRA_ARGS=()
+SYNC_EXTRA_ARGS=(--yes)
 if [ "$ASSUME_YES" = "true" ]; then
   PUSH_EXTRA_ARGS+=(--yes)
 fi
+if [ "$FORCE_ACTIVE_RUNS" = "true" ]; then
+  PUSH_EXTRA_ARGS+=(--force-active-runs)
+  SYNC_EXTRA_ARGS+=(--force-active-runs)
+fi
 
-echo "==> [1/6] Verifying canonical callbacks and persona evaluation sync..."
+TOTAL_STEPS=7
+if [ "$CREATE_VERSION" = "true" ]; then
+  TOTAL_STEPS=8
+fi
+
+echo "==> Canonical deployment target: ${TARGET_RESOURCE}"
+
+echo "==> [1/${TOTAL_STEPS}] Verifying canonical callbacks and persona evaluation sync..."
 uv run --locked python scripts/sync_shared.py --check
 
-echo "==> [2/6] Running CXAS structural & evaluation lint..."
+echo "==> [2/${TOTAL_STEPS}] Running CXAS structural & evaluation lint..."
 uv run --locked cxas lint
 
-echo "==> [3/6] Running Composite v2 readiness audit..."
+echo "==> [3/${TOTAL_STEPS}] Running Composite v2 readiness audit..."
 uv run --locked python scripts/audit_agent.py --workspace=cxas_app/Cloudbank --report
 
-echo "==> [4/6] Running offline Python agent test suite..."
+echo "==> [4/${TOTAL_STEPS}] Running zero-RPC golden evaluation preflight..."
+uv run --locked python scripts/run_golden_evals.py --config "${CONFIG_FILE}" preflight
+
+echo "==> [5/${TOTAL_STEPS}] Running offline Python agent test suite..."
 uv run --locked pytest -v
 
-echo "==> [5/6] Performing OVERWRITE import & tool declaration check (projects/${PROJECT}/locations/${LOCATION})..."
-uv run --locked python scripts/manage_app.py --config "${CONFIG_FILE}" push "${TARGET}" ${PUSH_EXTRA_ARGS[@]+"${PUSH_EXTRA_ARGS[@]}"}
+echo "==> [6/${TOTAL_STEPS}] Performing OVERWRITE import & tool declaration check (${TARGET_RESOURCE})..."
+uv run --locked python scripts/manage_app.py --config "${CONFIG_FILE}" push "${TARGET_RESOURCE}" ${PUSH_EXTRA_ARGS[@]+"${PUSH_EXTRA_ARGS[@]}"}
 
-echo "==> [6/6] Syncing multi-segment NAIVE golden evaluations to target '${TARGET}'..."
-uv run --locked python scripts/run_golden_evals.py --config "${CONFIG_FILE}" sync "${TARGET}"
+echo "==> [7/${TOTAL_STEPS}] Syncing multi-segment NAIVE golden evaluations to '${TARGET_RESOURCE}'..."
+if ! uv run --locked python scripts/run_golden_evals.py --config "${CONFIG_FILE}" sync "${TARGET_RESOURCE}" ${SYNC_EXTRA_ARGS[@]+"${SYNC_EXTRA_ARGS[@]}"}; then
+  echo "error: golden evaluation sync failed after OVERWRITE import; skipping version snapshot. Recover with:" >&2
+  echo "  uv run --locked python scripts/run_golden_evals.py --config ${CONFIG_FILE} sync ${TARGET_RESOURCE} --yes" >&2
+  exit 1
+fi
 
 if [ "$CREATE_VERSION" = "true" ]; then
   if [ -z "$VERSION_NAME" ]; then
     VERSION_NAME="v-$(date -u +%Y%m%d-%H%M%S)"
   fi
-  echo "==> [7/7] Creating immutable CXAS version '${VERSION_NAME}' on '${TARGET}'..."
-  uv run --locked python scripts/manage_app.py --config "${CONFIG_FILE}" create-version "${VERSION_NAME}" "" "${TARGET}"
+  echo "==> [8/${TOTAL_STEPS}] Creating immutable CXAS version '${VERSION_NAME}' on '${TARGET_RESOURCE}'..."
+  uv run --locked python scripts/manage_app.py --config "${CONFIG_FILE}" create-version "${VERSION_NAME}" "" "${TARGET_RESOURCE}"
 fi
 
 echo "==> Deployment and golden evaluation sync complete."

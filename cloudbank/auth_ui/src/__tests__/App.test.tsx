@@ -1,7 +1,12 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { StrictMode } from 'react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../App'
-import type { AuthUiCallbacks, SignInSession } from '../ciapClient'
+import {
+  createCiapAuthController,
+  type AuthUiCallbacks,
+  type SignInSession,
+} from '../ciapClient'
 import type { AuthUiConfig } from '../config'
 
 const SAMPLE_CONFIG: AuthUiConfig = {
@@ -113,5 +118,116 @@ describe('Auth UI App component', () => {
     expect(screen.getByRole('heading', { name: 'Signed out' })).toBeInTheDocument()
     const returnLink = screen.getByRole('link', { name: 'Return to Cloudbank' })
     expect(returnLink).toHaveAttribute('href', SAMPLE_CONFIG.appUrl)
+  })
+
+  it('starts Authentication only once under React StrictMode and replays deferred session state', async () => {
+    let capturedCb: AuthUiCallbacks | null = null
+    const startAuth = vi.fn((_cfg: AuthUiConfig, cb: AuthUiCallbacks) => {
+      capturedCb = cb
+    })
+    const controller = createCiapAuthController(SAMPLE_CONFIG, startAuth)
+    const session: SignInSession = {
+      tenantId: SAMPLE_CONFIG.tenantId,
+      emailHint: 'strict@partner.example',
+      signInWithEmailPassword: vi.fn().mockResolvedValue(undefined),
+      signInWithGoogle: vi.fn().mockResolvedValue(undefined),
+      sendPasswordReset: vi.fn().mockResolvedValue(undefined),
+    }
+
+    render(
+      <StrictMode>
+        <App config={SAMPLE_CONFIG} controller={controller} />
+      </StrictMode>,
+    )
+
+    expect(startAuth).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('heading', { name: 'Signing in' })).toBeInTheDocument()
+
+    act(() => {
+      capturedCb?.onSignInReady(session)
+    })
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Sign in to Cloudbank' })).toBeInTheDocument()
+      expect(screen.getByLabelText('Email address')).toHaveValue('strict@partner.example')
+    })
+    expect(startAuth).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears typed password on reset view switch, successful submit, and sign-out', async () => {
+    let capturedCb: AuthUiCallbacks | null = null
+    const signInWithEmailPassword = vi.fn().mockResolvedValue(undefined)
+    const session: SignInSession = {
+      tenantId: SAMPLE_CONFIG.tenantId,
+      emailHint: 'reviewer@partner.example',
+      signInWithEmailPassword,
+      signInWithGoogle: vi.fn().mockResolvedValue(undefined),
+      sendPasswordReset: vi.fn().mockResolvedValue(undefined),
+    }
+
+    render(
+      <App
+        config={SAMPLE_CONFIG}
+        startAuth={(_cfg, cb: AuthUiCallbacks) => {
+          capturedCb = cb
+          cb.onSignInReady(session)
+        }}
+      />,
+    )
+
+    // 1. Typing a password then opening reset view clears the password when returning to sign in.
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'typed-secret-1' } })
+    expect(screen.getByLabelText('Password')).toHaveValue('typed-secret-1')
+    fireEvent.click(screen.getByRole('button', { name: 'Set or reset password' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Back to sign in' }))
+    expect(screen.getByLabelText('Password')).toHaveValue('')
+
+    // 2. Successful password submit clears the password input.
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'typed-secret-2' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    await waitFor(() => {
+      expect(signInWithEmailPassword).toHaveBeenCalledWith('reviewer@partner.example', 'typed-secret-2')
+      expect(screen.getByLabelText('Password')).toHaveValue('')
+    })
+
+    // 3. Sign-out followed by a fresh sign-in session never retains prior password state.
+    act(() => {
+      capturedCb?.onSignInReady(session)
+    })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'typed-secret-3' } })
+    act(() => {
+      capturedCb?.onSignedOut()
+    })
+    expect(screen.getByRole('heading', { name: 'Signed out' })).toBeInTheDocument()
+    act(() => {
+      capturedCb?.onSignInReady(session)
+    })
+    expect(screen.getByLabelText('Password')).toHaveValue('')
+  })
+
+  it('preserves busy state when resubscribing to a controller during ready -> loading -> remount', async () => {
+    const session: SignInSession = {
+      tenantId: SAMPLE_CONFIG.tenantId,
+      emailHint: 'reviewer@partner.example',
+      signInWithEmailPassword: vi.fn().mockResolvedValue(undefined),
+      signInWithGoogle: vi.fn().mockResolvedValue(undefined),
+      sendPasswordReset: vi.fn().mockResolvedValue(undefined),
+    }
+    const startAuth = vi.fn((_cfg: AuthUiConfig, cb: AuthUiCallbacks) => {
+      cb.onSignInReady(session)
+      cb.onLoadingChange(true)
+    })
+    const controller = createCiapAuthController(SAMPLE_CONFIG, startAuth)
+
+    const { unmount } = render(<App config={SAMPLE_CONFIG} controller={controller} />)
+    expect(screen.getByRole('button', { name: /Signing in/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Sign in with Google' })).toBeDisabled()
+    unmount()
+
+    // Remounting onto the same controller must replay ready status BEFORE loading=true so form stays busy
+    render(<App config={SAMPLE_CONFIG} controller={controller} />)
+    expect(screen.getByRole('button', { name: /Signing in/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Sign in with Google' })).toBeDisabled()
+    expect(startAuth).toHaveBeenCalledTimes(1)
   })
 })

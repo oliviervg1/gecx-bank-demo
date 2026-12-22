@@ -1,9 +1,12 @@
-import { type FormEvent, useEffect, useState } from 'react'
+import { type FormEvent, useEffect, useRef, useState } from 'react'
 import {
+  type AuthSessionController,
   type AuthUiCallbacks,
+  createCiapAuthController,
   type FriendlyError,
   mapAuthError,
   type SignInSession,
+  type StartAuthFn,
   startCiapAuthentication,
 } from './ciapClient'
 import type { AuthUiConfig } from './config'
@@ -12,10 +15,11 @@ type ViewState = 'loading' | 'signin' | 'reset' | 'signedout' | 'error'
 
 export interface AppProps {
   readonly config: AuthUiConfig
-  readonly startAuth?: (config: AuthUiConfig, callbacks: AuthUiCallbacks) => unknown
+  readonly startAuth?: StartAuthFn
+  readonly controller?: AuthSessionController
 }
 
-export function App({ config, startAuth = startCiapAuthentication }: AppProps) {
+export function App({ config, startAuth = startCiapAuthentication, controller }: AppProps) {
   const [view, setView] = useState<ViewState>('loading')
   const [busy, setBusy] = useState(true)
   const [session, setSession] = useState<SignInSession | null>(null)
@@ -27,6 +31,12 @@ export function App({ config, startAuth = startCiapAuthentication }: AppProps) {
 
   const allowPassword = config.allowedProviders.includes('password')
   const allowGoogle = config.allowedProviders.includes('google.com')
+
+  const fallbackRef = useRef<{
+    config: AuthUiConfig
+    startAuth: StartAuthFn
+    controller: AuthSessionController
+  } | null>(null)
 
   useEffect(() => {
     let active = true
@@ -51,6 +61,7 @@ export function App({ config, startAuth = startCiapAuthentication }: AppProps) {
         if (!active) return
         setBusy(false)
         setSession(null)
+        setPassword('')
         setFormError(null)
         setFatalError(null)
         setView('signedout')
@@ -63,11 +74,27 @@ export function App({ config, startAuth = startCiapAuthentication }: AppProps) {
       },
     }
 
-    startAuth(config, callbacks)
+    let activeController = controller
+    if (!activeController) {
+      if (
+        !fallbackRef.current ||
+        fallbackRef.current.config !== config ||
+        fallbackRef.current.startAuth !== startAuth
+      ) {
+        fallbackRef.current = {
+          config,
+          startAuth,
+          controller: createCiapAuthController(config, startAuth),
+        }
+      }
+      activeController = fallbackRef.current.controller
+    }
+    const unsubscribe = activeController.subscribe(callbacks)
     return () => {
       active = false
+      unsubscribe()
     }
-  }, [config, startAuth])
+  }, [config, startAuth, controller])
 
   async function handlePasswordSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -76,6 +103,7 @@ export function App({ config, startAuth = startCiapAuthentication }: AppProps) {
     setBusy(true)
     try {
       await session.signInWithEmailPassword(email, password)
+      setPassword('')
     } catch (err) {
       setBusy(false)
       setFormError(mapAuthError(err).message)
@@ -196,6 +224,7 @@ export function App({ config, startAuth = startCiapAuthentication }: AppProps) {
                     type="button"
                     className="link-btn"
                     onClick={() => {
+                      setPassword('')
                       setFormError(null)
                       setResetSent(false)
                       setView('reset')

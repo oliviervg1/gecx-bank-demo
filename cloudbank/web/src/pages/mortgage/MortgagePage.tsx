@@ -402,8 +402,16 @@ export function MortgagePage() {
                       <h2 className="text-[0.6875rem] uppercase tracking-[0.08em] text-brand-muted font-semibold">
                         Single Lump-Sum Overpayment
                       </h2>
-                      <span className="text-[0.8125rem] font-semibold text-brand-green tabular-nums">
-                        {formatGBPFromPence(lumpSumOverpaymentPence)}
+                      <span
+                        data-testid="mortgage-effective-lump"
+                        className="text-[0.8125rem] font-semibold text-brand-green tabular-nums"
+                      >
+                        {formatGBPFromPence(
+                          Math.min(lumpSumOverpaymentPence, mortgage.balance_pence),
+                        )}
+                        {lumpSumOverpaymentPence > mortgage.balance_pence
+                          ? ' (capped at balance)'
+                          : ''}
                       </span>
                     </div>
 

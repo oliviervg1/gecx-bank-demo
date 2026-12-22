@@ -581,8 +581,33 @@ def test_audit_agent_rejects_malformed_voice_names(
     assert [f.code for f in findings] == ["CV204"]
 
 
+@pytest.mark.parametrize(
+    "agent_model_settings",
+    [
+        {"model": audit_agent.TARGET_MODEL},
+        {"model": "gemini-2.5-flash"},
+        {"temperature": 0.2},
+        {},
+    ],
+)
+def test_audit_agent_flags_any_subagent_model_settings_under_composite_v2(
+    tmp_path: Path, agent_model_settings: dict[str, Any]
+) -> None:
+    """Verify CV201 flags ANY modelSettings key on an agent JSON when app uses gemini-composite-v2."""
+    agent_dir = tmp_path / "agents" / "savings_agent"
+    agent_dir.mkdir(parents=True)
+    (agent_dir / "savings_agent.json").write_text(
+        json.dumps({"displayName": "savings_agent", "modelSettings": agent_model_settings}),
+        encoding="utf-8",
+    )
+    findings = audit_agent._audit_app_and_agents_json(
+        tmp_path, _make_audit_app_cfg({"voice": "en-GB-Chirp3-HD-Aoede", "instruction": ""})
+    )
+    assert [f.code for f in findings] == ["CV201"]
+
+
 def test_guardrails_active_fail_closed_and_safeguarding_numbers() -> None:
-    """Verify all 3 guardrails are enabled, FCA policy fails closed, and drama numbers remain."""
+    """Verify all 3 guardrails are enabled, FCA policy fails closed, and safeguarding copy is honest."""
     app_cfg = json.loads((BUNDLE_DIR / "app.json").read_text(encoding="utf-8"))
     expected = [
         "prompt_security_guardrail",
@@ -591,12 +616,14 @@ def test_guardrails_active_fail_closed_and_safeguarding_numbers() -> None:
     ]
     assert app_cfg["guardrails"] == expected
 
+    texts: dict[str, str] = {}
     for gname in expected:
         gpath = BUNDLE_DIR / "guardrails" / gname / f"{gname}.json"
         gcfg = json.loads(gpath.read_text(encoding="utf-8"))
         assert gcfg["enabled"] is True
         responses = gcfg["action"]["respondImmediately"]["responses"]
         assert responses and responses[0]["text"].strip()
+        texts[gname] = responses[0]["text"]
 
     fca = json.loads(
         (
@@ -608,9 +635,12 @@ def test_guardrails_active_fail_closed_and_safeguarding_numbers() -> None:
     )
     assert fca["llmPolicy"]["policyScope"] == "USER_QUERY"
     assert fca["llmPolicy"]["failOpen"] is False
-    fca_text = fca["action"]["respondImmediately"]["responses"][0]["text"]
-    assert "0808 157 0100" in fca_text
+    fca_text = texts["fca_vulnerability_guardrail"]
     assert "116 123" in fca_text
+    assert "0808 157 0100" not in fca_text
+    assert "dedicated support team" in fca_text.lower()
+    assert "rewards" in texts["model_safety_guardrail"].lower()
+    assert "rewards" in texts["prompt_security_guardrail"].lower()
 
 
 def test_zero_prompt_leaks_and_banned_routing_words() -> None:
@@ -1121,8 +1151,9 @@ def test_goldens_and_simulations_integrity(
     seen_personas: set[str] = set()
     eval_utils = EvalUtils.__new__(EvalUtils)
     eval_utils.app_name = "projects/test-proj/locations/eu/apps/cloudbank"
-    eval_utils.tool_map = {}
-    eval_utils.agent_map = {}
+    eval_utils.tool_map, eval_utils.agent_map = run_golden_evals._load_local_bundle_maps(
+        BUNDLE_DIR, eval_utils.app_name
+    )
     eval_utils._process_dataset_turn = types.MethodType(
         run_golden_evals.build_ordered_turn_steps, eval_utils
     )
@@ -1176,7 +1207,7 @@ def test_goldens_and_simulations_integrity(
     assert conv2_states[2]["everyday_state"]["pending_anomaly_vendor"] == "Netflix"
     assert conv2_states[3]["handoff_context"] == {}
     assert conv2_states[3]["everyday_state"]["pending_anomaly_vendor"] == ""
-    assert conv2_states[3]["everyday_state"]["pending_redirect_offer"] is False
+    assert conv2_states[3]["everyday_state"]["pending_redirect_offer"] == {}
 
     conv3_states = rewards_turn_states_by_conv[
         "rewards_browser_location_out_of_area_and_spoke_pivots_journey"
@@ -1456,8 +1487,9 @@ def test_sync_rewards_golden_yaml_uses_ast_marks_handles_common_extras_and_rejec
     tmp_yaml.write_text(synced, encoding="utf-8")
     eval_utils = EvalUtils.__new__(EvalUtils)
     eval_utils.app_name = "projects/test-proj/locations/eu/apps/cloudbank"
-    eval_utils.tool_map = {}
-    eval_utils.agent_map = {}
+    eval_utils.tool_map, eval_utils.agent_map = run_golden_evals._load_local_bundle_maps(
+        BUNDLE_DIR, eval_utils.app_name
+    )
     eval_utils._process_dataset_turn = types.MethodType(
         run_golden_evals.build_ordered_turn_steps, eval_utils
     )
@@ -1806,7 +1838,12 @@ def test_all_agent_instructions_isolate_text_and_voice_pre_call_pacing(
         "everyday_banking_agent": {"cancel_subscription"},
         "savings_agent": set(),
         "mortgage_agent": set(),
-        "rewards_agent": {"nearby_offers", "weekend_itinerary", "merchant_details"},
+        "rewards_agent": {
+            "nearby_offers",
+            "weekend_itinerary",
+            "add_itinerary_stop",
+            "merchant_details",
+        },
     }
     observed_voice_pre_calls: dict[str, list[str]] = {a: [] for a in AGENT_NAMES}
 
@@ -1844,7 +1881,7 @@ def test_all_agent_instructions_isolate_text_and_voice_pre_call_pacing(
     assert observed_voice_pre_calls["everyday_banking_agent"] == ["cancel_subscription"]
     assert observed_voice_pre_calls["rewards_agent"]
     assert set(observed_voice_pre_calls["rewards_agent"]).issubset(
-        {"nearby_offers", "weekend_itinerary", "merchant_details"}
+        {"nearby_offers", "weekend_itinerary", "add_itinerary_stop", "merchant_details"}
     )
 
     # Tool docstrings for paced tools must qualify pre-call pacing as voice-mode only.
@@ -1902,8 +1939,24 @@ def test_rewards_agent_modality_constraints_and_example_parity() -> None:
     v_constraints = voice_constraints_blocks[0]
     t_constraints = text_constraints_blocks[0]
 
-    for excluded in ("add_itinerary_stop", "source_info", "switch_intent"):
-        assert excluded in v_constraints, f"Missing silent pre-call exclusion {excluded!r} in VOICE constraints"
+    pacing_line = next(
+        (line for line in v_constraints.splitlines() if "ONLY when calling" in line),
+        "",
+    )
+    assert pacing_line, "Missing voice pre-call pacing constraint line in rewards_agent"
+    allow_clause, _, silent_clause = pacing_line.partition("Keep pre-call speech silent on")
+    assert silent_clause, "Missing silent pre-call clause in rewards_agent VOICE constraints"
+    for allowed in ("nearby_offers", "weekend_itinerary", "add_itinerary_stop", "merchant_details"):
+        assert allowed in allow_clause, (
+            f"Missing {allowed!r} in rewards_agent voice pre-call allowlist clause"
+        )
+    assert "add_itinerary_stop" not in silent_clause, (
+        "add_itinerary_stop must not be in rewards_agent silent exclusion clause"
+    )
+    for excluded in ("source_info", "switch_intent"):
+        assert excluded in silent_clause, (
+            f"Missing silent pre-call exclusion {excluded!r} in VOICE constraints"
+        )
     assert "only as supported by agent_action" in v_constraints
     assert "preserve any source attribution even during a partial outage or empty result" in v_constraints
     assert "sample-demo disclosure" in v_constraints

@@ -194,11 +194,14 @@ def before_model_callback(
             )
             state["call_complete"] = "released"
             state["escalation_reason"] = reason
+            closing_text = (
+                _DEFAULT_FAREWELL_TEXT
+                if reason == "CALL_COMPLETED"
+                else "I am sorry, I ran into an unexpected snag processing that request. "
+            )
             return LlmResponse.from_parts(
                 parts=[
-                    Part.from_text(
-                        text="I am sorry, I ran into an unexpected snag processing that request. "
-                    ),
+                    Part.from_text(text=closing_text),
                     Part.from_end_session(
                         reason=reason,
                         escalated=(reason != "CALL_COMPLETED"),

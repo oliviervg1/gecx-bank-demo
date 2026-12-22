@@ -45,7 +45,7 @@ def _is_call_ended(state: Any) -> bool:
 
 
 def _strip_diagnosis_notes(text: str) -> str:
-    """Strip closed/unclosed <untrusted_web_snippet> blocks and [diagnosis context: ...] notes."""
+    """Strip closed/unclosed <untrusted_web_snippet> blocks and [diagnosis context: ...] notes while preserving line breaks."""
     cleaned = _CLOSED_SNIPPET_RE.sub(" ", text)
     cleaned = _UNCLOSED_SNIPPET_RE.sub(" ", cleaned)
     cleaned = _ORPHAN_CLOSE_SNIPPET_RE.sub(" ", cleaned)
@@ -65,7 +65,10 @@ def _strip_diagnosis_notes(text: str) -> str:
                     end = idx + 1
                     break
         cleaned = f"{cleaned[:start]} {cleaned[end:]}"
-    return " ".join(cleaned.split())
+    normalized = cleaned.replace("\r\n", "\n").replace("\r", "\n")
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in normalized.split("\n")]
+    collapsed = re.sub(r"\n{3,}", "\n\n", "\n".join(lines))
+    return collapsed.strip("\n")
 
 
 def _safe_fallback_response() -> LlmResponse:
@@ -141,7 +144,7 @@ def after_model_callback(
             view = dict(state.get("ui_view_state") or {})
             seq = int(view.get("seq") or 0)
             prev_seq = int(state.get("ui_emitted_seq") or "0")
-            if seq >= 1:
+            if seq >= 1 and seq >= prev_seq:
                 if seq > prev_seq:
                     tier2_json = json.dumps(view)
                 state["ui_emitted_seq"] = str(seq)

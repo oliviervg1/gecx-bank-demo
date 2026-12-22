@@ -95,7 +95,10 @@ def test_frozen_hero_journey_turns_1_to_6_and_alt_2b(
     assert "[Diagnosis context: <untrusted_web_snippet>" in t2a_text
     assert "£45 a month" in t2a_text
     assert state["everyday_state"]["anomaly_by_vendor"] == {"Netflix": "confirmed"}
-    assert state["everyday_state"]["pending_redirect_offer"] is True
+    assert state["everyday_state"]["pending_redirect_offer"] == {
+        "vendor": "Netflix",
+        "monthly_pence": 4500,
+    }
     assert state["ui_view_state"] == {
         "seq": 2,
         "page": "spending",
@@ -105,8 +108,10 @@ def test_frozen_hero_journey_turns_1_to_6_and_alt_2b(
         "anomaly_by_vendor": {"Netflix": "confirmed"},
     }
 
-    # Turn 3: pivot to savings + automatic £45/mo projection
-    t3_piv = e_ns["assist_everyday_banking"](switch_intent="SAVINGS")
+    # Turn 3: explicit redirect acceptance + automatic £45/mo projection
+    t3_piv = e_ns["assist_everyday_banking"](
+        redirect_confirmed="yes", switch_intent="SAVINGS"
+    )
     _assert_envelope_and_ui(t3_piv, state, ui_view_state_schema)
     assert state["target_agent"] == "savings_agent"
     assert state["handoff_context"] == {
@@ -119,7 +124,7 @@ def test_frozen_hero_journey_turns_1_to_6_and_alt_2b(
     t3_proj = s_ns["assist_savings"](query_type="projection")
     t3_text = _assert_envelope_and_ui(t3_proj, state, ui_view_state_schema)
     assert state["handoff_context"] == {}
-    assert "£45 a month from Netflix" in t3_text
+    assert "Redirecting £45 a month from Netflix would lift" in t3_text
     assert "shaving 4 months" in t3_text and "19 months, by June 2028" in t3_text
     assert state["ui_view_state"] == {
         "seq": 3,
@@ -327,7 +332,7 @@ def test_same_vendor_dispute_vendor_revisit_and_switch_intent_anomaly_confirmed(
     _assert_envelope_and_ui(revisit, state_no, ui_view_state_schema)
     assert state_no["everyday_state"]["last_discussed_subscription"] == {}
 
-    # Even if stale last_discussed_subscription existed, _stage_spoke_pivot blocks disputed handoff
+    # Even if stale last_discussed_subscription existed, _stage_spoke_pivot ignores it and blocks disputed handoff
     state_no["everyday_state"]["last_discussed_subscription"] = {
         "vendor": "Netflix",
         "monthly_pence": 4500,
@@ -338,7 +343,6 @@ def test_same_vendor_dispute_vendor_revisit_and_switch_intent_anomaly_confirmed(
     )
     assert "Netflix" not in piv_blocked_txt
     assert state_no["handoff_context"] == {}
-    assert state_no["everyday_state"]["last_discussed_subscription"] == {}
 
     # 1c. Same-vendor query_type='vendor' + vendor_name='Netflix' + anomaly_confirmed='yes'
     state_yes = make_seeded_state("chloe", struct_fixtures)
@@ -451,7 +455,7 @@ def test_cancelling_other_subscription_keeps_anomaly_pending_and_bills_never_han
             query_type="cancel_subscription", vendor_name=bill_vendor
         )
         assert "last_discussed_subscription" not in b_state.get("everyday_state", {})
-        assert b_state["everyday_state"]["pending_redirect_offer"] is False
+        assert b_state["everyday_state"]["pending_redirect_offer"] == {}
         b_ns["assist_everyday_banking"](switch_intent="SAVINGS")
         assert b_state["handoff_context"] == {}
 
@@ -486,7 +490,7 @@ def test_spoke_pivot_guard_and_handoff_context_preserved_across_corrective_hop(
     e_ns["assist_everyday_banking"](
         query_type="cancel_subscription", vendor_name="Netflix", anomaly_confirmed="yes"
     )
-    e_ns["assist_everyday_banking"](switch_intent="SAVINGS")
+    e_ns["assist_everyday_banking"](redirect_confirmed="yes", switch_intent="SAVINGS")
     assert hop_state["handoff_context"]["freed_monthly_pence"] == 4500
 
     # Caller immediately pivots from Savings to Mortgages; handoff_context MUST survive
@@ -838,3 +842,236 @@ def test_savings_and_everyday_remaining_branches(
     broken_res = broken_ns["assist_everyday_banking"](query_type="balance")
     assert "temporary issue checking your account details" in broken_res["agent_action"]
     assert "£0" not in broken_res["agent_action"]
+
+
+def test_redirect_offer_requires_explicit_acceptance_and_clears_on_topic_change(
+    struct_fixtures: dict[str, dict[str, Any]],
+    ui_view_state_schema: dict[str, Any],
+) -> None:
+    """Plain recognition, vendor lookup, declined offer, or unrelated switch must never inject freed cash."""
+    # 1. Plain recognition does NOT arm pending_redirect_offer or promise a redirect.
+    s_rec = make_seeded_state("chloe", struct_fixtures)
+    e_rec = load_controller_namespace("assist_everyday_banking", s_rec)
+    e_rec["assist_everyday_banking"](query_type="overview", period="this_month")
+    rec_resp = e_rec["assist_everyday_banking"](
+        query_type="anomaly_followup", anomaly_confirmed="yes"
+    )
+    assert "redirecting" not in rec_resp["agent_action"].lower()
+    assert s_rec["everyday_state"]["pending_redirect_offer"] == {}
+    e_rec["assist_everyday_banking"](switch_intent="SAVINGS")
+    assert s_rec["handoff_context"] == {}
+
+    # 2. Unrelated switch while offer is pending does NOT carry freed cash.
+    s_unrel = make_seeded_state("chloe", struct_fixtures)
+    e_unrel = load_controller_namespace("assist_everyday_banking", s_unrel)
+    e_unrel["assist_everyday_banking"](
+        query_type="cancel_subscription", vendor_name="Netflix", anomaly_confirmed="yes"
+    )
+    assert s_unrel["everyday_state"]["pending_redirect_offer"]["monthly_pence"] == 4500
+    e_unrel["assist_everyday_banking"](switch_intent="SAVINGS")
+    assert s_unrel["handoff_context"] == {}
+    assert s_unrel["everyday_state"]["pending_redirect_offer"] == {}
+
+    # 3. Intervening vendor lookup or failed second cancellation clears pending_redirect_offer.
+    s_vendor = make_seeded_state("chloe", struct_fixtures)
+    e_vendor = load_controller_namespace("assist_everyday_banking", s_vendor)
+    e_vendor["assist_everyday_banking"](
+        query_type="cancel_subscription", vendor_name="Netflix", anomaly_confirmed="yes"
+    )
+    e_vendor["assist_everyday_banking"](query_type="vendor", vendor_name="Tesco")
+    assert s_vendor["everyday_state"]["pending_redirect_offer"] == {}
+    no_offer_yes = e_vendor["assist_everyday_banking"](redirect_confirmed="yes")
+    assert "isn't an active subscription redirect offer" in no_offer_yes["agent_action"]
+    assert s_vendor.get("target_agent", "") == ""
+
+    s_fail_cancel = make_seeded_state("chloe", struct_fixtures)
+    e_fail = load_controller_namespace("assist_everyday_banking", s_fail_cancel)
+    e_fail["assist_everyday_banking"](
+        query_type="cancel_subscription", vendor_name="Netflix", anomaly_confirmed="yes"
+    )
+    e_fail["assist_everyday_banking"](query_type="cancel_subscription", vendor_name="Tesco")
+    assert s_fail_cancel["everyday_state"]["pending_redirect_offer"] == {}
+
+    # 4. Simultaneous redirect_confirmed="no" + switch_intent="MORTGAGES" switches with empty handoff.
+    s_sim = make_seeded_state("chloe", struct_fixtures)
+    e_sim = load_controller_namespace("assist_everyday_banking", s_sim)
+    e_sim["assist_everyday_banking"](
+        query_type="cancel_subscription", vendor_name="Netflix", anomaly_confirmed="yes"
+    )
+    e_sim["assist_everyday_banking"](redirect_confirmed="no", switch_intent="MORTGAGES")
+    assert s_sim["target_agent"] == "mortgage_agent"
+    assert s_sim["handoff_context"] == {}
+    assert s_sim["everyday_state"]["pending_redirect_offer"] == {}
+
+    # 5. Dispute + CAPABILITIES emits updated ui_view_state preserving prior anomaly_by_vendor.
+    s_cap = make_seeded_state("chloe", struct_fixtures)
+    s_cap["everyday_state"] = {
+        "pending_anomaly_vendor": "Netflix",
+        "anomaly_by_vendor": {"Spotify": "confirmed"},
+    }
+    s_cap["ui_view_state"] = {"seq": 1, "page": "spending", "view": "overview", "period": "this_month"}
+    e_cap = load_controller_namespace("assist_everyday_banking", s_cap)
+    cap_resp = e_cap["assist_everyday_banking"](
+        anomaly_confirmed="no", switch_intent="CAPABILITIES"
+    )
+    _assert_envelope_and_ui(cap_resp, s_cap, ui_view_state_schema)
+    assert "marked the Netflix charge as not recognised on your screen" in cap_resp["agent_action"]
+    assert s_cap["ui_view_state"]["seq"] == 2
+    assert s_cap["ui_view_state"]["anomaly_by_vendor"] == {
+        "Spotify": "confirmed",
+        "Netflix": "unrecognised",
+    }
+
+
+def test_disputed_subscription_repeat_cancel_omits_offer_and_superseding_turns_beat_redirect(
+    struct_fixtures: dict[str, dict[str, Any]],
+    ui_view_state_schema: dict[str, Any],
+) -> None:
+    """Verify F12 (dispute -> repeat cancel -> accept) and F18 (superseding turns & simultaneous decline+query)."""
+    # F12: Dispute Netflix, then ask to cancel Netflix without repeating "no" (fallback path) -> omits redirect offer & does not arm
+    s_disp_fb = make_seeded_state("chloe", struct_fixtures)
+    e_disp_fb = load_controller_namespace(
+        "assist_everyday_banking", s_disp_fb, search_handler=lambda _inp: {}
+    )
+    e_disp_fb["assist_everyday_banking"](query_type="overview", period="this_month")
+    e_disp_fb["assist_everyday_banking"](query_type="anomaly_followup", anomaly_confirmed="no")
+    cancel_repeat = e_disp_fb["assist_everyday_banking"](
+        query_type="cancel_subscription", vendor_name="Netflix"
+    )
+    cancel_txt = _assert_envelope_and_ui(cancel_repeat, s_disp_fb, ui_view_state_schema)
+    assert "not recognised" in cancel_txt
+    assert "redirect" not in cancel_txt.lower()
+    assert s_disp_fb["everyday_state"]["pending_redirect_offer"] == {}
+    assert s_disp_fb["everyday_state"]["anomaly_by_vendor"] == {"Netflix": "unrecognised"}
+
+    # Even if caller says redirect_confirmed="yes" afterwards, no offer is armed and no funds carry
+    accept_after = e_disp_fb["assist_everyday_banking"](redirect_confirmed="yes")
+    assert "isn't an active subscription redirect offer" in accept_after["agent_action"]
+    assert s_disp_fb.get("handoff_context", {}) == {}
+    assert s_disp_fb.get("target_agent", "") == ""
+
+    # Same F12 guarantee on the live search_help snippet branch too
+    s_disp_live = make_seeded_state("chloe", struct_fixtures)
+    e_disp_live = load_controller_namespace(
+        "assist_everyday_banking",
+        s_disp_live,
+        search_handler=lambda _inp: {
+            "snippets": [
+                {
+                    "url": "https://help.netflix.com/en/node/407",
+                    "title": "Cancel Netflix",
+                    "text": "Open Account settings and select Cancel Membership.",
+                }
+            ]
+        },
+    )
+    e_disp_live["assist_everyday_banking"](query_type="overview", period="this_month")
+    e_disp_live["assist_everyday_banking"](query_type="anomaly_followup", anomaly_confirmed="no")
+    live_cancel = e_disp_live["assist_everyday_banking"](
+        query_type="cancel_subscription", vendor_name="Netflix"
+    )
+    live_txt = _assert_envelope_and_ui(live_cancel, s_disp_live, ui_view_state_schema)
+    assert "not recognised" in live_txt
+    assert "redirect" not in live_txt.lower()
+    assert s_disp_live["everyday_state"]["pending_redirect_offer"] == {}
+
+    # F18a: Superseding switch (NAVIGATE_PROFILE / FAREWELL) overrides redirect_confirmed="yes"
+    s_sup = make_seeded_state("chloe", struct_fixtures)
+    e_sup = load_controller_namespace("assist_everyday_banking", s_sup)
+    e_sup["assist_everyday_banking"](
+        query_type="cancel_subscription", vendor_name="Netflix", anomaly_confirmed="yes"
+    )
+    assert s_sup["everyday_state"]["pending_redirect_offer"]["monthly_pence"] == 4500
+    nav_resp = e_sup["assist_everyday_banking"](
+        redirect_confirmed="yes", switch_intent="NAVIGATE_PROFILE"
+    )
+    _assert_envelope_and_ui(nav_resp, s_sup, ui_view_state_schema)
+    assert s_sup["ui_view_state"]["page"] == "profile"
+    assert s_sup["everyday_state"]["pending_redirect_offer"] == {}
+    assert s_sup.get("target_agent", "") == ""
+
+    # F18b: Dispute (anomaly_confirmed="no") overrides redirect_confirmed="yes"
+    s_dis_over = make_seeded_state("chloe", struct_fixtures)
+    e_dis_over = load_controller_namespace("assist_everyday_banking", s_dis_over)
+    e_dis_over["assist_everyday_banking"](
+        query_type="cancel_subscription", vendor_name="Netflix", anomaly_confirmed="yes"
+    )
+    s_dis_over["everyday_state"]["pending_anomaly_vendor"] = "Netflix"
+    dis_resp = e_dis_over["assist_everyday_banking"](
+        redirect_confirmed="yes", anomaly_confirmed="no"
+    )
+    _assert_envelope_and_ui(dis_resp, s_dis_over, ui_view_state_schema)
+    assert "not recognised" in dis_resp["agent_action"]
+    assert s_dis_over["everyday_state"]["pending_redirect_offer"] == {}
+    assert s_dis_over.get("target_agent", "") == ""
+
+    # F18c: Simultaneous decline (redirect_confirmed="no") + spending query answers the spending query
+    s_decl = make_seeded_state("chloe", struct_fixtures)
+    e_decl = load_controller_namespace("assist_everyday_banking", s_decl)
+    e_decl["assist_everyday_banking"](
+        query_type="cancel_subscription", vendor_name="Netflix", anomaly_confirmed="yes"
+    )
+    decl_query = e_decl["assist_everyday_banking"](
+        redirect_confirmed="no", query_type="balance"
+    )
+    decl_txt = _assert_envelope_and_ui(decl_query, s_decl, ui_view_state_schema)
+    assert "£4,250.75" in decl_txt
+    assert s_decl["everyday_state"]["pending_redirect_offer"] == {}
+    assert s_decl.get("target_agent", "") == ""
+
+
+def test_handoff_context_survives_missing_snapshot_and_strike1_retries_and_oversized_lump_caps(
+    struct_fixtures: dict[str, dict[str, Any]],
+    ui_view_state_schema: dict[str, Any],
+) -> None:
+    """Savings/Mortgages keep handoff_context until a concrete query runs; mortgages cap oversized lump sums."""
+    # 1. Savings missing snapshot preserves handoff_context for retry, then valid query consumes it.
+    s_state = make_seeded_state("chloe", struct_fixtures)
+    saved_snapshot = s_state["customer_snapshot"]
+    s_state["handoff_context"] = {
+        "from_agent": "everyday_banking_agent",
+        "vendor": "Netflix",
+        "freed_monthly_pence": 4500,
+    }
+    s_state["customer_snapshot"] = {}
+    s_ns = load_controller_namespace("assist_savings", s_state)
+    miss = s_ns["assist_savings"](query_type="projection")
+    assert "couldn't load" in miss["agent_action"]
+    assert s_state["handoff_context"]["freed_monthly_pence"] == 4500
+
+    s_state["customer_snapshot"] = saved_snapshot
+    ok = s_ns["assist_savings"](query_type="projection")
+    assert "Redirecting £45 a month from Netflix" in ok["agent_action"]
+    assert s_state["handoff_context"] == {}
+
+    # 2. Mortgages missing snapshot and Strike 1 unclear (renter pending pivot) preserve handoff_context.
+    m_state = make_seeded_state("tom", struct_fixtures)
+    m_state["mortgage_state"] = {"pending_savings_pivot": True}
+    m_state["handoff_context"] = {
+        "from_agent": "everyday_banking_agent",
+        "vendor": "Netflix",
+        "freed_monthly_pence": 4500,
+    }
+    m_ns = load_controller_namespace("assist_mortgages", m_state)
+    m_ns["assist_mortgages"]()
+    assert m_state["unclear_count"] == "1"
+    assert m_state["handoff_context"]["freed_monthly_pence"] == 4500
+    # Strike 2 clears handoff_context.
+    m_ns["assist_mortgages"]()
+    assert m_state["unclear_count"] == "0"
+    assert m_state["handoff_context"] == {}
+
+    # 3. Oversized lump sum is capped consistently in both spoken reply and ui_view_state.
+    lump_state = make_seeded_state("chloe", struct_fixtures)
+    lump_state["customer_snapshot"]["accounts"]["mortgage"]["balance_pence"] = 50000.0
+    lump_state["customer_snapshot"]["accounts"]["mortgage"]["interest_rate_bps"] = 0.0
+    lump_state["customer_snapshot"]["accounts"]["mortgage"]["next_payment"]["amount_pence"] = 10000.0
+    lump_state["customer_snapshot"]["accounts"]["mortgage"]["annual_overpayment_allowance_pence"] = 60000.0
+    lump_ns = load_controller_namespace("assist_mortgages", lump_state)
+    lump_resp = lump_ns["assist_mortgages"](
+        query_type="overpayment_projection", lump_sum_overpayment=800.0
+    )
+    _assert_envelope_and_ui(lump_resp, lump_state, ui_view_state_schema)
+    assert lump_state["ui_view_state"]["lump_sum_overpayment_pence"] == 50000
+    assert "£500 lump sum" in lump_resp["agent_action"]
+    assert "£800" not in lump_resp["agent_action"]

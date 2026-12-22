@@ -137,7 +137,7 @@ export function ProfilePage() {
           <ListRow
             icon={<IconBadge icon={PhoneCall} tone="muted" />}
             title="Specialist Support"
-            subtitle="Freephone 0808 157 0100 · Samaritans 116 123"
+            subtitle="Samaritans 116 123 (free 24/7) · Your bank's dedicated support team"
           />
         </li>
       </ul>

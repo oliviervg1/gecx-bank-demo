@@ -842,3 +842,52 @@ def test_callbacks_fail_closed_and_preserve_hidden_tools_on_exception() -> None:
     )
     fb_release = _parts(release_fn(broken_ctx, raw_resp))
     assert fb_release[0].text == SAFE_FALLBACK_APOLOGY
+
+
+def test_loop_cap_farewell_speaks_goodbye_and_release_line_preserves_breaks_and_monotonic_seq() -> None:
+    """Verify loop cap uses farewell text on CALL_COMPLETED, line breaks survive stripping, and ui_emitted_seq never regresses."""
+    before_fn = load_callback_namespace(
+        "everyday_banking_agent", "before_model_callbacks", "capture_utterance"
+    )["before_model_callback"]
+    release_fn = load_callback_namespace(
+        "everyday_banking_agent", "after_model_callbacks", "release_line"
+    )["after_model_callback"]
+
+    # 1. count > _MAX_PASSES with call_complete="true" speaks _DEFAULT_FAREWELL_TEXT, not snag apology.
+    farewell_loop_state: dict[str, Any] = {
+        "pass_turn_id": "inv-bye",
+        "pass_count": "8",
+        "call_complete": "true",
+    }
+    bye_ctx = _make_cb_ctx("everyday_banking_agent", "live-bye", "inv-bye", farewell_loop_state)
+    bye_resp = before_fn(
+        bye_ctx,
+        cbl.LlmRequest(contents=[], config=cbl.GenerateContentConfig()),
+    )
+    bye_parts = _parts(bye_resp)
+    assert bye_parts[0].text == "Thank you for banking with Cloudbank. Goodbye."
+    assert bye_parts[1].function_call is not None
+    assert bye_parts[1].function_call.name == "end_session"
+    assert bye_parts[1].function_call.args == {
+        "reason": "CALL_COMPLETED",
+        "session_escalated": False,
+    }
+
+    # 2. _strip_diagnosis_notes preserves intentional line/paragraph breaks while collapsing inline spaces.
+    multiline_state: dict[str, Any] = {"ui_view_state": {"seq": 1, "page": "home"}, "ui_emitted_seq": "3"}
+    ml_ctx = _make_cb_ctx("everyday_banking_agent", "live-ml", "inv-ml", multiline_state)
+    ml_resp = release_fn(
+        ml_ctx,
+        cbl.LlmResponse.from_parts(
+            parts=[
+                cbl.Part.from_text(
+                    text="Here are your nearby offers:\n- Pollen Bakery  [diagnosis context: internal]\n- Takk Coffee\n\nAnything else?"
+                )
+            ]
+        ),
+    )
+    ml_parts = _parts(ml_resp)
+    assert len(ml_parts) == 1
+    assert ml_parts[0].text == "Here are your nearby offers:\n- Pollen Bakery\n- Takk Coffee\n\nAnything else?"
+    # 3. ui_emitted_seq MUST NOT regress when view seq (1) < prev_seq (3).
+    assert multiline_state["ui_emitted_seq"] == "3"
