@@ -47,7 +47,10 @@ export default defineConfig({
       },
     },
     {
-      command: `node e2e/run_isolated.mjs -- ./node_modules/.bin/vite preview --host 127.0.0.1 --port ${webPort} --strictPort`,
+      // Use a dedicated Vite mode so Vite 8.4+ per-project command locks stay
+      // disjoint from interactive `npm run preview` and secondary in-test previews
+      // while remaining compatible with Vite 8.3.
+      command: `node e2e/run_isolated.mjs -- ./node_modules/.bin/vite preview --host 127.0.0.1 --port ${webPort} --strictPort --mode e2e-preview`,
       url: `http://127.0.0.1:${webPort}`,
       reuseExistingServer: false,
       timeout: 30_000,

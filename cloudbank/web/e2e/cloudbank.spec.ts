@@ -20,18 +20,43 @@ function reserveLoopbackPort(): Promise<number> {
   })
 }
 
-async function waitForHttpReady(url: string, timeoutMs = 15_000): Promise<void> {
+function captureChildStderr(child: ChildProcess, maxChars = 4000): () => string {
+  let stderrBuf = ''
+  child.stderr?.on('data', (chunk: Buffer) => {
+    if (stderrBuf.length < maxChars) {
+      stderrBuf += chunk.toString('utf-8').slice(0, maxChars - stderrBuf.length)
+    }
+  })
+  return () => stderrBuf.trim()
+}
+
+async function waitForHttpReady(
+  url: string,
+  options?: { child?: ChildProcess; getStderr?: () => string; timeoutMs?: number },
+): Promise<void> {
+  const { child, getStderr, timeoutMs = 15_000 } = options ?? {}
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
+    if (child && (child.exitCode !== null || child.signalCode !== null)) {
+      const detail = getStderr?.()
+      throw new Error(
+        `Process exited early (code=${String(child.exitCode)}, signal=${String(child.signalCode)}) while waiting for ${url}${detail ? `\n${detail}` : ''}`,
+      )
+    }
+    const remainingMs = deadline - Date.now()
+    if (remainingMs <= 0) break
     try {
-      const resp = await fetch(url)
+      const resp = await fetch(url, {
+        signal: AbortSignal.timeout(Math.min(2_000, remainingMs)),
+      })
       if (resp.status < 500) return
     } catch {
       // Server still starting.
     }
     await new Promise((r) => setTimeout(r, 150))
   }
-  throw new Error(`Timed out waiting for ${url}`)
+  const detail = getStderr?.()
+  throw new Error(`Timed out waiting for ${url}${detail ? `\n${detail}` : ''}`)
 }
 
 async function waitForStdoutPrefix(
@@ -926,9 +951,22 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
         stdio: 'pipe',
       },
     )
+    const getTokenProxyStderr = captureChildStderr(tokenProxy)
+    // Pass a dedicated --mode so Vite 8.4+ command locks do not collide with
+    // Playwright's primary `webServer` preview (mode `e2e-preview`), while
+    // staying compatible with Vite 8.3 (which rejects `--bypass-lock`).
     const tokenPreview = spawn(
       './node_modules/.bin/vite',
-      ['preview', '--host', '127.0.0.1', '--port', String(tokenWebPort), '--strictPort'],
+      [
+        'preview',
+        '--host',
+        '127.0.0.1',
+        '--port',
+        String(tokenWebPort),
+        '--strictPort',
+        '--mode',
+        'e2e-token-preview',
+      ],
       {
         cwd: WEB_DIR,
         env: {
@@ -939,10 +977,19 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
         stdio: 'pipe',
       },
     )
+    const getTokenPreviewStderr = captureChildStderr(tokenPreview)
 
     try {
-      await waitForHttpReady(`http://127.0.0.1:${tokenProxyPort}/health`)
-      await waitForHttpReady(`http://127.0.0.1:${tokenWebPort}/`)
+      await Promise.all([
+        waitForHttpReady(`http://127.0.0.1:${tokenProxyPort}/health`, {
+          child: tokenProxy,
+          getStderr: getTokenProxyStderr,
+        }),
+        waitForHttpReady(`http://127.0.0.1:${tokenWebPort}/`, {
+          child: tokenPreview,
+          getStderr: getTokenPreviewStderr,
+        }),
+      ])
 
       // Direct unauthenticated request to token-mode proxy MUST fail with 401
       const directResp = await request.get(`http://127.0.0.1:${tokenProxyPort}/api/auth/ping`, {
