@@ -64,16 +64,19 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from jsonschema.validators import validator_for
 from pydantic import ValidationError
 from starlette.datastructures import Headers
-from starlette.responses import PlainTextResponse
+from starlette.responses import HTMLResponse, PlainTextResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .auth import GoogleTokenProvider
 from .iap import (
     IapAuthError,
+    IapAuthMode,
     IapCertUnavailableError,
+    IapForbiddenError,
     IapPrincipal,
     IapVerifier,
     extract_iap_jwt_from_scope,
+    parse_gcip_policy_from_env,
     parse_iap_audiences,
 )
 from .maps_static_url import (
@@ -650,8 +653,68 @@ class _ProxyTrustedHostMiddleware:
             )
             return
 
-        response = PlainTextResponse("Invalid host header", status_code=400)
+        response = PlainTextResponse(
+            "Invalid host header",
+            status_code=400,
+            headers={"Cache-Control": "no-store"},
+        )
         await response(scope, receive, send)
+
+
+_FORBIDDEN_GCIP_HTML = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Access Not Authorized · Cloudbank</title>
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #f7f6f2; color: #141413; display: flex; min-height: 100vh; align-items: center; justify-content: center; padding: 24px; }
+    main { max-width: 440px; width: 100%; background: #ffffff; border: 1px solid #e5e3dc; border-radius: 12px; padding: 32px; }
+    h1 { margin: 0 0 12px; font-size: 1.25rem; line-height: 1.3; }
+    p { margin: 0 0 24px; font-size: 0.9375rem; line-height: 1.5; color: #52524e; }
+    a { display: inline-block; padding: 10px 18px; border-radius: 8px; background: #14532d; color: #ffffff; text-decoration: none; font-size: 0.875rem; font-weight: 600; }
+    a:hover, a:focus-visible { background: #166534; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Access not authorized</h1>
+    <p>This signed-in account does not have permission to open Cloudbank. Sign out to switch to an authorized account.</p>
+    <a href="/?gcp-iap-mode=GCIP_SIGNOUT">Sign out and switch account</a>
+  </main>
+</body>
+</html>
+"""
+
+_FORBIDDEN_GCIP_HEADERS: Mapping[str, str] = {
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": (
+        "default-src 'none'; style-src 'unsafe-inline'; "
+        "form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+}
+
+
+def _is_top_level_browser_navigation(scope: Scope) -> bool:
+    """Return True only for top-level HTML browser document navigations."""
+    if scope.get("method", "GET") != "GET":
+        return False
+    path = scope.get("path", "")
+    if path.startswith("/api/"):
+        return False
+    headers = Headers(scope=scope)
+    if headers.get("x-requested-with", "").strip().lower() == "xmlhttprequest":
+        return False
+    sec_fetch_mode = headers.get("sec-fetch-mode", "").strip().lower()
+    sec_fetch_dest = headers.get("sec-fetch-dest", "").strip().lower()
+    if sec_fetch_mode and sec_fetch_dest:
+        return sec_fetch_mode == "navigate" and sec_fetch_dest == "document"
+    if sec_fetch_mode or sec_fetch_dest:
+        return sec_fetch_mode == "navigate" or sec_fetch_dest == "document"
+    return "text/html" in headers.get("accept", "").lower()
 
 
 class _ProxyIapMiddleware:
@@ -666,11 +729,6 @@ class _ProxyIapMiddleware:
             await self.app(scope, receive, send)
             return
 
-        raw_iap = os.environ.get("PROXY_IAP_AUDIENCE")
-        if raw_iap is None or raw_iap == "":
-            await self.app(scope, receive, send)
-            return
-
         raw_path = scope.get("raw_path")
         if (
             scope_type == "http"
@@ -681,15 +739,44 @@ class _ProxyIapMiddleware:
             return
 
         try:
+            auth_mode, gcip_policy = parse_gcip_policy_from_env()
+        except ValueError:
+            log.warning("rejecting request: malformed IAP auth mode or GCIP policy")
+            await self._deny(
+                scope_type, scope, receive, send, status=401, body=b"Unauthorized"
+            )
+            return
+
+        raw_iap = os.environ.get("PROXY_IAP_AUDIENCE")
+        if raw_iap is None or raw_iap == "":
+            if auth_mode == "gcip":
+                log.warning(
+                    "rejecting request: PROXY_IAP_AUTH_MODE=gcip requires PROXY_IAP_AUDIENCE"
+                )
+                await self._deny(
+                    scope_type, scope, receive, send, status=401, body=b"Unauthorized"
+                )
+                return
+            await self.app(scope, receive, send)
+            return
+
+        try:
             audiences = parse_iap_audiences(raw_iap)
         except ValueError:
             log.warning("rejecting request: malformed PROXY_IAP_AUDIENCE configuration")
-            await self._deny(scope_type, scope, receive, send, status=401, body=b"Unauthorized")
+            await self._deny(
+                scope_type, scope, receive, send, status=401, body=b"Unauthorized"
+            )
             return
 
         try:
             jwt_token = extract_iap_jwt_from_scope(scope)
-            principal = await _iap_verifier.verify_token(jwt_token, audiences)
+            principal = await _iap_verifier.verify_token(
+                jwt_token,
+                audiences,
+                auth_mode=auth_mode,
+                gcip_policy=gcip_policy,
+            )
         except IapCertUnavailableError as exc:
             log.warning("rejecting request: IAP public keys unavailable (%s)", exc)
             await self._deny(
@@ -702,19 +789,36 @@ class _ProxyIapMiddleware:
                 ws_close_code=1011,
             )
             return
+        except IapForbiddenError as exc:
+            log.warning("rejecting unauthorized IAP caller: %s", exc)
+            await self._deny(
+                scope_type,
+                scope,
+                receive,
+                send,
+                status=403,
+                body=b"Forbidden",
+                auth_mode=auth_mode,
+            )
+            return
         except IapAuthError as exc:
             log.warning("rejecting request with invalid IAP assertion: %s", exc)
-            await self._deny(scope_type, scope, receive, send, status=401, body=b"Unauthorized")
+            await self._deny(
+                scope_type, scope, receive, send, status=401, body=b"Unauthorized"
+            )
             return
 
         if _configured_auth_token() and not _auth_token_valid(Headers(scope=scope)):
             log.warning("rejecting IAP request missing required proxy auth token")
-            await self._deny(scope_type, scope, receive, send, status=401, body=b"Unauthorized")
+            await self._deny(
+                scope_type, scope, receive, send, status=401, body=b"Unauthorized"
+            )
             return
 
         state_map = scope.setdefault("state", {})
         if isinstance(state_map, dict):
             state_map["iap_principal"] = principal
+            state_map["iap_auth_mode"] = auth_mode
 
         await self.app(scope, receive, send)
 
@@ -728,6 +832,7 @@ class _ProxyIapMiddleware:
         status: int,
         body: bytes,
         ws_close_code: int = 1008,
+        auth_mode: IapAuthMode = "iam",
     ) -> None:
         if scope_type == "websocket":
             await _reject_asgi_websocket(
@@ -737,6 +842,18 @@ class _ProxyIapMiddleware:
                 body=body,
                 close_code=ws_close_code,
             )
+            return
+        if (
+            status == 403
+            and auth_mode == "gcip"
+            and _is_top_level_browser_navigation(scope)
+        ):
+            html_response = HTMLResponse(
+                _FORBIDDEN_GCIP_HTML,
+                status_code=403,
+                headers=dict(_FORBIDDEN_GCIP_HEADERS),
+            )
+            await html_response(scope, receive, send)
             return
         response = PlainTextResponse(
             body.decode("utf-8"),
@@ -759,6 +876,7 @@ def _has_valid_iap_config() -> bool:
     if raw is None or raw == "":
         return False
     try:
+        parse_gcip_policy_from_env()
         return bool(parse_iap_audiences(raw))
     except ValueError:
         return False
@@ -1017,7 +1135,12 @@ def _load_static_bundle(raw_static_dir: str) -> _StaticBundle:
 
 
 def validate_runtime_security_config(*, bind_host: str | None = None) -> None:
-    """Fail closed if remote/non-loopback/IAP/static security invariants are violated."""
+    """Fail closed if remote/non-loopback/IAP/GCIP/static security invariants are violated."""
+    try:
+        auth_mode, _gcip_policy = parse_gcip_policy_from_env()
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
+
     has_token = bool(_configured_auth_token())
     raw_iap = os.environ.get("PROXY_IAP_AUDIENCE")
     has_iap = False
@@ -1028,6 +1151,11 @@ def validate_runtime_security_config(*, bind_host: str | None = None) -> None:
             raise RuntimeError(str(exc)) from exc
         has_iap = bool(iap_audiences)
         _validate_iap_origins_and_hosts()
+
+    if auth_mode == "gcip" and not has_iap:
+        raise RuntimeError(
+            "PROXY_IAP_AUTH_MODE=gcip requires a valid PROXY_IAP_AUDIENCE"
+        )
 
     effective_host = (
         bind_host
@@ -1637,6 +1765,78 @@ def create_app(*, static_dir: str | None = None) -> FastAPI:
         methods=["POST"],
         include_in_schema=False,
     )
+
+    @fastapi_app.api_route(
+        "/api/auth/ping", methods=["GET", "HEAD"], include_in_schema=False
+    )
+    def auth_ping(request: Request) -> Response:
+        no_store = {"Cache-Control": "no-store"}
+        raw_iap = os.environ.get("PROXY_IAP_AUDIENCE")
+        has_iap = raw_iap is not None and raw_iap != ""
+        has_token = bool(_configured_auth_token())
+
+        if has_iap:
+            state_map = request.scope.get("state")
+            principal = (
+                state_map.get("iap_principal")
+                if isinstance(state_map, Mapping)
+                else None
+            )
+            active_mode = (
+                state_map.get("iap_auth_mode")
+                if isinstance(state_map, Mapping)
+                else None
+            )
+            if not isinstance(principal, IapPrincipal) or active_mode not in (
+                "iam",
+                "gcip",
+            ):
+                return PlainTextResponse(
+                    "Unauthorized", status_code=401, headers=no_store
+                )
+            if has_token and not _auth_token_valid(request.headers):
+                return PlainTextResponse(
+                    "Unauthorized", status_code=401, headers=no_store
+                )
+            return JSONResponse(
+                {"authenticated": True, "auth_mode": active_mode},
+                headers=no_store,
+            )
+
+        if has_token:
+            peer_ok = _remote_peers_allowed() or (
+                request.client is not None
+                and bool(request.client.host)
+                and _is_loopback_host(request.client.host)
+            )
+            if not peer_ok:
+                return PlainTextResponse(
+                    "Forbidden", status_code=403, headers=no_store
+                )
+            if not _auth_token_valid(request.headers):
+                return PlainTextResponse(
+                    "Unauthorized", status_code=401, headers=no_store
+                )
+            return JSONResponse(
+                {"authenticated": True, "auth_mode": "token"},
+                headers=no_store,
+            )
+
+        effective_bind = (
+            os.environ.get("PROXY_HOST", DEFAULT_BIND_HOST).strip() or DEFAULT_BIND_HOST
+        )
+        if not _is_ip_loopback(effective_bind) or _remote_peers_allowed():
+            return PlainTextResponse("Forbidden", status_code=403, headers=no_store)
+        if (
+            request.client is None
+            or not request.client.host
+            or not _is_loopback_host(request.client.host)
+        ):
+            return PlainTextResponse("Forbidden", status_code=403, headers=no_store)
+        return JSONResponse(
+            {"authenticated": True, "auth_mode": "local"},
+            headers=no_store,
+        )
     fastapi_app.add_api_websocket_route("/ws/agent", _ws_agent_handler)
 
     effective_static_dir = (

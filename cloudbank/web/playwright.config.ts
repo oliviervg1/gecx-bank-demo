@@ -34,28 +34,24 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command:
-        "sh -c '[ -f dist/index.html ] || npm run build; exec uv --directory ../proxy run --locked python ../web/e2e/fake_bidi_server.py'",
+      command: `node e2e/run_isolated.mjs --from-env PROXY_STATIC_DIR=CLOUDBANK_E2E_STATIC_DIR -- sh -c '[ -f dist/index.html ] || ./node_modules/.bin/vite build; exec uv --directory ../proxy run --locked python ../web/e2e/fake_bidi_server.py'`,
       url: `http://127.0.0.1:${proxyPort}/health`,
       reuseExistingServer: false,
       timeout: 30_000,
+      // run_isolated.mjs strips ambient PROXY_* vars (including PROXY_MAPS_STATIC_* so E2E stays
+      // on the offline SVG fallback map) and maps PROXY_STATIC_DIR via --from-env.
       env: {
-        ...process.env,
         CLOUDBANK_E2E_PROXY_PORT: String(proxyPort),
+        CLOUDBANK_E2E_STATIC_DIR: distDir,
         CLOUDBANK_E2E_WEB_PORT: String(webPort),
-        PROXY_STATIC_DIR: distDir,
-        // Force offline SVG fallback map so E2E tests never hit live Google Maps endpoints.
-        PROXY_MAPS_STATIC_API_KEY: '',
-        PROXY_MAPS_STATIC_SIGNING_SECRET: '',
       },
     },
     {
-      command: `npx vite preview --host 127.0.0.1 --port ${webPort} --strictPort`,
+      command: `node e2e/run_isolated.mjs -- ./node_modules/.bin/vite preview --host 127.0.0.1 --port ${webPort} --strictPort`,
       url: `http://127.0.0.1:${webPort}`,
       reuseExistingServer: false,
       timeout: 30_000,
       env: {
-        ...process.env,
         VITE_PROXY_TARGET: `ws://127.0.0.1:${proxyPort}`,
       },
     },

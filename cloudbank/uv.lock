@@ -408,9 +408,11 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "cxas-scrapi" },
+    { name = "google-auth" },
     { name = "jsonschema" },
     { name = "protobuf" },
     { name = "pyyaml" },
+    { name = "requests" },
 ]
 
 [package.dev-dependencies]
@@ -424,9 +426,11 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "cxas-scrapi", specifier = ">=1.11.0,<2" },
+    { name = "google-auth", specifier = ">=2.35,<3" },
     { name = "jsonschema", specifier = ">=4.23,<5" },
     { name = "protobuf", specifier = ">=5.28,<7" },
     { name = "pyyaml", specifier = ">=6.0,<7" },
+    { name = "requests", specifier = ">=2.32,<3" },
 ]
 
 [package.metadata.requires-dev]

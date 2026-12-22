@@ -96,6 +96,7 @@ function Probe() {
     phase,
     connState,
     authExpired,
+    authMode,
     errorMessage,
     locationStatus,
     locationGrantId,
@@ -116,6 +117,7 @@ function Probe() {
       <span data-testid="phase">{phase}</span>
       <span data-testid="conn">{connState}</span>
       <span data-testid="auth-expired">{authExpired ? 'true' : 'false'}</span>
+      <span data-testid="auth-mode">{authMode ?? 'none'}</span>
       <span data-testid="error">{errorMessage ?? ''}</span>
       <span data-testid="loc-status">{locationStatus}</span>
       <span data-testid="loc-grant-id">{locationGrantId ?? ''}</span>
@@ -352,20 +354,34 @@ describe('AgentProvider (sessionMachine integration)', () => {
   })
 
   it.each([
-    ['401 Unauthorized', { status: 401, type: 'basic' }],
-    ['403 Forbidden', { status: 403, type: 'basic' }],
-    ['opaqueredirect', { status: 0, type: 'opaqueredirect' }],
+    ['401 Unauthorized', { status: 401, ok: false, type: 'basic' }],
+    ['403 Forbidden', { status: 403, ok: false, type: 'basic' }],
+    ['opaqueredirect', { status: 0, ok: false, type: 'opaqueredirect' }],
   ])(
-    'probes /health on pre-ready WS close and halts reconnects with reload prompt on %s',
+    'probes /api/auth/ping on pre-ready WS close and halts reconnects with reload prompt on %s',
     async (_label, probeResp) => {
       const spy = installWebSocketSpy()
       const origFetch = globalThis.fetch
       const reloadSpy = vi.fn()
-      const fetchMock = vi.fn().mockResolvedValue(probeResp as Response)
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce({
+          status: 200,
+          ok: true,
+          type: 'basic',
+          json: () => Promise.resolve({ authenticated: true, auth_mode: 'gcip' }),
+        } as Response)
+        .mockResolvedValue(probeResp as Response)
       globalThis.fetch = fetchMock as unknown as typeof fetch
       vi.useFakeTimers()
       try {
         renderWithProviders(false, reloadSpy)
+        await act(async () => {
+          await Promise.resolve()
+          await Promise.resolve()
+        })
+        expect(screen.getByTestId('auth-mode').textContent).toBe('gcip')
+
         act(() => {
           spy.instances[0]!.openFromServer()
           spy.instances[0]!.deliver({ type: 'ready', sessionId: 'live-iap' })
@@ -382,17 +398,19 @@ describe('AgentProvider (sessionMachine integration)', () => {
           await Promise.resolve()
         })
 
-        expect(fetchMock).toHaveBeenCalledWith(
-          '/health',
+        expect(fetchMock).toHaveBeenLastCalledWith(
+          '/api/auth/ping',
           expect.objectContaining({
             method: 'GET',
             headers: { 'X-Requested-With': 'XMLHttpRequest' },
             credentials: 'same-origin',
             redirect: 'manual',
+            cache: 'no-store',
           }),
         )
         expect(screen.getByTestId('phase').textContent).toBe('error')
         expect(screen.getByTestId('auth-expired').textContent).toBe('true')
+        expect(screen.getByTestId('auth-mode').textContent).toBe('gcip')
         expect(screen.getByTestId('error').textContent).toContain('Reload the page')
         expect(screen.getByTestId('error').textContent).not.toContain('localhost proxy')
 
@@ -1053,6 +1071,112 @@ describe('AgentProvider (sessionMachine integration)', () => {
     }
   })
 
+  it.each([
+    ['500 Internal Server Error', () => Promise.resolve({ status: 500, ok: false, type: 'basic' } as Response)],
+    ['503 Service Unavailable', () => Promise.resolve({ status: 503, ok: false, type: 'basic' } as Response)],
+    ['404 Not Found', () => Promise.resolve({ status: 404, ok: false, type: 'basic' } as Response)],
+    ['network error', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ])(
+    'does NOT trigger AUTH_SESSION_EXPIRED when /api/auth/ping returns %s',
+    async (_label, makeProbeResult) => {
+      const spy = installWebSocketSpy()
+      const origFetch = globalThis.fetch
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce({
+          status: 200,
+          ok: true,
+          type: 'basic',
+          json: () => Promise.resolve({ authenticated: true, auth_mode: 'local' }),
+        } as Response)
+        .mockImplementation(() => makeProbeResult())
+      globalThis.fetch = fetchMock as unknown as typeof fetch
+      vi.useFakeTimers()
+      try {
+        renderWithProviders()
+        await act(async () => {
+          await Promise.resolve()
+          await Promise.resolve()
+        })
+        expect(screen.getByTestId('auth-mode').textContent).toBe('local')
+
+        await act(async () => {
+          spy.instances[0]!.closeFromServer()
+          await Promise.resolve()
+          await Promise.resolve()
+        })
+
+        expect(screen.getByTestId('auth-expired').textContent).toBe('false')
+      } finally {
+        vi.useRealTimers()
+        globalThis.fetch = origFetch
+        spy.restore()
+      }
+    },
+  )
+
+  it('ignores a delayed 401 expiry probe from an older connection epoch after manual reconnect or persona switch', async () => {
+    const spy = installWebSocketSpy()
+    const origFetch = globalThis.fetch
+    let resolveDelayedProbe: ((resp: Response) => void) | null = null
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        type: 'basic',
+        json: () => Promise.resolve({ authenticated: true, auth_mode: 'gcip' }),
+      } as Response)
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveDelayedProbe = resolve
+          }),
+      )
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    try {
+      renderWithProviders()
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      // Socket #1 closes pre-ready -> launches delayed /api/auth/ping expiry probe
+      act(() => {
+        spy.instances[0]!.closeFromServer()
+      })
+      expect(resolveDelayedProbe).not.toBeNull()
+
+      // User switches persona (opens Socket #2 in connecting state with a new connectionEpoch)
+      act(() => {
+        fireEvent.click(screen.getByText('switch-david'))
+      })
+      expect(spy.instances).toHaveLength(2)
+      expect(screen.getByTestId('phase').textContent).toBe('connecting')
+
+      // Old delayed 401 probe resolves AFTER Socket #2 started connecting -> MUST NOT expire Socket #2!
+      await act(async () => {
+        resolveDelayedProbe?.({ status: 401, ok: false, type: 'basic' } as Response)
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(screen.getByTestId('auth-expired').textContent).toBe('false')
+      expect(screen.getByTestId('phase').textContent).toBe('connecting')
+      expect(spy.instances[1]!.readyState).toBe(0)
+
+      // Socket #2 completes ready cleanly
+      act(() => {
+        spy.instances[1]!.openFromServer()
+        spy.instances[1]!.deliver({ type: 'ready', sessionId: 'live-david-new' })
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('ready')
+    } finally {
+      globalThis.fetch = origFetch
+      spy.restore()
+    }
+  })
+
   it('caps repeated ready->location-send failures with zero infinite reconnects and clears GPS consent (F1)', () => {
     vi.useFakeTimers()
     const spy = installWebSocketSpy()
@@ -1253,6 +1377,55 @@ describe('AgentProvider (sessionMachine integration)', () => {
     }
   })
 
+  it('prevents a slower earlier /api/auth/ping JSON body from overwriting a newer auth_mode', async () => {
+    const spy = installWebSocketSpy()
+    const origFetch = globalThis.fetch
+    let resolveMountJson: ((body: unknown) => void) | null = null
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        type: 'basic',
+        json: () =>
+          new Promise((resolve) => {
+            resolveMountJson = resolve
+          }),
+      } as Response)
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        type: 'basic',
+        json: () => Promise.resolve({ authenticated: true, auth_mode: 'gcip' }),
+      } as Response)
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    try {
+      renderWithProviders()
+      await act(async () => {
+        await Promise.resolve()
+      })
+      // Second probe triggered by pre-ready close finishes first with auth_mode='gcip'
+      await act(async () => {
+        spy.instances[0]!.closeFromServer()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(screen.getByTestId('auth-mode').textContent).toBe('gcip')
+
+      // Older mount JSON resolves later with stale auth_mode='iam' -> MUST NOT overwrite 'gcip'
+      await act(async () => {
+        resolveMountJson?.({ authenticated: true, auth_mode: 'iam' })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(screen.getByTestId('auth-mode').textContent).toBe('gcip')
+    } finally {
+      globalThis.fetch = origFetch
+      spy.restore()
+    }
+  })
+
   it('recovers PCM streaming on the same open socket after a transient location replay error during bare ready', async () => {
     window.history.replaceState({}, '', '/')
     const spy = installWebSocketSpy()
@@ -1354,6 +1527,54 @@ describe('AgentProvider (sessionMachine integration)', () => {
       })
       ;(globalThis as unknown as { AudioContext: unknown }).AudioContext = origAudioCtx
       ;(globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = origWorkletNode
+      spy.restore()
+    }
+  })
+
+  it('retains a delayed valid mount auth_mode when a newer pre-ready probe fails with 503', async () => {
+    const spy = installWebSocketSpy()
+    const origFetch = globalThis.fetch
+    let resolveMountJson: ((body: unknown) => void) | null = null
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        type: 'basic',
+        json: () =>
+          new Promise((resolve) => {
+            resolveMountJson = resolve
+          }),
+      } as Response)
+      .mockResolvedValueOnce({
+        status: 503,
+        ok: false,
+        type: 'basic',
+      } as Response)
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    try {
+      renderWithProviders()
+      await act(async () => {
+        await Promise.resolve()
+      })
+      // Newer pre-ready probe fails with 503 (must NOT invalidate the in-flight mount probe)
+      await act(async () => {
+        spy.instances[0]!.closeFromServer()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(screen.getByTestId('auth-mode').textContent).toBe('none')
+
+      // Delayed mount probe resolves with auth_mode='gcip' -> applied cleanly!
+      await act(async () => {
+        resolveMountJson?.({ authenticated: true, auth_mode: 'gcip' })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(screen.getByTestId('auth-mode').textContent).toBe('gcip')
+    } finally {
+      globalThis.fetch = origFetch
       spy.restore()
     }
   })

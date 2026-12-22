@@ -2,10 +2,13 @@
 
 Provides defense-in-depth cryptographic verification of the
 `x-goog-iap-jwt-assertion` HTTP/WebSocket header when Cloudbank runs behind
-Cloud Run Direct IAP (`PROXY_IAP_AUDIENCE`).
+Cloud Run Direct IAP (`PROXY_IAP_AUDIENCE`) in either Google Cloud IAM mode
+(`PROXY_IAP_AUTH_MODE=iam`, default) or Identity Platform External Identities
+mode (`PROXY_IAP_AUTH_MODE=gcip`).
 
 Security invariants enforced here:
-- Strict audience syntax (`/projects/<NUMBER>/locations/<REGION>/services/<NAME>`).
+- Strict Cloud Run Direct IAP audience syntax
+  (`/projects/<NUMBER>/locations/<REGION>/services/<NAME>`).
 - Single-header enforcement (missing, duplicate, or comma-coalesced headers fail
   closed) and raw JWT byte/character cap (`<= 8192`) prior to base64 decoding.
 - Unverified header `alg` pinned strictly to `"ES256"` with a non-empty `kid`
@@ -16,10 +19,15 @@ Security invariants enforced here:
   key-rotation refresh. Malformed or failed refreshes never overwrite a valid
   cached keyset; cold-start failures with zero usable keys raise
   `IapCertUnavailableError` (`503`).
-- Claim validation requiring `iss == "https://cloud.google.com/iap"`, exact
-  string `aud`, finite numeric `iat`/`exp` (plus optional `nbf`), and non-empty
-  printable `sub` and `email`. Only `sub` is exposed on `IapPrincipal` so email
-  addresses and raw JWTs are never retained in session bindings or logs.
+- Mutual fail-closed isolation between `iam` and `gcip` modes:
+  - `iam` mode unconditionally rejects any JWT carrying a `gcip` claim, a
+    non-GAIA `identity_source`, or a `securetoken.google.com/` identity prefix.
+  - `gcip` mode unconditionally rejects Google IAM assertions and requires a
+    valid `gcip` claim, exact case-sensitive `securetoken.google.com/<project>/<tenant>:`
+    prefixes, strict boolean `email_verified is True`, allowed `sign_in_provider`,
+    and deny-first exact-email / domain allowlist authorization.
+- Only `sub` is exposed on `IapPrincipal` so email addresses and raw JWTs are
+  never retained in session bindings, error messages, or logs.
 """
 from __future__ import annotations
 
@@ -27,11 +35,12 @@ import asyncio
 import json
 import logging
 import math
+import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from google.auth import exceptions as google_exceptions
 from google.auth import jwt as google_jwt
@@ -46,8 +55,10 @@ IAP_JWT_HEADER = "x-goog-iap-jwt-assertion"
 IAP_JWT_HEADER_BYTES = b"x-goog-iap-jwt-assertion"
 IAP_ISSUER = "https://cloud.google.com/iap"
 IAP_PUBLIC_KEY_URL = "https://www.gstatic.com/iap/verify/public_key"
+GCIP_IDENTITY_PREFIX = "securetoken.google.com/"
 
 MAX_IAP_JWT_LENGTH = 8192
+MAX_GCIP_CLAIM_BYTES = 8192
 MAX_CERT_RESPONSE_BYTES = 256 * 1024
 CERT_FETCH_TIMEOUT_SECONDS = 5
 DEFAULT_CLOCK_SKEW_SECONDS = 30
@@ -56,13 +67,63 @@ DEFAULT_CERT_CACHE_TTL_SECONDS = 3600.0
 DEFAULT_CERT_REFRESH_MIN_INTERVAL_SECONDS = 30.0
 DEFAULT_MAX_CERT_STALE_SECONDS = 86400.0
 
+IapAuthMode = Literal["iam", "gcip"]
+ALLOWED_GCIP_PROVIDERS: frozenset[str] = frozenset({"password", "google.com"})
+GCIP_ENV_VARS: tuple[str, ...] = (
+    "PROXY_IAP_GCIP_PROJECT_ID",
+    "PROXY_IAP_GCIP_TENANT_ID",
+    "PROXY_IAP_ALLOWED_EMAILS",
+    "PROXY_IAP_ALLOWED_DOMAINS",
+    "PROXY_IAP_DENIED_EMAILS",
+    "PROXY_IAP_ALLOWED_PROVIDERS",
+)
+
 _IAP_AUDIENCE_RE = re.compile(
     r"\A/projects/[0-9]+/locations/[a-z0-9-]+/services/[a-z0-9-]+\Z"
 )
+_GCP_PROJECT_ID_RE = re.compile(
+    r"\A(?:[a-z0-9.-]+:)?[a-z][a-z0-9-]{4,28}[a-z0-9]\Z"
+)
+_GCIP_TENANT_ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
+_LOCAL_PART_RE = re.compile(
+    r"\A[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*\Z"
+)
+_DOMAIN_RE = re.compile(
+    r"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+\Z"
+)
+MAX_EMAIL_LENGTH = 254
+MAX_EMAIL_LOCAL_LENGTH = 64
+MAX_DOMAIN_LENGTH = 253
+
+
+def is_valid_domain(value: str) -> bool:
+    """Validate a bounded bare DNS domain name (no wildcards or leading/trailing dots)."""
+    if not value or len(value) > MAX_DOMAIN_LENGTH or "*" in value or "@" in value:
+        return False
+    return bool(_DOMAIN_RE.fullmatch(value))
+
+
+def is_valid_email(value: str) -> bool:
+    """Validate a bounded dot-atom email address (no leading/trailing/consecutive dots)."""
+    if not value or len(value) > MAX_EMAIL_LENGTH or "*" in value:
+        return False
+    if value.count("@") != 1:
+        return False
+    local, domain = value.split("@", 1)
+    if not local or len(local) > MAX_EMAIL_LOCAL_LENGTH:
+        return False
+    if not _LOCAL_PART_RE.fullmatch(local):
+        return False
+    return is_valid_domain(domain)
 
 
 class IapAuthError(Exception):
-    """Raised when an IAP assertion header is missing, malformed, or invalid."""
+    """Raised when an IAP assertion header is missing, malformed, or unauthenticated."""
+
+
+class IapForbiddenError(Exception):
+    """Raised when a verified GCIP IAP assertion fails application authorization."""
 
 
 class IapCertUnavailableError(Exception):
@@ -74,6 +135,36 @@ class IapPrincipal:
     """Verified Cloud Run IAP caller identity exposing strictly the subject ID."""
 
     sub: str
+
+
+@dataclass(frozen=True, slots=True)
+class IapGcipPolicy:
+    """Fail-closed Identity Platform (GCIP) authorization policy for IAP JWTs."""
+
+    project_id: str
+    tenant_id: str
+    allowed_emails: frozenset[str] = frozenset()
+    allowed_domains: frozenset[str] = frozenset()
+    denied_emails: frozenset[str] = frozenset()
+    allowed_providers: frozenset[str] = ALLOWED_GCIP_PROVIDERS
+
+    def __post_init__(self) -> None:
+        if not _GCP_PROJECT_ID_RE.fullmatch(self.project_id):
+            raise ValueError("Invalid PROXY_IAP_GCIP_PROJECT_ID")
+        if not _GCIP_TENANT_ID_RE.fullmatch(self.tenant_id):
+            raise ValueError("Invalid PROXY_IAP_GCIP_TENANT_ID")
+        if not (self.allowed_emails or self.allowed_domains):
+            raise ValueError(
+                "GCIP mode requires at least one entry in "
+                "PROXY_IAP_ALLOWED_EMAILS or PROXY_IAP_ALLOWED_DOMAINS"
+            )
+        if not self.allowed_providers or not self.allowed_providers.issubset(
+            ALLOWED_GCIP_PROVIDERS
+        ):
+            raise ValueError(
+                "PROXY_IAP_ALLOWED_PROVIDERS must be a non-empty subset of "
+                "password,google.com"
+            )
 
 
 CertFetcher = Callable[[], Awaitable[Mapping[str, str]]]
@@ -101,6 +192,133 @@ def parse_iap_audiences(raw: str | None) -> tuple[str, ...]:
             )
         validated.append(candidate)
     return tuple(dict.fromkeys(validated))
+
+
+def parse_iap_auth_mode(raw: str | None) -> IapAuthMode:
+    """Parse `PROXY_IAP_AUTH_MODE`, defaulting to `"iam"` when unset or empty."""
+    if raw is None or raw == "":
+        return "iam"
+    if "\r" in raw or "\n" in raw:
+        raise ValueError("PROXY_IAP_AUTH_MODE must not contain control characters")
+    normalized = raw.strip().lower()
+    if normalized == "iam":
+        return "iam"
+    if normalized == "gcip":
+        return "gcip"
+    raise ValueError("Invalid PROXY_IAP_AUTH_MODE; expected 'iam' or 'gcip'")
+
+
+def _parse_email_csv(raw: str | None, env_name: str) -> frozenset[str]:
+    """Parse a comma-separated list of normalized email addresses."""
+    if raw is None or raw == "":
+        return frozenset()
+    if "\r" in raw or "\n" in raw:
+        raise ValueError(f"{env_name} must not contain control characters")
+    parsed: set[str] = set()
+    for part in raw.split(","):
+        candidate = part.strip().lower()
+        if not is_valid_email(candidate):
+            raise ValueError(f"Invalid email entry in {env_name}")
+        parsed.add(candidate)
+    return frozenset(parsed)
+
+
+def _parse_domain_csv(raw: str | None, env_name: str) -> frozenset[str]:
+    """Parse a comma-separated list of normalized bare DNS domain names."""
+    if raw is None or raw == "":
+        return frozenset()
+    if "\r" in raw or "\n" in raw:
+        raise ValueError(f"{env_name} must not contain control characters")
+    parsed: set[str] = set()
+    for part in raw.split(","):
+        candidate = part.strip().lower()
+        if not is_valid_domain(candidate):
+            raise ValueError(f"Invalid domain entry in {env_name}")
+        parsed.add(candidate)
+    return frozenset(parsed)
+
+
+def _parse_provider_csv(raw: str | None) -> frozenset[str]:
+    """Parse allowed Identity Platform sign-in providers.
+
+    Defaults to all supported providers only when the variable is omitted
+    (`None`). An explicitly set empty or whitespace-only value fails closed.
+    """
+    if raw is None:
+        return ALLOWED_GCIP_PROVIDERS
+    if "\r" in raw or "\n" in raw:
+        raise ValueError(
+            "PROXY_IAP_ALLOWED_PROVIDERS must not contain control characters"
+        )
+    if not raw.strip():
+        raise ValueError(
+            "PROXY_IAP_ALLOWED_PROVIDERS must not be empty when explicitly set"
+        )
+    parsed: set[str] = set()
+    for part in raw.split(","):
+        candidate = part.strip().lower()
+        if not candidate or candidate not in ALLOWED_GCIP_PROVIDERS:
+            raise ValueError(
+                "Invalid PROXY_IAP_ALLOWED_PROVIDERS entry; expected 'password' or 'google.com'"
+            )
+        parsed.add(candidate)
+    return frozenset(parsed)
+
+
+def parse_gcip_policy_from_env(
+    environ: Mapping[str, str] | None = None,
+) -> tuple[IapAuthMode, IapGcipPolicy | None]:
+    """Resolve and strictly validate `(auth_mode, gcip_policy)` from environment.
+
+    In `"iam"` mode, rejects any non-empty GCIP env var to prevent silent
+    misconfiguration. In `"gcip"` mode, validates project ID, exact-case tenant
+    ID, positive email/domain allowlists, optional email denylist, and allowed
+    providers.
+    """
+    env = os.environ if environ is None else environ
+    mode = parse_iap_auth_mode(env.get("PROXY_IAP_AUTH_MODE"))
+    if mode == "iam":
+        for var_name in GCIP_ENV_VARS:
+            raw_val = env.get(var_name)
+            if raw_val is not None and raw_val != "":
+                raise ValueError(
+                    f"{var_name} must not be set when PROXY_IAP_AUTH_MODE=iam"
+                )
+        return "iam", None
+
+    raw_project = env.get("PROXY_IAP_GCIP_PROJECT_ID", "")
+    raw_tenant = env.get("PROXY_IAP_GCIP_TENANT_ID", "")
+    if "\r" in raw_project or "\n" in raw_project:
+        raise ValueError(
+            "PROXY_IAP_GCIP_PROJECT_ID must not contain control characters"
+        )
+    if "\r" in raw_tenant or "\n" in raw_tenant:
+        raise ValueError(
+            "PROXY_IAP_GCIP_TENANT_ID must not contain control characters"
+        )
+
+    project_id = raw_project.strip()
+    tenant_id = raw_tenant.strip()
+    allowed_emails = _parse_email_csv(
+        env.get("PROXY_IAP_ALLOWED_EMAILS"), "PROXY_IAP_ALLOWED_EMAILS"
+    )
+    allowed_domains = _parse_domain_csv(
+        env.get("PROXY_IAP_ALLOWED_DOMAINS"), "PROXY_IAP_ALLOWED_DOMAINS"
+    )
+    denied_emails = _parse_email_csv(
+        env.get("PROXY_IAP_DENIED_EMAILS"), "PROXY_IAP_DENIED_EMAILS"
+    )
+    allowed_providers = _parse_provider_csv(env.get("PROXY_IAP_ALLOWED_PROVIDERS"))
+
+    policy = IapGcipPolicy(
+        project_id=project_id,
+        tenant_id=tenant_id,
+        allowed_emails=allowed_emails,
+        allowed_domains=allowed_domains,
+        denied_emails=denied_emails,
+        allowed_providers=allowed_providers,
+    )
+    return "gcip", policy
 
 
 def extract_iap_jwt_from_scope(scope: Scope) -> str:
@@ -158,11 +376,11 @@ def _fetch_iap_certs_sync(
     except Exception as exc:
         raise IapCertUnavailableError("failed to fetch IAP public keys") from exc
 
-    status = getattr(response, "status", None)
+    status = response.status
     if status != 200:
         raise IapCertUnavailableError(f"IAP public key endpoint returned HTTP {status}")
 
-    data = getattr(response, "data", b"")
+    data = response.data
     if isinstance(data, str):
         raw_bytes = data.encode("utf-8")
     elif isinstance(data, bytes):
@@ -192,6 +410,133 @@ def _validate_timestamp_claim(value: Any, claim_name: str) -> float:
     if not math.isfinite(as_float):
         raise IapAuthError(f"non-finite {claim_name} claim")
     return as_float
+
+
+def _decode_gcip_claim(raw_gcip: Any) -> Mapping[str, Any]:
+    """Decode the IAP `gcip` claim from either a JSON object or JSON-object string."""
+    if isinstance(raw_gcip, Mapping):
+        if not raw_gcip:
+            raise IapAuthError("empty GCIP claim object")
+        return raw_gcip
+    if isinstance(raw_gcip, str):
+        try:
+            raw_bytes = raw_gcip.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise IapAuthError("invalid encoding in GCIP claim string") from exc
+        if not raw_bytes or len(raw_bytes) > MAX_GCIP_CLAIM_BYTES:
+            raise IapAuthError("GCIP claim string empty or oversized")
+        try:
+            decoded = json.loads(raw_gcip)
+        except (json.JSONDecodeError, ValueError, RecursionError) as exc:
+            raise IapAuthError("malformed JSON in GCIP claim string") from exc
+        if not isinstance(decoded, dict) or not decoded:
+            raise IapAuthError("GCIP claim string must decode to a non-empty JSON object")
+        return decoded
+    raise IapAuthError("invalid GCIP claim type")
+
+
+def _validate_iam_mode_claims(
+    payload: Mapping[str, Any],
+    sub: str,
+    email: str,
+) -> None:
+    """Reject Identity Platform (GCIP) assertions when running in Cloud IAM mode."""
+    if "gcip" in payload:
+        raise IapAuthError("GCIP claim is not permitted in iam auth mode")
+
+    if "identity_source" in payload:
+        identity_source = payload["identity_source"]
+        if (
+            not isinstance(identity_source, str)
+            or identity_source.strip().lower() not in ("", "gaia")
+        ):
+            raise IapAuthError("unsupported identity_source in iam auth mode")
+
+    if sub.lower().startswith(GCIP_IDENTITY_PREFIX) or email.lower().startswith(
+        GCIP_IDENTITY_PREFIX
+    ):
+        raise IapAuthError("GCIP identity prefix is not permitted in iam auth mode")
+
+
+def _validate_gcip_mode_claims(
+    payload: Mapping[str, Any],
+    sub: str,
+    email: str,
+    policy: IapGcipPolicy,
+) -> None:
+    """Enforce strict tenant, provider, email verification, and allowlist rules."""
+    if "identity_source" in payload:
+        identity_source = payload["identity_source"]
+        if (
+            not isinstance(identity_source, str)
+            or identity_source.strip().lower() != "gcip"
+        ):
+            raise IapAuthError("unsupported identity_source in gcip auth mode")
+
+    if "gcip" not in payload:
+        raise IapAuthError("missing GCIP claim in gcip auth mode")
+
+    if not sub.startswith(GCIP_IDENTITY_PREFIX) or not email.startswith(
+        GCIP_IDENTITY_PREFIX
+    ):
+        raise IapAuthError("non-GCIP identity prefix in gcip auth mode")
+
+    gcip = _decode_gcip_claim(payload["gcip"])
+
+    # Compare the case-sensitive `securetoken.google.com/<project>/<tenant>:`
+    # prefix exactly before normalizing only the email portion after `:`.
+    expected_prefix = (
+        f"{GCIP_IDENTITY_PREFIX}{policy.project_id}/{policy.tenant_id}:"
+    )
+    if not sub.startswith(expected_prefix):
+        raise IapForbiddenError("GCIP subject prefix does not match configured tenant")
+    uid_suffix = sub[len(expected_prefix) :]
+    if not uid_suffix.strip():
+        raise IapAuthError("GCIP subject missing user identifier suffix")
+
+    if "sub" in gcip:
+        gcip_sub = gcip["sub"]
+        if not isinstance(gcip_sub, str) or gcip_sub != uid_suffix:
+            raise IapForbiddenError("GCIP claim subject does not match IAP subject")
+
+    if not email.startswith(expected_prefix):
+        raise IapForbiddenError("GCIP email prefix does not match configured tenant")
+    raw_email = email[len(expected_prefix) :].strip()
+    if not is_valid_email(raw_email):
+        raise IapAuthError("malformed email in GCIP assertion")
+
+    firebase = gcip.get("firebase")
+    if not isinstance(firebase, Mapping):
+        raise IapAuthError("missing or invalid firebase object in GCIP claim")
+
+    token_tenant = firebase.get("tenant")
+    if not isinstance(token_tenant, str) or token_tenant != policy.tenant_id:
+        raise IapForbiddenError("GCIP firebase tenant does not match configured tenant")
+
+    provider = firebase.get("sign_in_provider")
+    if not isinstance(provider, str) or provider not in policy.allowed_providers:
+        raise IapForbiddenError("GCIP sign-in provider is not permitted")
+
+    if gcip.get("email_verified") is not True:
+        raise IapForbiddenError("GCIP email address is not verified")
+
+    gcip_email = gcip.get("email")
+    if not isinstance(gcip_email, str) or not is_valid_email(gcip_email.strip()):
+        raise IapAuthError("missing or malformed email in GCIP claim")
+
+    normalized_email = raw_email.lower()
+    if gcip_email.strip().lower() != normalized_email:
+        raise IapForbiddenError("GCIP claim email does not match IAP email")
+
+    if normalized_email in policy.denied_emails:
+        raise IapForbiddenError("caller is explicitly denied")
+
+    email_domain = normalized_email.rsplit("@", 1)[1]
+    if (
+        normalized_email not in policy.allowed_emails
+        and email_domain not in policy.allowed_domains
+    ):
+        raise IapForbiddenError("caller is not authorized by email or domain allowlist")
 
 
 class IapVerifier:
@@ -308,8 +653,15 @@ class IapVerifier:
         self,
         raw_token: str,
         allowed_audiences: Sequence[str],
+        *,
+        auth_mode: IapAuthMode = "iam",
+        gcip_policy: IapGcipPolicy | None = None,
     ) -> IapPrincipal:
-        """Cryptographically verify an IAP ES256 JWT against `allowed_audiences`."""
+        """Cryptographically verify an IAP ES256 JWT and enforce mode isolation."""
+        if auth_mode == "iam" and gcip_policy is not None:
+            raise IapAuthError("GCIP policy must not be provided in iam auth mode")
+        if auth_mode == "gcip" and gcip_policy is None:
+            raise IapAuthError("GCIP policy is required in gcip auth mode")
         if not allowed_audiences:
             raise IapAuthError("no IAP audiences configured")
         if (
@@ -399,4 +751,16 @@ class IapVerifier:
         ):
             raise IapAuthError("missing or invalid IAP JWT email")
 
-        return IapPrincipal(sub=sub.strip())
+        normalized_sub = sub.strip()
+        normalized_email = email.strip()
+
+        if auth_mode == "iam":
+            _validate_iam_mode_claims(payload, normalized_sub, normalized_email)
+        else:
+            if gcip_policy is None:
+                raise IapAuthError("GCIP policy is required in gcip auth mode")
+            _validate_gcip_mode_claims(
+                payload, normalized_sub, normalized_email, gcip_policy
+            )
+
+        return IapPrincipal(sub=normalized_sub)

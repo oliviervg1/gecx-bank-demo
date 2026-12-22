@@ -4,6 +4,7 @@ import { useBankingViewState } from '../agent/BankingViewStateProvider'
 import { useAuthSessionOptional } from '../auth/AuthProvider'
 import { ConciergePill } from '../components/ConciergePill'
 import { HeaderBar } from '../components/HeaderBar'
+import { IapSignOutLink } from '../components/IapSignOutLink'
 import { PhoneFrame } from '../components/PhoneFrame'
 import { TabBar } from '../components/TabBar'
 import { PAGE_TITLES, usePage } from '../pages/PageProvider'
@@ -142,14 +143,18 @@ export function WorkbenchLayout({ bankingContent }: Props) {
               ))}
             </select>
           </div>
-          <button
-            type="button"
-            onClick={() => setViewMode('split')}
-            className="min-h-9 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-brand-border-strong text-brand-green font-semibold hover:bg-[#faf9f6]"
-          >
-            <Columns2 size={14} aria-hidden="true" />
-            <span>Desktop View</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setViewMode('split')}
+              className="min-h-9 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-brand-border-strong text-brand-green font-semibold hover:bg-[#faf9f6]"
+            >
+              <Columns2 size={14} aria-hidden="true" />
+              <span>Desktop View</span>
+            </button>
+            {/* Hosted IAP sign-out lives once in the persistent outer mobile control bar so it stays visible even when PhoneFrame shows the mock SignedOutScreen. */}
+            <IapSignOutLink />
+          </div>
         </nav>
 
         <PhoneFrame
@@ -252,7 +257,7 @@ export function WorkbenchLayout({ bankingContent }: Props) {
           })}
         </div>
 
-        {/* Right: Discreet Mobile View Toggle + Responsive Chat Toggle + Voice Button */}
+        {/* Right: Discreet Mobile View Toggle + IAP Sign Out + Responsive Chat Toggle + Voice Button */}
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -262,6 +267,8 @@ export function WorkbenchLayout({ bankingContent }: Props) {
             <Smartphone size={14} aria-hidden="true" />
             <span>Mobile View</span>
           </button>
+
+          <IapSignOutLink />
 
           {!signedOut && (
             <>

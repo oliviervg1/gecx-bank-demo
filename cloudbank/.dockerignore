@@ -28,6 +28,8 @@ service-account*.json
 **/*credentials*.json
 gha-creds-*.json
 **/gha-creds-*.json
+*.gcip-state.json
+**/*.gcip-state.json
 secrets/
 **/secrets/
 
@@ -80,7 +82,8 @@ web/test-results/
 npm-debug.log*
 **/npm-debug.log*
 
-# Non-containerized CXAS bundle, evaluations, CLI scripts, and offline pytest suites
+# Non-containerized CXAS bundle, evaluations, CLI scripts, Hosting auth UI, and offline pytest suites
+/auth_ui/
 /cxas_app/
 /cxas_shared/
 /evals/

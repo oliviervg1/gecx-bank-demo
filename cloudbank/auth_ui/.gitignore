@@ -1,0 +1,6 @@
+dist/
+dist-ci/
+dist-ci-password-only/
+firebase.json
+.firebaserc
+.firebase/

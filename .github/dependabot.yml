@@ -1,5 +1,5 @@
-# Keeps all four dependency surfaces current (/cloudbank/web, /cloudbank,
-# /cloudbank/proxy, and GitHub Actions).
+# Keeps all five dependency surfaces current (/cloudbank/web, /cloudbank/auth_ui,
+# /cloudbank, /cloudbank/proxy, and GitHub Actions).
 #
 # Updates are grouped so a quiet week produces a single PR per ecosystem rather
 # than one per transitive package, and minor/patch bumps are separated from
@@ -30,6 +30,30 @@ updates:
       # Keep @types/node major aligned with cloudbank/web/.nvmrc (22) and
       # cloudbank/Dockerfile (node:22-slim) so TypeScript does not accept APIs
       # absent from the pinned Node 22 runtime.
+      - dependency-name: "@types/node"
+        update-types: [version-update:semver-major]
+
+  - package-ecosystem: npm
+    directory: /cloudbank/auth_ui
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      vite:
+        patterns: ["vite", "@vitejs/*", "vitest", "@vitest/*"]
+      eslint:
+        patterns: ["eslint", "@eslint/*", "eslint-plugin-*", "typescript-eslint", "globals", "typescript"]
+      auth-ui-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      # cloudbank/auth_ui pins firebase@^13.5.1 via npm overrides over
+      # gcip-iap@2.0.1's legacy peer range so npm audit stays clean; gate
+      # semver-major bumps so Firebase major upgrades are tested against gcip-iap E2E.
+      - dependency-name: firebase
+        update-types: [version-update:semver-major]
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
       - dependency-name: "@types/node"
         update-types: [version-update:semver-major]
 

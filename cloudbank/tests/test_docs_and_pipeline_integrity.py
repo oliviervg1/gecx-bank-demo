@@ -72,6 +72,8 @@ _EXCLUDED_CORPUS_DIRS = frozenset(
         "node_modules",
         ".venv",
         "dist",
+        "dist-ci",
+        "dist-ci-password-only",
         "__pycache__",
         ".pytest_cache",
         "coverage",
@@ -189,6 +191,8 @@ def test_docs_backticked_identifiers_and_links_exist_in_non_test_codebase() -> N
     proxy_tests_dir = CLOUDBANK_ROOT / "proxy" / "tests"
     web_tests_dir = CLOUDBANK_ROOT / "web" / "src" / "__tests__"
     web_e2e_dir = CLOUDBANK_ROOT / "web" / "e2e"
+    auth_ui_tests_dir = CLOUDBANK_ROOT / "auth_ui" / "src" / "__tests__"
+    auth_ui_e2e_dir = CLOUDBANK_ROOT / "auth_ui" / "e2e"
 
     code_chunks: list[str] = []
     for path in REPO_ROOT.rglob("*"):
@@ -203,6 +207,8 @@ def test_docs_backticked_identifiers_and_links_exist_in_non_test_codebase() -> N
             or path.is_relative_to(proxy_tests_dir)
             or path.is_relative_to(web_tests_dir)
             or path.is_relative_to(web_e2e_dir)
+            or path.is_relative_to(auth_ui_tests_dir)
+            or path.is_relative_to(auth_ui_e2e_dir)
             or path.is_relative_to(DOCS_DIR)
             or path.suffix == ".md"
         ):
@@ -212,6 +218,7 @@ def test_docs_backticked_identifiers_and_links_exist_in_non_test_codebase() -> N
             ".ts",
             ".tsx",
             ".js",
+            ".mjs",
             ".json",
             ".yaml",
             ".yml",
@@ -228,6 +235,7 @@ def test_docs_backticked_identifiers_and_links_exist_in_non_test_codebase() -> N
         REPO_ROOT / "README.md",
         CLOUDBANK_ROOT / "README.md",
         CLOUDBANK_ROOT / "proxy" / "README.md",
+        CLOUDBANK_ROOT / "auth_ui" / "README.md",
         *sorted(DOCS_DIR.rglob("*.md")),
     ]
 
@@ -469,7 +477,10 @@ def test_documented_proxy_ports_match_vite_and_proxy_defaults() -> None:
     assert default_port == "8765"
 
     vite_cfg = (CLOUDBANK_ROOT / "web" / "vite.config.ts").read_text(encoding="utf-8")
-    assert f"ws://127.0.0.1:{default_port}" in vite_cfg
+    proxy_target_ts = (CLOUDBANK_ROOT / "web" / "src" / "proxyTarget.ts").read_text(
+        encoding="utf-8"
+    )
+    assert f"ws://127.0.0.1:{default_port}" in proxy_target_ts
     assert "VITE_PROXY_TARGET" in vite_cfg
 
     doc_paths = (
@@ -597,6 +608,8 @@ def test_dockerfile_and_ignore_files_preserve_layout_and_exclude_secrets() -> No
             "web/src/credentials-dev.json",
             "gha-creds-prod.json",
             "proxy/gha-creds-prod.json",
+            "deploy.gcip-state.json",
+            "nested/backup.gcip-state.json",
             "private.pem",
             "proxy/src/private.pem",
             "proxy/tls.key",
@@ -615,6 +628,12 @@ def test_dockerfile_and_ignore_files_preserve_layout_and_exclude_secrets() -> No
             "node_modules/",
             "web/node_modules/",
             "web/dist/",
+            "auth_ui/",
+            "auth_ui/package.json",
+            "auth_ui/dist/",
+            "auth_ui/dist-ci/",
+            "auth_ui/firebase.json",
+            "auth_ui/.firebaserc",
             "cxas_app/",
             "evals/",
             "tests/",
@@ -749,20 +768,51 @@ def test_deploy_cloud_run_sh_guards_confirmation_env_yaml_and_two_step_url_lock(
         "    if a.startswith('--env-vars-file='):\n"
         "        idx = len(list(env_dir.iterdir()))\n"
         "        shutil.copyfile(a.split('=', 1)[1], env_dir / f'env_{idx}.yaml')\n"
+        "def _svc_json(rev_num, image_uri):\n"
+        "    rev = f'cloudbank-0000{rev_num}'\n"
+        "    urls = json.loads(os.environ.get('FAKE_CLOUD_RUN_URLS', '[]'))\n"
+        "    return {\n"
+        "        'metadata': {\n"
+        "            'name': 'cloudbank',\n"
+        "            'generation': int(rev_num),\n"
+        "            'annotations': {'run.googleapis.com/urls': json.dumps(urls)},\n"
+        "        },\n"
+        "        'spec': {\n"
+        "            'template': {'spec': {'containers': [{'image': image_uri}]}},\n"
+        "            'traffic': [{'latestRevision': True, 'percent': 100}],\n"
+        "        },\n"
+        "        'status': {\n"
+        "            'url': urls[0] if urls else 'https://cloudbank-123456789012.europe-west1.run.app',\n"
+        "            'observedGeneration': int(rev_num),\n"
+        "            'latestReadyRevisionName': rev,\n"
+        "            'latestCreatedRevisionName': rev,\n"
+        "            'conditions': [{'type': 'Ready', 'status': 'True'}],\n"
+        "            'traffic': [{'revisionName': rev, 'percent': 100}],\n"
+        "        },\n"
+        "    }\n"
         "if args[:2] == ['projects', 'describe']:\n"
         "    print('123456789012')\n"
         "elif args[:3] == ['artifacts', 'repositories', 'describe']:\n"
         "    sys.exit(1)\n"
         "elif args[:2] == ['run', 'deploy']:\n"
-        "    marker.write_text('1', encoding='utf-8')\n"
+        "    img = next(a.split('=', 1)[1] for a in args if a.startswith('--image='))\n"
+        "    marker.write_text(json.dumps({'rev': 1, 'img': img}), encoding='utf-8')\n"
+        "    print(json.dumps(_svc_json(1, img)))\n"
+        "elif args[:3] == ['run', 'services', 'update']:\n"
+        "    cur = json.loads(marker.read_text(encoding='utf-8'))\n"
+        "    cur['rev'] += 1\n"
+        "    marker.write_text(json.dumps(cur), encoding='utf-8')\n"
+        "    print(json.dumps(_svc_json(cur['rev'], cur['img'])))\n"
         "elif args[:3] == ['run', 'services', 'describe']:\n"
         "    if not marker.exists():\n"
+        "        sys.stderr.write('ERROR: Cannot find service [cloudbank].\\n')\n"
         "        sys.exit(1)\n"
-        "    urls = json.loads(os.environ.get('FAKE_CLOUD_RUN_URLS', '[]'))\n"
-        "    print(json.dumps({\n"
-        "        'status': {'url': urls[0] if urls else 'https://cloudbank-123456789012.europe-west1.run.app'},\n"
-        "        'metadata': {'annotations': {'run.googleapis.com/urls': json.dumps(urls)}},\n"
-        "    }))\n"
+        "    cur = json.loads(marker.read_text(encoding='utf-8'))\n"
+        "    print(json.dumps(_svc_json(cur['rev'], cur['img'])))\n"
+        "elif args[:3] == ['run', 'services', 'get-iam-policy']:\n"
+        "    print(json.dumps({'bindings': []}))\n"
+        "elif args[:3] == ['iap', 'settings', 'get']:\n"
+        "    print(json.dumps({}))\n"
         "elif args[:3] == ['secrets', 'versions', 'access']:\n"
         "    print('super-secret-oauth-val', end='')\n"
         "elif args[:3] == ['iap', 'settings', 'set']:\n"
@@ -1054,6 +1104,7 @@ def test_deploy_cloud_run_sh_guards_confirmation_env_yaml_and_two_step_url_lock(
         "PROXY_MAX_SESSIONS_PER_USER": "2",
         "PROXY_MAX_SESSION_SECONDS": "3300",
         "PROXY_IAP_AUDIENCE": "/projects/123456789012/locations/europe-west1/services/cloudbank",
+        "PROXY_IAP_AUTH_MODE": "iam",
         "PROXY_ALLOWED_HOSTS": "cloudbank-123456789012.europe-west1.run.app,concierge.example.com",
         "PROXY_ALLOWED_ORIGINS": (
             "https://cloudbank-123456789012.europe-west1.run.app,"
@@ -1327,3 +1378,90 @@ def test_deploy_cloud_run_sh_guards_confirmation_env_yaml_and_two_step_url_lock(
         in key_only_deploy
     )
     assert not any(a.startswith("--set-secrets") for a in key_only_deploy)
+
+
+def test_auth_ui_ci_dependabot_and_makefile_coverage() -> None:
+    """Verify CI, Dependabot, .gitignore, and Makefile cover cloudbank/auth_ui cleanly."""
+    ci_cfg = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    jobs = ci_cfg["jobs"]
+    assert "auth-ui-check" in jobs
+    auth_job = jobs["auth-ui-check"]
+    assert auth_job["defaults"]["run"]["working-directory"] == "cloudbank/auth_ui"
+    step_cmd_lines = {
+        line.strip()
+        for step in auth_job["steps"]
+        for line in str(step.get("run", "")).splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    for expected_cmd in (
+        "npm ci",
+        "npm run typecheck",
+        "npm run lint",
+        "npm test",
+        "npm run build:ci",
+        "npm audit --audit-level=high",
+        "npx playwright install chromium",
+        "npm run test:e2e",
+    ):
+        assert expected_cmd in step_cmd_lines, f"auth-ui-check missing exact command {expected_cmd!r}"
+    for step in auth_job["steps"]:
+        uses = step.get("uses")
+        if uses:
+            assert re.search(r"@[0-9a-f]{40}\b", str(uses)), f"Unpinned action in auth-ui-check: {uses}"
+            if str(uses).startswith("actions/checkout@"):
+                assert step.get("with", {}).get("persist-credentials") is False
+
+    dependabot = yaml.safe_load((REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    auth_dep = next(
+        (u for u in dependabot["updates"] if u.get("directory") == "/cloudbank/auth_ui"),
+        None,
+    )
+    assert auth_dep is not None, "Missing /cloudbank/auth_ui entry in .github/dependabot.yml"
+    assert auth_dep["package-ecosystem"] == "npm"
+    ignore_by_dep = {
+        item["dependency-name"]: item.get("update-types")
+        for item in auth_dep.get("ignore", [])
+    }
+    for pkg_name in ("firebase", "typescript", "@types/node"):
+        assert ignore_by_dep.get(pkg_name) == ["version-update:semver-major"], (
+            f"Dependabot ignore for {pkg_name!r} must gate strictly semver-major"
+        )
+
+    gitignore_lines = {
+        line.strip()
+        for line in (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    for expected_ignore in (
+        ".firebase/",
+        ".firebaserc",
+        "cloudbank/auth_ui/firebase.json",
+        "cloudbank/auth_ui/dist-ci/",
+        "cloudbank/auth_ui/dist-ci-password-only/",
+        "*.gcip-state.json",
+    ):
+        assert expected_ignore in gitignore_lines
+
+    makefile_lines = (REPO_ROOT / "Makefile").read_text(encoding="utf-8").splitlines()
+    assert ".PHONY: help install lint test build e2e audit hygiene check" in makefile_lines
+    recipes: dict[str, list[str]] = {}
+    current_target: str | None = None
+    for line in makefile_lines:
+        m = re.match(r"^([a-zA-Z0-9_-]+):", line)
+        if m:
+            target_name = m.group(1)
+            current_target = target_name
+            recipes[target_name] = []
+        elif current_target is not None and line.startswith("\t"):
+            recipes[current_target].append(line.strip())
+        elif line and not line.startswith("#"):
+            current_target = None
+
+    assert "cd cloudbank/auth_ui && npm ci" in recipes["install"]
+    assert "cd cloudbank/auth_ui && npm run typecheck" in recipes["lint"]
+    assert "cd cloudbank/auth_ui && npm run lint" in recipes["lint"]
+    assert "cd cloudbank/auth_ui && npm test" in recipes["test"]
+    assert "cd cloudbank/auth_ui && npm run build:ci" in recipes["build"]
+    assert "cd cloudbank/auth_ui && npm run test:e2e" in recipes["e2e"]
+    assert "cd cloudbank/auth_ui && npm audit --audit-level=high" in recipes["audit"]
+    assert '"cloudbank/auth_ui/package-lock.json"' in "\n".join(makefile_lines)
