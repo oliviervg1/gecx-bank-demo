@@ -4,6 +4,16 @@ All notable changes to the Cloudbank Multi-Product Retail Banking Reference Appl
 
 ## [Unreleased] - 2026-12-22
 
+### Dependency Maintenance & Vite 8.4 Preview Lock E2E Compatibility
+
+- **Why:** Keep GitHub Actions and Python lockfiles current without bumping `uv.lock` past `revision = 3` (which breaks workstation `uv 0.11.x` installs), and unblock Vite 8.4 upgrades where Vite's new per-project command lock causes Playwright's secondary `vite preview` server in `e2e/cloudbank.spec.ts` to exit immediately on startup.
+- **Fix:**
+  - Updated `.github/workflows/ci.yml` pinned action SHAs (`astral-sh/setup-uv` `v10.3.3` -> `v10.4.2`, `actions/setup-node` `v7.1.0` -> `v7.2.0`), addressing Dependabot PR #44.
+  - Updated `cloudbank/uv.lock` (`google-auth` `2.62.2` -> `2.63.7`, `pyyaml` `6.0.3` -> `6.0.5`, `ruff` `0.17.6` -> `0.17.8`) and `cloudbank/proxy/uv.lock` (`fastapi` `0.165.0` -> `0.168.4`, `httpx` `0.28.1` -> `0.29.0`, `ruff` `0.17.6` -> `0.17.8`) at `revision = 3`, addressing Dependabot PRs #49 and #56.
+  - Passed distinct `--mode` values to Playwright's primary (`--mode e2e-preview` in `cloudbank/web/playwright.config.ts`) and token-only (`--mode e2e-token-preview` in `cloudbank/web/e2e/cloudbank.spec.ts`) `vite preview` invocations so Vite 8.4+'s `(command, root, configFile, mode)` command lock allows concurrent E2E preview servers while remaining compatible with Vite 8.3, and updated `waitForHttpReady` to fail fast with captured child `stderr` on early process exit.
+- **Test:** Verified `make check`, `make e2e` (9/9 web on Vite 8.3.8 + 3/3 `auth_ui`), and Python `pip-audit` locally, plus an empirical concurrent `vite preview` smoke test against Vite 8.4.0 confirming distinct `--mode` flags avoid Vite 8.4's command lock collision.
+- **Docs:** Updated `CHANGELOG.md`.
+
 ### Identity Platform External Identities + Cloud Run Direct IAP
 
 - **Why:** Allow invited external reviewers to access a hosted Cloudbank Cloud Run deployment behind Direct Identity-Aware Proxy (IAP) via Email/Password or Google Sign-In without binding external principals in Cloud IAM, while preserving mutual fail-closed isolation with Cloud IAM mode, zero-secret CLI handling, and strict single-origin browser security.
