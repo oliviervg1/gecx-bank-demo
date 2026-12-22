@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import re
 import secrets
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -103,6 +104,7 @@ _FORBIDDEN_PRIVATE_ARGV_FLAGS = frozenset(
     }
 )
 _PROTECTED_DEFAULT_DOMAINS = frozenset({"localhost", "127.0.0.1"})
+_NUMERIC_PROJECT_CONFIG_RE = re.compile(r"\Aprojects/[0-9]+/config\Z")
 
 
 def require_confirmation(
@@ -198,11 +200,29 @@ def _require_non_blank_path(raw: str, flag: str) -> Path:
     return Path(raw)
 
 
+def _matches_expected_resource_name(
+    actual_name: Any,
+    expected_resource_name: str,
+    *,
+    allow_numeric_project_config: bool,
+) -> bool:
+    """Check whether a resource ``name`` matches the expected resource (allowing numeric project config)."""
+    if actual_name == expected_resource_name:
+        return True
+    return (
+        allow_numeric_project_config
+        and isinstance(actual_name, str)
+        and bool(_NUMERIC_PROJECT_CONFIG_RE.fullmatch(actual_name))
+    )
+
+
 def _validate_existing_backup(
     backup_path: Path,
     *,
     expected_resource_name: str,
     label: str = "--backup-file",
+    allow_numeric_project_config: bool = False,
+    live_resource_name: str | None = None,
 ) -> None:
     """Validate that an existing backup file is ``0600``, valid JSON, and bound to this resource."""
     raw_text = read_private_file(
@@ -216,14 +236,39 @@ def _validate_existing_backup(
         raise GcipCliError(f"Existing {label} '{backup_path}' is empty or malformed JSON") from None
     if not isinstance(data, dict):
         raise GcipCliError(f"Existing {label} '{backup_path}' must contain a JSON object")
-    if "name" in data:
-        actual_name = data.get("name")
-    else:
-        actual_name = data.get("_backup_resource_name")
+    if "_backup_resource_name" in data:
+        bound_name = data.get("_backup_resource_name")
+        if bound_name != expected_resource_name:
+            raise GcipCliError(
+                f"Existing {label} '{backup_path}' is bound to resource '{bound_name}', "
+                f"not expected '{expected_resource_name}'"
+            )
+        if "name" in data and not _matches_expected_resource_name(
+            data.get("name"),
+            expected_resource_name,
+            allow_numeric_project_config=allow_numeric_project_config,
+        ):
+            raise GcipCliError(
+                f"Existing {label} '{backup_path}' has resource name '{data.get('name')}', "
+                f"which does not match expected '{expected_resource_name}'"
+            )
+        if live_resource_name is not None and "name" in data and data.get("name") != live_resource_name:
+            raise GcipCliError(
+                f"Existing {label} '{backup_path}' records resource name '{data.get('name')}', "
+                f"which does not match live project resource name '{live_resource_name}'"
+            )
+        return
+
+    actual_name = data.get("name")
     if actual_name != expected_resource_name:
         raise GcipCliError(
             f"Existing {label} '{backup_path}' is bound to resource '{actual_name}', "
             f"not expected '{expected_resource_name}'"
+        )
+    if live_resource_name is not None and actual_name != live_resource_name:
+        raise GcipCliError(
+            f"Existing {label} '{backup_path}' records resource name '{actual_name}', "
+            f"which does not match live project resource name '{live_resource_name}'"
         )
 
 
@@ -233,23 +278,33 @@ def _persist_backup_if_absent(
     *,
     expected_resource_name: str,
     label: str = "--backup-file",
+    allow_numeric_project_config: bool = False,
 ) -> None:
     """Validate an existing backup in place or write an initial resource-bound ``0600`` backup."""
+    live_name = str(payload["name"]) if "name" in payload else None
     if backup_path.exists():
         _validate_existing_backup(
             backup_path,
             expected_resource_name=expected_resource_name,
             label=label,
+            allow_numeric_project_config=allow_numeric_project_config,
+            live_resource_name=live_name,
         )
         return
     if "name" in payload:
         actual_name = payload.get("name")
-        if actual_name != expected_resource_name:
+        if not _matches_expected_resource_name(
+            actual_name,
+            expected_resource_name,
+            allow_numeric_project_config=allow_numeric_project_config,
+        ):
             raise GcipCliError(
                 f"API response resource name '{actual_name}' does not match expected "
                 f"'{expected_resource_name}'; refusing to write {label}"
             )
         bound_payload: dict[str, Any] = dict(payload)
+        if actual_name != expected_resource_name:
+            bound_payload = {"_backup_resource_name": expected_resource_name, **bound_payload}
     else:
         bound_payload = {"_backup_resource_name": expected_resource_name, **payload}
     write_private_json(
@@ -310,7 +365,12 @@ def _resolve_target_tenant_plan(
     display_name: str,
     existing_manifest: Mapping[str, Any],
 ) -> tuple[str | None, str]:
-    """Resolve explicit/manifest tenant ownership BEFORE any project mutation.
+    """Resolve explicit/manifest tenant ownership before tenant or domain mutations.
+
+    Requires ``multiTenant.allowTenants`` to already be enabled on ``project``
+    (Identity Toolkit v2 returns HTTP 400 ``INVALID_PROJECT_ID`` on
+    ``GET /tenants`` while multi-tenancy is disabled; ``cmd_ensure_tenant``
+    reads ``/config`` and enables ``allowTenants`` first when needed).
 
     Returns:
         Tuple of ``(existing_tenant_id_or_none, ownership)`` where ``ownership``
@@ -455,40 +515,79 @@ def cmd_ensure_tenant(client: GcpRestClient, args: argparse.Namespace) -> dict[s
         build_context_root=BUILD_CONTEXT_ROOT,
     )
 
-    # Validate existing backup & manifest & tenant ownership BEFORE any project config mutations
+    # Validate existing backup & manifest & project config BEFORE any mutations
     expected_config_name = f"projects/{project}/config"
     if backup_path.exists():
         _validate_existing_backup(
             backup_path,
             expected_resource_name=expected_config_name,
             label="--backup-file",
+            allow_numeric_project_config=True,
         )
     existing_manifest = _load_manifest(manifest_path, project)
-    target_tenant_id, ownership = _resolve_target_tenant_plan(
-        client,
-        project=project,
-        requested_tenant_id=args.tenant_id,
-        display_name=args.display_name,
-        existing_manifest=existing_manifest,
-    )
+
+    # Validate local tenant argument/manifest consistency before any API writes
+    manifest_tid = existing_manifest.get("tenant_id")
+    manifest_ownership = existing_manifest.get("tenant_ownership")
+    if args.tenant_id:
+        requested_tid = validate_tenant_id(args.tenant_id)
+        if manifest_tid and manifest_tid != requested_tid:
+            raise GcipCliError(
+                f"--tenant-id '{requested_tid}' conflicts with manifest tenant_id '{manifest_tid}'"
+            )
+    if manifest_tid and manifest_ownership not in ("created", "reused"):
+        raise GcipCliError(
+            "Manifest records tenant_id without valid tenant_ownership ('created' or 'reused')"
+        )
 
     initial_config = _get_project_config(client, project)
     _assert_no_duplicate_emails(initial_config)
-    _persist_backup_if_absent(
-        backup_path,
-        initial_config,
-        expected_resource_name=expected_config_name,
-        label="--backup-file",
-    )
 
     config_url = f"{IDENTITY_TOOLKIT_V2_BASE}/projects/{project}/config"
     multi_tenant = initial_config.get("multiTenant")
-    if not (isinstance(multi_tenant, Mapping) and multi_tenant.get("allowTenants") is True):
+    multi_tenant_enabled = (
+        isinstance(multi_tenant, Mapping) and multi_tenant.get("allowTenants") is True
+    )
+
+    # Identity Toolkit v2 returns HTTP 400 INVALID_PROJECT_ID on GET /tenants while
+    # multiTenant.allowTenants is false. When multi-tenancy is already enabled, resolve
+    # tenant ownership before any writes; otherwise back up and enable allowTenants first,
+    # then resolve tenant ownership before modifying authorizedDomains or creating tenants.
+    if multi_tenant_enabled:
+        target_tenant_id, ownership = _resolve_target_tenant_plan(
+            client,
+            project=project,
+            requested_tenant_id=args.tenant_id,
+            display_name=args.display_name,
+            existing_manifest=existing_manifest,
+        )
+        _persist_backup_if_absent(
+            backup_path,
+            initial_config,
+            expected_resource_name=expected_config_name,
+            label="--backup-file",
+            allow_numeric_project_config=True,
+        )
+    else:
+        _persist_backup_if_absent(
+            backup_path,
+            initial_config,
+            expected_resource_name=expected_config_name,
+            label="--backup-file",
+            allow_numeric_project_config=True,
+        )
         client.request_json(
             "PATCH",
             config_url,
             params={"updateMask": "multiTenant.allowTenants"},
             json_body={"multiTenant": {"allowTenants": True}},
+        )
+        target_tenant_id, ownership = _resolve_target_tenant_plan(
+            client,
+            project=project,
+            requested_tenant_id=args.tenant_id,
+            display_name=args.display_name,
+            existing_manifest=existing_manifest,
         )
 
     manifest_state: dict[str, Any] = {
@@ -563,6 +662,17 @@ def cmd_ensure_tenant(client: GcpRestClient, args: argparse.Namespace) -> dict[s
         "backup_file": str(backup_path),
         "manifest_file": str(manifest_path),
     }
+
+
+def cmd_list_authorized_domains(
+    client: GcpRestClient,
+    args: argparse.Namespace,
+) -> dict[str, Any]:
+    """Read and return current live Identity Platform ``authorizedDomains``."""
+    project = validate_project_id(args.project)
+    config = _get_project_config(client, project)
+    domains = [str(d) for d in config.get("authorizedDomains", [])]
+    return {"project": project, "authorized_domains": domains}
 
 
 def cmd_remove_authorized_domains(
@@ -1378,6 +1488,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ensure.add_argument("--backup-file", required=True, help="Path for 0600 initial project config backup.")
     p_ensure.add_argument("--manifest-file", required=True, help="Path for 0600 deployment delta manifest.")
 
+    p_list_dom = sub.add_parser(
+        "list-authorized-domains", help="List current Identity Platform authorizedDomains."
+    )
+    p_list_dom.add_argument("--project", required=True, help="GCP project ID.")
+
     p_rem_dom = sub.add_parser("remove-authorized-domains", help="Remove only deployment-added authorized domains.")
     p_rem_dom.add_argument("--project", required=True, help="GCP project ID.")
     p_rem_dom.add_argument("--manifest-file", help="Path to 0600 deployment delta manifest.")
@@ -1483,6 +1598,7 @@ def run_cli(
 
     handlers: dict[str, Callable[[], dict[str, Any]]] = {
         "ensure-tenant": lambda: cmd_ensure_tenant(rest_client, args),
+        "list-authorized-domains": lambda: cmd_list_authorized_domains(rest_client, args),
         "remove-authorized-domains": lambda: cmd_remove_authorized_domains(
             rest_client, args, stdin_stream=stdin_stream
         ),

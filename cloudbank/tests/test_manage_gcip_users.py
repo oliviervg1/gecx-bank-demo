@@ -138,7 +138,8 @@ def test_ensure_tenant_journals_delta_survives_tenant_failure_and_preserves_conc
     fail_tenant_create = True
     state: dict[str, Any] = {
         "config": {
-            "name": f"projects/{project}/config",
+            # Real Identity Toolkit v2 GET /v2/projects/{project_id}/config returns numeric project number
+            "name": "projects/123456789012/config",
             "multiTenant": {"allowTenants": False},
             "signIn": {"allowDuplicateEmails": False},
             "authorizedDomains": ["localhost", "existing-site.web.app"],
@@ -169,6 +170,11 @@ def test_ensure_tenant_journals_delta_survives_tenant_failure_and_preserves_conc
                 return _FakeResponse(200, json.loads(json.dumps(state["config"])))
 
         if req.url == f"https://identitytoolkit.googleapis.com/v2/projects/{project}/tenants":
+            if not state["config"].get("multiTenant", {}).get("allowTenants", False):
+                return _FakeResponse(
+                    400,
+                    {"error": {"status": "INVALID_ARGUMENT", "message": "INVALID_PROJECT_ID"}},
+                )
             if req.method == "GET":
                 return _FakeResponse(200, {"tenants": list(state["tenants"].values())})
             if req.method == "POST":
@@ -228,6 +234,54 @@ def test_ensure_tenant_journals_delta_survives_tenant_failure_and_preserves_conc
     assert result["tenant_id"] == "cloudbank-Ext-AbC12"
     assert result["tenant_ownership"] == "created"
     assert backup_file.read_bytes() == initial_backup_bytes
+
+    # Numeric-project backup must still reject reuse against a different project ID
+    with pytest.raises(gcip_common.GcipCliError, match="bound to resource"):
+        gcip.run_cli(
+            [
+                "ensure-tenant",
+                "--project",
+                "other-bank-proj",
+                "--authorized-domains",
+                "auth-site.web.app",
+                "--backup-file",
+                str(backup_file),
+                "--manifest-file",
+                str(tmp_path / "other-manifest.gcip-state.json"),
+            ],
+            client=client,
+        )
+
+    # Backup with matching project-ID sidecar but different numeric project config fails closed vs live config
+    wrong_num_backup = tmp_path / "wrong-num-backup.gcip-state.json"
+    gcip_common.write_private_json(
+        wrong_num_backup,
+        {
+            "_backup_resource_name": f"projects/{project}/config",
+            "name": "projects/999999999999/config",
+            "authorizedDomains": ["localhost"],
+        },
+    )
+    with pytest.raises(gcip_common.GcipCliError, match="does not match live project resource name"):
+        gcip.run_cli(
+            [
+                "ensure-tenant",
+                "--project",
+                project,
+                "--authorized-domains",
+                "auth-site.web.app",
+                "--backup-file",
+                str(wrong_num_backup),
+                "--manifest-file",
+                str(manifest_file),
+            ],
+            client=client,
+        )
+
+    # Read-only list-authorized-domains returns live domains cleanly
+    out_doms = io.StringIO()
+    assert gcip.run_cli(["list-authorized-domains", "--project", project], client=client, stdout_stream=out_doms) == 0
+    assert "auth-site.web.app" in json.loads(out_doms.getvalue())["authorized_domains"]
 
     # Teardown refuses without --yes in non-interactive mode
     with pytest.raises(gcip_common.GcipCliError, match="requires --yes"):

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import argparse
 import fnmatch
 import json
 import os
 import re
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import yaml
@@ -1465,3 +1468,153 @@ def test_auth_ui_ci_dependabot_and_makefile_coverage() -> None:
     assert "cd cloudbank/auth_ui && npm run test:e2e" in recipes["e2e"]
     assert "cd cloudbank/auth_ui && npm audit --audit-level=high" in recipes["audit"]
     assert '"cloudbank/auth_ui/package-lock.json"' in "\n".join(makefile_lines)
+
+
+def test_deploy_gcip_iap_orchestrator_static_hygiene_and_docs(tmp_path: Path) -> None:
+    """Verify deploy_gcip_iap.py docs commands parse cleanly and match state-dir layout guards."""
+    orch_path = CLOUDBANK_ROOT / "scripts" / "deploy_gcip_iap.py"
+    state_path = CLOUDBANK_ROOT / "scripts" / "gcip_deploy_state.py"
+    assert orch_path.is_file()
+    assert state_path.is_file()
+    assert os.access(orch_path, os.X_OK), "deploy_gcip_iap.py must be executable"
+
+    vendored_md = (CLOUDBANK_ROOT / "scripts" / "VENDORED.md").read_text(encoding="utf-8")
+    assert "`deploy_gcip_iap.py`" in vendored_md
+    assert "`gcip_deploy_state.py`" in vendored_md
+
+    dev_guide = (DOCS_DIR / "guides" / "developer_workflow_and_cicd_guide.md").read_text(
+        encoding="utf-8"
+    )
+    assert "firebase.googleapis.com" in dev_guide
+
+    scripts_dir = str(CLOUDBANK_ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import deploy_gcip_iap  # noqa: PLC0415
+    import gcip_deploy_state  # noqa: PLC0415
+
+    parser = deploy_gcip_iap.build_parser()
+
+    # Extract every bash fenced block in the Automated Orchestrator section and validate all CLI invocations
+    section_start = dev_guide.index("#### Automated Orchestrator (`deploy_gcip_iap.py`)")
+    section_end = dev_guide.index("#### Manual Step-by-Step Reference")
+    orch_section = dev_guide[section_start:section_end]
+    bash_blocks = re.findall(r"```bash\n(.*?)```", orch_section, flags=re.DOTALL)
+    assert bash_blocks, "Expected bash examples in Automated Orchestrator section"
+
+    # Simulate the documented workspace layout strictly inside tmp_path (never write arbitrary Markdown paths)
+    sim_work = tmp_path / "cloudbank-gcip-sim"
+    sim_state = sim_work / "state"
+    sim_inputs = sim_work / "inputs"
+    sim_work.mkdir(mode=0o700)
+    sim_state.mkdir(mode=0o700)
+    sim_inputs.mkdir(mode=0o700)
+    allowed_input_basenames = frozenset(
+        {
+            "password-emails.txt",
+            "google-emails.txt",
+            "new-password-emails.txt",
+            "all-denied-emails.txt",
+        }
+    )
+    prepared_inputs: set[Path] = set()
+
+    parsed_cmds: list[tuple[str, argparse.Namespace]] = []
+    for block in bash_blocks:
+        # Never instruct pasting literal emails via printf into shell history
+        assert "printf " not in block, "Orchestrator docs must not place literal emails in printf shell commands"
+        # Validate every documented `install -m 600 /dev/null <path>` strictly as `${INPUTS_DIR}/<allowed-basename>`
+        for install_target in re.findall(r'install\s+-m\s+600\s+/dev/null\s+"([^"]+)"', block):
+            m = re.fullmatch(r"\$\{INPUTS_DIR\}/([A-Za-z0-9._-]+)", install_target)
+            assert m is not None and m.group(1) in allowed_input_basenames, (
+                f"Unexpected documented input path '{install_target}'; expected "
+                f"'${{INPUTS_DIR}}/<basename>' in {sorted(allowed_input_basenames)}"
+            )
+            dest = (sim_inputs / m.group(1)).resolve()
+            assert dest.is_relative_to(sim_inputs.resolve())
+            fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(fd)
+            prepared_inputs.add(dest)
+        # Join backslash-continued command lines
+        joined = re.sub(r"\\\n\s*", " ", block)
+        for line in joined.splitlines():
+            stripped = line.strip()
+            if "scripts/deploy_gcip_iap.py" not in stripped or stripped.startswith("#"):
+                continue
+            # Strip enclosing subshell parens and extract argv starting after deploy_gcip_iap.py
+            cleaned = stripped.removeprefix("(").removesuffix(")").strip()
+            _, _, tail = cleaned.partition("scripts/deploy_gcip_iap.py")
+            tokens = shlex.split(tail.strip())
+            deploy_gcip_iap._reject_forbidden_argv_flags(tokens)
+            ns = parser.parse_args(tokens)
+            parsed_cmds.append((ns.command, ns))
+
+            # Every documented --state-dir must use ${STATE_DIR}, and every email input file must match a prepared input outside --state-dir
+            assert ns.state_dir == "${STATE_DIR}", (
+                f"Documented --state-dir must be '${{STATE_DIR}}', got '{ns.state_dir}'"
+            )
+            resolved_state = sim_state.resolve()
+            for file_attr in (
+                "password_emails_file",
+                "google_emails_file",
+                "iap_denied_emails_file",
+            ):
+                raw_file = vars(ns).get(file_attr)
+                if raw_file:
+                    fm = re.fullmatch(r"\$\{INPUTS_DIR\}/([A-Za-z0-9._-]+)", str(raw_file))
+                    assert fm is not None and fm.group(1) in allowed_input_basenames, (
+                        f"Documented {file_attr} '{raw_file}' must reference ${{INPUTS_DIR}}/<allowed-basename>"
+                    )
+                    resolved_input = (sim_inputs / fm.group(1)).resolve()
+                    assert resolved_input in prepared_inputs, (
+                        f"Documented {file_attr} '{raw_file}' was not prepared via install -m 600"
+                    )
+                    assert not resolved_input.is_relative_to(resolved_state), (
+                        f"Documented {file_attr} '{raw_file}' must not live inside --state-dir"
+                    )
+
+    # Real unbound-state check must pass on the documented pre-deploy layout
+    assert prepared_inputs == {(sim_inputs / name).resolve() for name in allowed_input_basenames}
+    gcip_deploy_state.assert_no_unbound_backups(sim_state)
+
+    commands_seen = {cmd for cmd, _ in parsed_cmds}
+    assert commands_seen == {"deploy", "add-users", "teardown"}
+
+    teardown_ns = [ns for cmd, ns in parsed_cmds if cmd == "teardown"]
+    # Initial Option A (--delete-service) and Option B (--restore-iam-member) blocks must NOT pre-confirm
+    assert any(
+        ns.delete_service and not ns.confirm_oauth_redirect_removed
+        for ns in teardown_ns
+    ), "Missing initial --delete-service teardown example without --confirm-oauth-redirect-removed"
+    assert any(
+        ns.restore_iam_member
+        and not ns.confirm_iam_access_verified
+        and not ns.confirm_oauth_redirect_removed
+        for ns in teardown_ns
+    ), "Missing initial --restore-iam-member teardown example without premature confirmation flags"
+    # Separate resumed confirmation stages must exist
+    assert any(
+        ns.restore_iam_member
+        and ns.confirm_iam_access_verified
+        and not ns.confirm_oauth_redirect_removed
+        for ns in teardown_ns
+    ), "Missing Step 2 IAM-verified resume teardown example"
+    assert any(
+        ns.delete_service and ns.confirm_oauth_redirect_removed
+        for ns in teardown_ns
+    ), "Missing final confirmed --delete-service Hosting release example"
+    assert any(
+        ns.restore_iam_member
+        and ns.confirm_iam_access_verified
+        and ns.confirm_oauth_redirect_removed
+        for ns in teardown_ns
+    ), "Missing final confirmed --restore-iam-member Hosting release example"
+    # Initial deploy must not auto-opt into traffic/tag changes; revocation deploy uses --iap-denied-emails-file
+    deploy_ns = [ns for cmd, ns in parsed_cmds if cmd == "deploy"]
+    assert any(
+        not ns.iap_denied_emails_file and not ns.route_all_traffic and not ns.clear_revision_tags
+        for ns in deploy_ns
+    ), "Initial orchestrator deploy example must not auto-opt into --route-all-traffic or --clear-revision-tags"
+    assert any(ns.iap_denied_emails_file for ns in deploy_ns), (
+        "Missing orchestrator revocation example using --iap-denied-emails-file"
+    )
