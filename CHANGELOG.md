@@ -4,6 +4,12 @@ All notable changes to the Cloudbank Multi-Product Retail Banking Reference Appl
 
 ## [Unreleased] - 2026-12-22
 
+### Dependency Security Audit Lockfile Updates
+
+- **Why:** Resolve upstream security advisories flagged by `CI/python (pip-audit)` (`filelock 4.2.10`) and `CI/web (npm audit)` (`cross-spawn`, `ws`, `semver`, and `minimatch` dev dependencies).
+- **Fix:** Upgraded `filelock` (`4.2.10` -> `4.7.0`) in `cloudbank/uv.lock` and `cloudbank/proxy/uv.lock`, and upgraded `cross-spawn` (`7.0.6` -> `7.1.2`), `ws` (`8.21.1` -> `8.23.4`), `semver` (`6.3.1` -> `6.3.2`), `minimatch` (`11.0.9` -> `11.0.21`), and `@isaacs/nonrecursive-glob-match` (`1.1.0` -> `1.1.9`) in `cloudbank/web/package-lock.json` against public registries.
+- **Test:** Verified zero vulnerabilities with `pip-audit` (both `cloudbank` and `cloudbank/proxy`) and `npm audit --audit-level=high`, plus full `make check` (including `make hygiene`) and `make e2e`.
+
 ### Active-Itinerary Preservation Across Browsing, Walkable Radius Cap & Central London Coverage
 
 - **Why:** Fix live QA findings on multi-turn London walking itineraries: (1) browsing recommendations mid-trip (such as asking for gift shops) cleared `last_itinerary_*` and overwrote `selected_categories`, causing a subsequent *"Add one more nearby stop to our trip"* turn to erase breakfast and lunch; (2) nearby recommendations and walking itineraries had no walkable distance cap, sending Oxford Street callers on 60 to 113 minute cross-London treks to Shoreditch and Hackney; (3) central London lacked nearby breakfast, independent gift shop, and second florist options around Soho/Fitzrovia/Covent Garden, and `"Gay's The Word Bookshop"` failed Google Maps title matching against `"Gay's The Word"`.
