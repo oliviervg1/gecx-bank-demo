@@ -97,7 +97,7 @@ See the [Developer & CI/CD Guide](docs/guides/developer_workflow_and_cicd_guide.
 | :--- | :--- | :--- |
 | Sub-Agents (`instruction.txt`) | `cloudbank/cxas_app/Cloudbank/agents/*/` | Concise persona, safety rules, and slot-extraction guidance; delegates all math, routing, and state to Python. |
 | Python Controllers (`python_code.py`) | `cloudbank/cxas_app/Cloudbank/tools/*/python_function/` | Deterministic integer-pence and basis-point calculators, state owners, `ui_view_state` emitters, and silent route stagers. |
-| Model Callbacks (`python_code.py`) | `cloudbank/cxas_shared/callbacks/` (synced to `agents/*/`) | Fail-closed hooks (`capture_utterance` and `release_line`) that hide internal tools, execute validated `Part.from_agent_transfer` handoffs, stream `ui_view_state` JSON parts, strip `[Diagnosis context: ...]` notes and `<untrusted_web_snippet>` blocks, and close sessions cleanly. |
+| Model Callbacks (`python_code.py`) | `cloudbank/cxas_shared/callbacks/` (synced to `agents/*/`) | Fail-closed hooks (`before_model_guard` and `after_model_guard`) that hide internal tools, execute validated `Part.from_agent_transfer` handoffs, stream Tier 1 `ui_view_state` JSON parts, strip `[Diagnosis context: ...]` notes and `<untrusted_web_snippet>` blocks, and close sessions cleanly. |
 
 ## Repository Map
 
@@ -108,10 +108,10 @@ SECURITY.md                         # Localhost ADC, Cloud Run Direct IAP (IAM/G
 cloudbank/                          # Cloudbank application workspace
 ├── auth_ui/                        # Standalone IAP External Identities sign-in app for isolated Firebase Hosting
 ├── cxas_app/Cloudbank/             # 5-agent CXAS bundle, guardrails, Google Maps MCP toolset, synced callbacks, Python tools
-├── cxas_shared/                    # Canonical callbacks (capture_utterance, release_line), controller_common.py, polyline_utils.py
-├── evals/                          # Multi-segment NAIVE golden YAML suites (including rewards_journeys) and SimulationEvals
-├── proxy/                          # Hardened FastAPI BidiRunSession WebSocket, Maps Static URL builder, and static SPA proxy
-├── scripts/                        # Lifecycle (manage_app.py, manage_gcip_users.py), GCIP/IAP deploy orchestrator, sync, audit, goldens
+├── cxas_shared/                    # Canonical callbacks (before_model_guard, after_model_guard), rewards/ modules, controller_common.py, prompts/
+├── evals/                          # Hand-authored NAIVE golden YAML suites (including rewards_journeys) and SimulationEvals
+├── proxy/                          # Hardened FastAPI BidiRunSession WebSocket, Maps Static URL builder, polyline_utils.py, and static SPA proxy
+├── scripts/                        # Lifecycle (manage_app.py, manage_gcip_users.py), GCIP/IAP deploy orchestrator, sync, audit, goldens, simulations
 ├── shared/                         # Server-owned personas/*.json, rewards_merchants.json, JSON Schemas, parity_vectors, allowlists
 ├── tests/                          # Offline pytest suite (bundle AST, controllers, rewards/swap, callbacks, parity, pipelines)
 ├── web/                            # React 19 + Tailwind v4 6-tab banking & Rewards app, Concierge UI, and Playwright E2E

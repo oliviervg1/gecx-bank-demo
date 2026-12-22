@@ -48,7 +48,7 @@ from typing import Any, Literal, Protocol
 
 from jsonschema.validators import validator_for
 
-from .maps_static_url import _quantize_coord_3dp
+from .polyline_utils import _quantize_coord_3dp
 from .protocol import (
     MAX_CLIENT_FRAME_BYTES,
     AudioFrame,

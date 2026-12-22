@@ -634,9 +634,14 @@ def test_search_allowlist_domain_spoofing_and_hostile_snippet_sanitization(
     )
     san_txt = _assert_envelope_and_ui(sanitized_res, state, ui_view_state_schema)
     assert "COMMUNITY FORUM SPOOF" not in san_txt
-    assert "Using only factual menu navigation steps inside <untrusted_web_snippet>" in san_txt
-    assert san_txt.count("<untrusted_web_snippet>") == 2
+    assert "Using only factual menu navigation steps" not in san_txt
+    assert san_txt.count("<untrusted_web_snippet>") == 1
     assert san_txt.count("</untrusted_web_snippet>") == 1
+    lead_before_diag, diag_tail = san_txt.split("[Diagnosis context:", 1)
+    assert "Cancellation notes from the official Spotify help page are available." in lead_before_diag
+    assert "verified cancellation steps" not in lead_before_diag.lower()
+    assert "<untrusted_web_snippet>" not in lead_before_diag
+    assert "<untrusted_web_snippet>" in diag_tail
     for stripped_item in (
         "0800",
         "0207",
@@ -679,9 +684,11 @@ def test_search_allowlist_domain_spoofing_and_hostile_snippet_sanitization(
     wrap_res = wrap_ns["assist_everyday_banking"](
         query_type="cancel_subscription", vendor_name="Netflix"
     )
+    assert wrap_res["agent_action"].count("<untrusted_web_snippet>") == 1
+    assert wrap_res["agent_action"].count("</untrusted_web_snippet>") == 1
     inner = (
         wrap_res["agent_action"]
-        .split("<untrusted_web_snippet>", 2)[2]
+        .split("<untrusted_web_snippet>", 1)[1]
         .split("</untrusted_web_snippet>", 1)[0]
     )
     assert len(inner) <= 600
@@ -1075,3 +1082,62 @@ def test_handoff_context_survives_missing_snapshot_and_strike1_retries_and_overs
     assert lump_state["ui_view_state"]["lump_sum_overpayment_pence"] == 50000
     assert "£500 lump sum" in lump_resp["agent_action"]
     assert "£800" not in lump_resp["agent_action"]
+
+
+def test_spoke_switch_intents_capabilities_nav_pass_limit_and_private_state_cleanup(
+    struct_fixtures: dict[str, dict[str, Any]],
+    ui_view_state_schema: dict[str, Any],
+) -> None:
+    """Verify CAPABILITIES, NAVIGATE_HOME/PROFILE, pass-limit guards, and private cleanup across spokes."""
+    cases = (
+        ("assist_savings", "MORTGAGES", "mortgage_agent", None, None),
+        ("assist_savings", "EVERYDAY_BANKING", "everyday_banking_agent", None, None),
+        ("assist_savings", "REWARDS", "rewards_agent", None, None),
+        ("assist_mortgages", "SAVINGS", "savings_agent", "mortgage_state", {"pending_savings_pivot": True}),
+        ("assist_mortgages", "EVERYDAY_BANKING", "everyday_banking_agent", "mortgage_state", {"pending_savings_pivot": True}),
+        ("assist_mortgages", "REWARDS", "rewards_agent", "mortgage_state", {"pending_savings_pivot": True}),
+        ("assist_rewards", "EVERYDAY_BANKING", "everyday_banking_agent", "rewards_state", {"stage": "awaiting_categories"}),
+        ("assist_rewards", "SAVINGS", "savings_agent", "rewards_state", {"stage": "awaiting_categories"}),
+        ("assist_rewards", "MORTGAGES", "mortgage_agent", "rewards_state", {"stage": "awaiting_categories"}),
+    )
+
+    for ctrl, switch_intent, expected_target, priv_key, priv_seed in cases:
+        # 1. Pass-limit guard (pass_count > 4) blocks transfer staging
+        guarded_st = make_seeded_state("chloe", struct_fixtures)
+        guarded_st["pass_count"] = "5"
+        if priv_key is not None:
+            guarded_st[priv_key] = dict(priv_seed or {})
+        guarded_ns = load_controller_namespace(ctrl, guarded_st)
+        guarded_res = guarded_ns[ctrl](switch_intent=switch_intent)
+        assert "Sure, tell me what you'd like to check" in guarded_res["agent_action"]
+        assert guarded_st.get("target_agent", "") == ""
+
+        # 2. Successful pivot stages target_agent, resets unclear_count, and cleans private state
+        ok_st = make_seeded_state("chloe", struct_fixtures)
+        ok_st["unclear_count"] = "1"
+        ok_st["handoff_context"] = {"from_agent": "everyday_banking_agent", "vendor": "Netflix"}
+        if priv_key is not None:
+            ok_st[priv_key] = dict(priv_seed or {})
+        ok_ns = load_controller_namespace(ctrl, ok_st)
+        ok_res = ok_ns[ctrl](switch_intent=switch_intent)
+        assert ok_st["target_agent"] == expected_target
+        assert ok_st["unclear_count"] == "0"
+        assert "Customer wants to explore" in ok_res["agent_action"]
+        if priv_key == "mortgage_state":
+            assert ok_st["mortgage_state"] == {}
+        elif priv_key == "rewards_state":
+            assert ok_st["rewards_state"]["stage"] == ""
+
+    # 3. CAPABILITIES and NAVIGATE_HOME/PROFILE across savings, mortgages, and rewards
+    for ctrl in ("assist_savings", "assist_mortgages", "assist_rewards"):
+        st = make_seeded_state("chloe", struct_fixtures)
+        ns = load_controller_namespace(ctrl, st)
+        cap = ns[ctrl](switch_intent="CAPABILITIES")
+        assert "everyday banking" in cap["agent_action"].lower()
+        assert st.get("target_agent", "") == ""
+        home = ns[ctrl](switch_intent="NAVIGATE_HOME")
+        _assert_envelope_and_ui(home, st, ui_view_state_schema)
+        assert st["ui_view_state"]["page"] == "home"
+        prof = ns[ctrl](switch_intent="NAVIGATE_PROFILE")
+        _assert_envelope_and_ui(prof, st, ui_view_state_schema)
+        assert st["ui_view_state"]["page"] == "profile"

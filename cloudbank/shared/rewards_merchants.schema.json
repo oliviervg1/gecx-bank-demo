@@ -31,6 +31,14 @@
         "pattern": "[<>\\u0000-\\u001f\\u007f]"
       }
     },
+    "pronunciationHint": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "not": {
+        "pattern": "[^A-Za-z0-9 ',./()-]"
+      }
+    },
     "slug": {
       "type": "string",
       "minLength": 3,
@@ -202,6 +210,10 @@
           },
           "indoor": { "type": "boolean" },
           "short_blurb": { "$ref": "#/definitions/safeString160" },
+          "pronunciation_hint": {
+            "description": "Optional voice-only plain ASCII pronunciation note (no brackets, angle tags, or newlines).",
+            "$ref": "#/definitions/pronunciationHint"
+          },
           "itinerary_slot": {
             "type": "string",
             "enum": ["morning", "late_morning", "lunch", "afternoon"]

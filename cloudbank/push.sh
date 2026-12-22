@@ -180,9 +180,9 @@ if [ "$FORCE_ACTIVE_RUNS" = "true" ]; then
   SYNC_EXTRA_ARGS+=(--force-active-runs)
 fi
 
-TOTAL_STEPS=7
+TOTAL_STEPS=8
 if [ "$CREATE_VERSION" = "true" ]; then
-  TOTAL_STEPS=8
+  TOTAL_STEPS=9
 fi
 
 echo "==> Canonical deployment target: ${TARGET_RESOURCE}"
@@ -199,13 +199,16 @@ uv run --locked python scripts/audit_agent.py --workspace=cxas_app/Cloudbank --r
 echo "==> [4/${TOTAL_STEPS}] Running zero-RPC golden evaluation preflight..."
 uv run --locked python scripts/run_golden_evals.py --config "${CONFIG_FILE}" preflight
 
-echo "==> [5/${TOTAL_STEPS}] Running offline Python agent test suite..."
+echo "==> [5/${TOTAL_STEPS}] Running zero-RPC simulation evaluation preflight..."
+uv run --locked python scripts/run_simulations.py --config "${CONFIG_FILE}" preflight
+
+echo "==> [6/${TOTAL_STEPS}] Running offline Python agent test suite..."
 uv run --locked pytest -v
 
-echo "==> [6/${TOTAL_STEPS}] Performing OVERWRITE import & tool declaration check (${TARGET_RESOURCE})..."
+echo "==> [7/${TOTAL_STEPS}] Performing OVERWRITE import & tool declaration check (${TARGET_RESOURCE})..."
 uv run --locked python scripts/manage_app.py --config "${CONFIG_FILE}" push "${TARGET_RESOURCE}" ${PUSH_EXTRA_ARGS[@]+"${PUSH_EXTRA_ARGS[@]}"}
 
-echo "==> [7/${TOTAL_STEPS}] Syncing multi-segment NAIVE golden evaluations to '${TARGET_RESOURCE}'..."
+echo "==> [8/${TOTAL_STEPS}] Syncing multi-segment NAIVE golden evaluations to '${TARGET_RESOURCE}'..."
 if ! uv run --locked python scripts/run_golden_evals.py --config "${CONFIG_FILE}" sync "${TARGET_RESOURCE}" ${SYNC_EXTRA_ARGS[@]+"${SYNC_EXTRA_ARGS[@]}"}; then
   echo "error: golden evaluation sync failed after OVERWRITE import; skipping version snapshot. Recover with:" >&2
   echo "  uv run --locked python scripts/run_golden_evals.py --config ${CONFIG_FILE} sync ${TARGET_RESOURCE} --yes" >&2
@@ -216,7 +219,7 @@ if [ "$CREATE_VERSION" = "true" ]; then
   if [ -z "$VERSION_NAME" ]; then
     VERSION_NAME="v-$(date -u +%Y%m%d-%H%M%S)"
   fi
-  echo "==> [8/${TOTAL_STEPS}] Creating immutable CXAS version '${VERSION_NAME}' on '${TARGET_RESOURCE}'..."
+  echo "==> [9/${TOTAL_STEPS}] Creating immutable CXAS version '${VERSION_NAME}' on '${TARGET_RESOURCE}'..."
   uv run --locked python scripts/manage_app.py --config "${CONFIG_FILE}" create-version "${VERSION_NAME}" "" "${TARGET_RESOURCE}"
 fi
 

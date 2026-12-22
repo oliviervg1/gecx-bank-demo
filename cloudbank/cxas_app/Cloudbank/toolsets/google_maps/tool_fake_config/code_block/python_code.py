@@ -57,6 +57,7 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "indoor": True,
         "short_blurb": "Independent Northern Quarter coffee bar and handmade doughnut shop on Tib Street.",
         "itinerary_slot": "morning",
+        "pronunciation_hint": "Siop Shop as Shop Shop",
     },
     {
         "id": "manchester-pollen-bakery",
@@ -243,6 +244,7 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "indoor": True,
         "short_blurb": "Independent art, magazine, and design shop on Stevenson Square.",
         "itinerary_slot": "late_morning",
+        "pronunciation_hint": "UNITOM as Unitom",
     },
     {
         "id": "manchester-piccadilly-records",
@@ -384,6 +386,7 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "indoor": True,
         "short_blurb": "Independent arts centre with cinema screens, contemporary galleries, and theatre.",
         "itinerary_slot": "afternoon",
+        "pronunciation_hint": "HOME Manchester as Home Manchester",
     },
     {
         "id": "manchester-craft-design-centre",
@@ -1285,7 +1288,7 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "category": "dining",
         "reward_type": "cashback",
         "discount_pct": 10,
-        "offer_title": "counter tapas and lunch specials",
+        "offer_title": "counter tapas and seasonal plates",
         "typical_spend_pence": 4500,
         "fallback_hours_by_day": {
             "weekday": "12:00-15:00, 17:00-22:30",
@@ -1308,7 +1311,7 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
         "category": "dining",
         "reward_type": "percentage_off",
         "discount_pct": 15,
-        "offer_title": "Bombay cafe lunch dishes",
+        "offer_title": "Bombay cafe dishes",
         "typical_spend_pence": 3400,
         "fallback_hours_by_day": {
             "weekday": "08:00-23:00",

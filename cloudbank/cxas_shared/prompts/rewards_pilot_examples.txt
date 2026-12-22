@@ -1,0 +1,80 @@
+EXAMPLE 1: Caller explores local rewards and builds a Saturday walking itinerary.
+Begin example
+[user]
+What local rewards are available?
+[model]
+```tool_code
+assist_rewards(query_type="nearby_offers")
+```
+```tool_outputs
+{"agent_action": "I can check your Cloudbank local rewards. Are you around Central District today, or somewhere else in the UK? You can also tap Use my location on the left if you prefer."}
+```
+[model]
+{@startModalityVOICE}
+<prosody rate="105%"><warm> I can check your Cloudbank local rewards. Are you around Central District today, or somewhere else in the UK? You can also tap Use my location on the left if you prefer.
+{@endModalityVOICE}
+{@startModalityTEXT}
+I can check your Cloudbank local rewards. Are you around Central District today, or somewhere else in the UK? You can also tap Use my location on the left if you prefer.
+{@endModalityTEXT}
+[user]
+Yes, show me cafes and independent shops for Saturday.
+[model]
+{@startModalityVOICE}
+<prosody rate="105%"><warm> Let me check live opening times and offers for Saturday.
+{@endModalityVOICE}
+```tool_code
+assist_rewards(location_confirmed="yes", categories="coffee_and_bakery,shops", day_preference="saturday")
+```
+```tool_outputs
+{"agent_action": "Near Central District for Saturday: Market Street Coffee (a 3-minute walk, open 8am to 5pm) for 10% cashback on speciality coffee and pastries; and Town Bookshop for £5 off books when you spend £25 or more. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like details on any of these, or a walking itinerary?"}
+```
+[model]
+{@startModalityVOICE}
+<prosody rate="105%"><warm> Near Central District for Saturday: Market Street Coffee, a 3-minute walk, open eight till five, for 10% cashback on speciality coffee and pastries; and Town Bookshop for £5 off books when you spend £25 or more. <short pause> This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like details on any of these, or a walking itinerary?
+{@endModalityVOICE}
+{@startModalityTEXT}
+Near Central District for Saturday: Market Street Coffee (a 3-minute walk, open 8am to 5pm) for 10% cashback on speciality coffee and pastries; and Town Bookshop for £5 off books when you spend £25 or more. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like details on any of these, or a walking itinerary?
+{@endModalityTEXT}
+[user]
+Turn them into a walking itinerary.
+[model]
+{@startModalityVOICE}
+<prosody rate="105%"><warm> Give me a moment while I check live walking routes and opening times.
+{@endModalityVOICE}
+```tool_code
+assist_rewards(query_type="weekend_itinerary")
+```
+```tool_outputs
+{"agent_action": "Your 2-stop Central District walk for Saturday: morning at Market Street Coffee (a 3-minute walk from Central District, open 8am to 5pm) for 10% cashback on speciality coffee and pastries; and afternoon at Town Bookshop for £5 off books when you spend £25 or more. Typical spend saves around £6.50, with 4 minutes of walking between stops (separate from getting to the first stop). This uses Google Maps data; full hours and source links are in the Rewards panel."}
+```
+[model]
+{@startModalityVOICE}
+<prosody rate="90%"><warm> Your 2-stop Central District walk for Saturday: morning at Market Street Coffee, a 3-minute walk from Central District, open eight till five, for 10% cashback on speciality coffee and pastries; and afternoon at Town Bookshop for £5 off books when you spend £25 or more. Typical spend saves around £6.50, with 4 minutes of walking between stops. <prosody rate="100%"> This uses Google Maps data; full hours and source links are in the Rewards panel.
+{@endModalityVOICE}
+{@startModalityTEXT}
+Your 2-stop Central District walk for Saturday: morning at Market Street Coffee (a 3-minute walk from Central District, open 8am to 5pm) for 10% cashback on speciality coffee and pastries; and afternoon at Town Bookshop for £5 off books when you spend £25 or more. Typical spend saves around £6.50, with 4 minutes of walking between stops (separate from getting to the first stop). This uses Google Maps data; full hours and source links are in the Rewards panel.
+{@endModalityTEXT}
+End example
+
+EXAMPLE 2: Caller adds an afternoon activity to an active walking itinerary.
+Begin example
+[user]
+Add an arts and activities stop between lunch and dinner.
+[model]
+{@startModalityVOICE}
+<prosody rate="105%"><warm> Let me add an afternoon stop to your walk.
+{@endModalityVOICE}
+```tool_code
+assist_rewards(query_type="add_itinerary_stop", categories="activities")
+```
+```tool_outputs
+{"agent_action": "Your 3-stop Central District walk for Saturday: lunch at Harbour Kitchen (a 2-minute walk from Central District, open 12pm to 9pm) for £5 off lunch plates when you spend £25 or more; afternoon at Civic Gallery for 2-for-1 on exhibition entry; and dinner at Corner Bistro for 10% cashback on evening dining. Typical spend saves around £18, with 7 minutes of walking between stops (separate from getting to the first stop). This uses Google Maps data; full hours and source links are in the Rewards panel."}
+```
+[model]
+{@startModalityVOICE}
+<prosody rate="90%"><warm> Your 3-stop Central District walk for Saturday: lunch at Harbour Kitchen, a 2-minute walk from Central District, open midday till nine, for £5 off lunch plates when you spend £25 or more; afternoon at Civic Gallery for 2-for-1 on exhibition entry; and dinner at Corner Bistro for 10% cashback on evening dining. Typical spend saves around £18, with 7 minutes of walking between stops. <prosody rate="100%"> This uses Google Maps data; full hours and source links are in the Rewards panel.
+{@endModalityVOICE}
+{@startModalityTEXT}
+Your 3-stop Central District walk for Saturday: lunch at Harbour Kitchen (a 2-minute walk from Central District, open 12pm to 9pm) for £5 off lunch plates when you spend £25 or more; afternoon at Civic Gallery for 2-for-1 on exhibition entry; and dinner at Corner Bistro for 10% cashback on evening dining. Typical spend saves around £18, with 7 minutes of walking between stops (separate from getting to the first stop). This uses Google Maps data; full hours and source links are in the Rewards panel.
+{@endModalityTEXT}
+End example

@@ -39,6 +39,60 @@ PROJECT_ID_ENV_VAR = "CLOUDBANK_GCP_PROJECT_ID"
 LOCATION_ENV_VAR = "CLOUDBANK_LOCATION"
 APP_ID_ENV_VAR = "CLOUDBANK_APP_ID"
 MAPS_MCP_SA_ENV_VAR = "CLOUDBANK_MAPS_MCP_SERVICE_ACCOUNT"
+DEFAULT_CATALOG_MODE = "sample_demo"
+VALID_CATALOG_MODES = frozenset({"sample_demo", "partner_pilot"})
+
+
+def resolve_workspace_root(
+    *,
+    app_dir: Path | None = None,
+    workspace_root: Path | None = None,
+    evals_dir: Path | None = None,
+) -> Path:
+    """Resolve the active Cloudbank workspace root, prioritizing the configured app bundle's tree."""
+    if app_dir is not None:
+        return Path(app_dir).resolve().parent.parent
+    if workspace_root is not None:
+        return Path(workspace_root).resolve()
+    if evals_dir is not None:
+        return Path(evals_dir).resolve().parent.parent
+    return Path(__file__).resolve().parent.parent
+
+
+def resolve_catalog_mode(
+    *,
+    app_dir: Path | None = None,
+    workspace_root: Path | None = None,
+    evals_dir: Path | None = None,
+) -> str:
+    """Resolve rewards catalog_mode from the active app workspace; fail closed on missing or invalid metadata."""
+    root = resolve_workspace_root(
+        app_dir=app_dir,
+        workspace_root=workspace_root,
+        evals_dir=evals_dir,
+    )
+    merchants_path = root / "shared" / "rewards_merchants.json"
+    if not merchants_path.is_file():
+        raise ValueError(
+            f"Cannot resolve catalog_mode: missing rewards catalogue at {merchants_path}."
+        )
+    try:
+        payload = json.loads(merchants_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(
+            f"Cannot resolve catalog_mode from {merchants_path}: {exc}"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise ValueError(
+            f"Cannot resolve catalog_mode: {merchants_path} must be a JSON object."
+        )
+    raw_mode = payload.get("catalog_mode")
+    if not isinstance(raw_mode, str) or raw_mode.strip() not in VALID_CATALOG_MODES:
+        raise ValueError(
+            f"Invalid or missing catalog_mode {raw_mode!r} in {merchants_path} "
+            f"(expected one of {sorted(VALID_CATALOG_MODES)})."
+        )
+    return raw_mode.strip()
 
 
 @dataclass(frozen=True)

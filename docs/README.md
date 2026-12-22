@@ -11,7 +11,7 @@ docs/
 │   ├── banking_flows.md                             # Multi-product journey requirements and colour-coded flowcharts
 │   ├── end_to_end_walkthrough.md                    # Turn-by-turn tables across Chloe, Sarah, and Tom journeys
 │   ├── tool_first_architecture_guide.md             # Why Python controllers own state, integer math, and silent routing
-│   └── bidi_ui_sync_and_session_runtime.md          # 3-Tier ui_view_state sync, AudioWorklet, sessionMachine, WCAG AA UI
+│   └── bidi_ui_sync_and_session_runtime.md          # 2-Tier ui_view_state sync, AudioWorklet, sessionMachine, WCAG AA UI
 ├── tools/
 │   ├── README.md                                    # Controller progression diagram and symbol specification index
 │   ├── route_banking_intent.md                      # Root concierge classifier, navigation, and 2-strike unclear spec
@@ -34,8 +34,8 @@ docs/
 
 ### 2. Software & Agent Engineers
 1. [Cloudbank Engineering Blueprint](../cloudbank/README.md): Topology, callback execution order, `context.state` table, and cross-runtime schemas.
-2. [Tool-First Architecture Guide](architecture/tool_first_architecture_guide.md): Silent `target_agent` transfers, server-owned `customer_snapshot`, integer `half_up` math, and allowlisted `search_help` wrapping.
-3. [Bidi UI Sync & Session Runtime](architecture/bidi_ui_sync_and_session_runtime.md): Three-tier `ui_view_state` delivery (`BankingViewStateProvider`), bundled TypeScript `AudioWorklet`, mode-aware `sessionMachine.ts`, WCAG 2.1 AA `ConciergePanel`, and `locations/eu` live verification results.
+2. [Tool-First Architecture Guide](architecture/tool_first_architecture_guide.md): Silent `target_agent` transfers, server-owned `customer_snapshot`, integer `half_up` math, and detached allowlisted `search_help`.
+3. [Bidi UI Sync & Session Runtime](architecture/bidi_ui_sync_and_session_runtime.md): Two-tier `ui_view_state` delivery (`BankingViewStateProvider`), bundled TypeScript `AudioWorklet`, mode-aware `sessionMachine.ts`, WCAG 2.1 AA `ConciergePanel`, and `locations/eu` live verification results.
 4. [Python Controller Specifications](tools/README.md): Deep-dive flowcharts, parameter schemas, and function-symbol references for every tool.
 5. [Developer Workflow & CI/CD Guide](guides/developer_workflow_and_cicd_guide.md): Running `make check`, `make e2e`, and `make audit`, `sync_shared.py`, `manage_app.py`, `./push.sh --yes`, Cloud Run Direct IAP (`deploy_cloud_run.sh` in `iam` or `gcip` mode with `manage_gcip_users.py` and `cloudbank/auth_ui`), and SHA-pinned GitHub Actions.
 

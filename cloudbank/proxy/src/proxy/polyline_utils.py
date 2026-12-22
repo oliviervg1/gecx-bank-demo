@@ -12,18 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Canonical pure-Python Google Encoded Polyline codec and iterative RDP simplifier.
+"""Canonical pure-Python Google Encoded Polyline codec, iterative RDP simplifier, and 3dp quantizer.
 
-Synced verbatim via ``cloudbank/scripts/sync_shared.py`` into both
-``assist_rewards/python_function/python_code.py`` and
-``cloudbank/proxy/src/proxy/maps_static_url.py``.
+Imported directly by ``proxy.maps_static_url`` and bundled into
+``assist_rewards/python_function/python_code.py`` by ``cloudbank/scripts/sync_shared.py``.
 """
 
 import math
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-# BEGIN SYNCED_POLYLINE_UTILS
 _MIN_POLYLINE_CHARS = 2
 _MAX_WIRE_POLYLINE_CHARS = 1800
 _MAX_RAW_POLYLINE_CHARS = 20000
@@ -263,4 +261,3 @@ def _simplify_encoded_polyline(
             return candidate
     # Never fabricate a straight chord when a winding route cannot fit within bounded tolerance.
     return ""
-# END SYNCED_POLYLINE_UTILS

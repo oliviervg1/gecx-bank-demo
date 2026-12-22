@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import types
 from collections.abc import Callable
@@ -56,6 +57,22 @@ _CALLBACK_SANDBOX_GLOBALS: dict[str, Any] = {
 }
 
 
+@functools.lru_cache(maxsize=64)
+def _compile_cached(resolved_path: str, mtime_ns: int, size: int) -> types.CodeType:
+    """Compile a CXAS Python file once per (resolved_path, mtime_ns, size) tuple."""
+    del mtime_ns, size
+    src = Path(resolved_path).read_text(encoding="utf-8")
+    return compile(src, resolved_path, "exec")
+
+
+def _exec_cached(path: Path, namespace: dict[str, Any]) -> None:
+    """Execute a cached compiled CXAS Python file inside namespace."""
+    resolved = path.resolve()
+    st = resolved.stat()
+    code = _compile_cached(str(resolved), st.st_mtime_ns, st.st_size)
+    exec(code, namespace)
+
+
 def roundtrip_protobuf_struct(payload: dict[str, Any]) -> dict[str, Any]:
     """Round-trip JSON through google.protobuf.Struct so numbers become floats."""
     proto_struct = struct_pb2.Struct()
@@ -77,7 +94,7 @@ def load_fake_search_help() -> Callable[[dict[str, Any]], dict[str, Any] | None]
         "CallbackContext": callback_libs.CallbackContext,
         "Tool": callback_libs.Tool,
     }
-    exec(compile(fake_path.read_text(encoding="utf-8"), str(fake_path), "exec"), namespace)
+    _exec_cached(fake_path, namespace)
     fake_fn = namespace["fake_tool_call"]
     tool_meta = callback_libs.Tool(
         name="search_help",
@@ -105,7 +122,7 @@ def load_fake_google_maps() -> Callable[[str, dict[str, Any]], dict[str, Any] | 
         "CallbackContext": callback_libs.CallbackContext,
         "Tool": callback_libs.Tool,
     }
-    exec(compile(fake_path.read_text(encoding="utf-8"), str(fake_path), "exec"), namespace)
+    _exec_cached(fake_path, namespace)
     fake_fn = namespace["fake_tool_call"]
 
     def _call(op_name: str, inp: dict[str, Any]) -> dict[str, Any] | None:
@@ -161,7 +178,7 @@ def load_controller_namespace(
         "tools": tools_ns,
         "async_tools": async_tools_ns,
     }
-    exec(compile(code_path.read_text(encoding="utf-8"), str(code_path), "exec"), namespace)
+    _exec_cached(code_path, namespace)
     return namespace
 
 
@@ -183,7 +200,7 @@ def load_callback_namespace(
         "__name__": f"cxas_cb_{agent_name}_{callback_name}",
         **_CALLBACK_SANDBOX_GLOBALS,
     }
-    exec(compile(cb_path.read_text(encoding="utf-8"), str(cb_path), "exec"), namespace)
+    _exec_cached(cb_path, namespace)
     return namespace
 
 

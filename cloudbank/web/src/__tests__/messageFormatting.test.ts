@@ -617,4 +617,58 @@ describe('parseAssistantMessageBlocks', () => {
       { text: ' end' },
     ])
   })
+
+  it('preserves all factual details for Wave 2 concise assist_rewards nearby and itinerary prose', () => {
+    const nearbyProse =
+      'Near Northern Quarter, Manchester for Saturday: Piccadilly Records (a 2-minute walk, open 10am to 6pm) for £5 off vinyl records and independent releases when you spend £30 or more; Foundation Coffee House for 12% cashback on artisan coffee and breakfast bowls; UNITOM for 15% off design books and prints; and Siop Shop for a free doughnut with any speciality coffee. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like details on any of these, or a walking itinerary?'
+    const nearbyBlocks = parseAssistantMessageBlocks(nearbyProse)
+    const nearbyJoined = nearbyBlocks
+      .map((b) =>
+        b.kind === 'paragraph'
+          ? b.text
+          : b.items.map((it) => `${it.lead ?? ''} ${it.body}`).join(' '),
+      )
+      .join(' ')
+    for (const expectedFact of [
+      'Piccadilly Records',
+      '10am to 6pm',
+      '£5 off vinyl records and independent releases when you spend £30 or more',
+      'Foundation Coffee House',
+      '12% cashback on artisan coffee and breakfast bowls',
+      'UNITOM',
+      '15% off design books and prints',
+      'Siop Shop',
+      'a free doughnut with any speciality coffee',
+      'This uses Google Maps data',
+      'Rewards panel',
+    ]) {
+      expect(nearbyJoined).toContain(expectedFact)
+    }
+
+    const itineraryProse =
+      "Your 4-stop Manchester walk for Saturday: morning at Foundation Coffee House (a 2-minute walk from Northern Quarter, Manchester, open 8:30am to 6pm) for 12% cashback on artisan coffee and breakfast bowls; late morning at UNITOM for 15% off design books and prints; and afternoon at Siop Shop for a free doughnut with any speciality coffee and Piccadilly Records for £5 off vinyl records and independent releases when you spend £30 or more. Typical spend saves around £13.96, with 8 minutes of walking between stops (separate from getting to the first stop). Saturday weather is light showers with a high around 11 degrees Celsius, with a 65% chance of rain. All stops on this route are indoors if showers arrive. This uses Google Maps data; full hours and source links are in the Rewards panel."
+    const itinBlocks = parseAssistantMessageBlocks(itineraryProse)
+    const itinJoined = itinBlocks
+      .map((b) =>
+        b.kind === 'paragraph'
+          ? b.text
+          : b.items.map((it) => `${it.lead ?? ''} ${it.body}`).join(' '),
+      )
+      .join(' ')
+    for (const expectedFact of [
+      'Foundation Coffee House',
+      '8:30am to 6pm',
+      'UNITOM',
+      'Siop Shop',
+      'Piccadilly Records',
+      '£13.96',
+      '8 minutes of walking between stops',
+      '11 degrees Celsius',
+      '65% chance of rain',
+      'This uses Google Maps data',
+      'Rewards panel',
+    ]) {
+      expect(itinJoined).toContain(expectedFact)
+    }
+  })
 })

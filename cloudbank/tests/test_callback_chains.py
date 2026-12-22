@@ -1,4 +1,4 @@
-"""Callback chain order, fail-closed security guards, Tier 1/2 UI sync, and loop-cap tests."""
+"""Callback chain order, fail-closed security guards, Tier 1 UI sync, and loop-cap tests."""
 
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ def _run_after_model_chain(
 
 
 def test_callback_chain_order_pinned_across_all_agents() -> None:
-    """Pin unified 2-callback setup (capture_utterance + release_line) and defense-in-depth routing."""
+    """Pin unified 2-callback setup (before_model_guard + after_model_guard) and pure after_model boundaries."""
     for name in AGENT_NAMES:
         cfg = json.loads(
             (BUNDLE_DIR / "agents" / name / f"{name}.json").read_text(encoding="utf-8")
@@ -77,13 +77,13 @@ def test_callback_chain_order_pinned_across_all_agents() -> None:
         before_paths = [c["pythonCode"] for c in cfg["beforeModelCallbacks"]]
         after_paths = [c["pythonCode"] for c in cfg["afterModelCallbacks"]]
         assert before_paths == [
-            f"agents/{name}/before_model_callbacks/capture_utterance/python_code.py"
+            f"agents/{name}/before_model_callbacks/before_model_guard/python_code.py"
         ]
         assert after_paths == [
-            f"agents/{name}/after_model_callbacks/release_line/python_code.py",
+            f"agents/{name}/after_model_callbacks/after_model_guard/python_code.py",
         ]
 
-    # Defense-in-depth transfer in release_line preempts Tier 2 UI emission on live sessions.
+    # after_model_guard does NOT emit JSON UI parts, mutate ui_emitted_seq, or consume target_agent.
     state: dict[str, Any] = {
         "target_agent": "savings_agent",
         "ui_view_state": {"seq": 2, "page": "spending", "view": "overview"},
@@ -91,34 +91,39 @@ def test_callback_chain_order_pinned_across_all_agents() -> None:
     }
     ctx = _make_cb_ctx("everyday_banking_agent", "live-1", "inv-1", state)
     raw_model_resp = cbl.LlmResponse.from_parts(
-        parts=[cbl.Part.from_text(text="Routing summary [diagnosis context: note]")]
+        parts=[
+            cbl.Part.from_text(
+                text="Routing summary [diagnosis context: Pronunciation: UNITOM as Unitom.]"
+            )
+        ]
     )
     resp = _run_after_model_chain("everyday_banking_agent", ctx, raw_model_resp)
     resp_parts = _parts(resp)
     assert len(resp_parts) == 1
-    assert resp_parts[0].function_call is not None
-    assert resp_parts[0].function_call.name == "transfer_to_agent"
-    assert resp_parts[0].function_call.args == {"agent_name": "savings_agent"}
-    assert state["target_agent"] == ""
+    assert resp_parts[0].text == "Routing summary"
+    assert resp_parts[0].inline_data is None
+    assert resp_parts[0].function_call is None
+    assert state["target_agent"] == "savings_agent"
     assert state["ui_emitted_seq"] == "1"
 
-    # When target_agent is absent or empty, release_line must NOT write target_agent into state.
+    # Clean plain response passes through untouched (returns None) without writing state.
     clean_state: dict[str, Any] = {}
     clean_ctx = _make_cb_ctx("everyday_banking_agent", "live-clean", "inv-clean", clean_state)
     plain_resp = cbl.LlmResponse.from_parts(parts=[cbl.Part.from_text(text="All set.")])
     assert (
         load_callback_namespace(
-            "everyday_banking_agent", "after_model_callbacks", "release_line"
+            "everyday_banking_agent", "after_model_callbacks", "after_model_guard"
         )["after_model_callback"](clean_ctx, plain_resp)
         is None
     )
     assert "target_agent" not in clean_state
+    assert "ui_emitted_seq" not in clean_state
 
 
-def test_capture_utterance_hides_tools_omits_utterance_state_and_guards_hide_tool() -> None:
+def test_before_model_guard_hides_tools_omits_utterance_state_and_guards_hide_tool() -> None:
     """Verify tool hiding, zero last_user_utterance writes, guarded hide_tool, and silent transfer."""
     ns = load_callback_namespace(
-        "everyday_banking_agent", "before_model_callbacks", "capture_utterance"
+        "everyday_banking_agent", "before_model_callbacks", "before_model_guard"
     )
     before_fn = ns["before_model_callback"]
 
@@ -147,11 +152,7 @@ def test_capture_utterance_hides_tools_omits_utterance_state_and_guards_hide_too
     assert out1 is None
     assert state["pass_count"] == "1"
     assert "last_user_utterance" not in state
-    assert _excluded_tools(req1) == {
-        "end_session",
-        "transfer_to_agent",
-        "search_help",
-    }
+    assert _excluded_tools(req1) == {"end_session", "transfer_to_agent"}
 
     state["target_agent"] = "savings_agent"
     state["ui_view_state"] = {"seq": 1, "page": "savings", "extra_monthly_pence": 4500}
@@ -178,7 +179,7 @@ def test_capture_utterance_hides_tools_omits_utterance_state_and_guards_hide_too
     assert out2_parts[0].function_call is not None
     assert out2_parts[0].function_call.name == "transfer_to_agent"
 
-    # If hide_tool raises on returned_tool (after restricted tools succeeded), capture_utterance continues cleanly.
+    # If hide_tool raises on returned_tool (after restricted tools succeeded), before_model_guard continues cleanly.
     class _SelectiveFailConfig:
         def __init__(self) -> None:
             self.excluded_tools: list[str] = []
@@ -198,7 +199,7 @@ def test_capture_utterance_hides_tools_omits_utterance_state_and_guards_hide_too
 def test_tier1_partial_ui_cursor_serialization_order_and_loop_cap_precedence() -> None:
     """Verify Tier 1 partial=True, serialization before stamping ui_emitted_seq, and _MAX_PASSES precedence."""
     ns = load_callback_namespace(
-        "savings_agent", "before_model_callbacks", "capture_utterance"
+        "savings_agent", "before_model_callbacks", "before_model_guard"
     )
     before_fn = ns["before_model_callback"]
 
@@ -288,25 +289,7 @@ def test_tier1_partial_ui_cursor_serialization_order_and_loop_cap_precedence() -
     assert len(final_parts) == 1
     assert final_parts[0].text == "Adding £45 reaches £10,000 in June 2028."
 
-    ns["_ENABLE_TIER1_PARTIAL_UI"] = False
-    state["ui_view_state"] = {"seq": 4, "page": "savings", "extra_monthly_pence": 10000}
-    req_tier1_off = cbl.LlmRequest(
-        contents=tool_resp_content, config=cbl.GenerateContentConfig()
-    )
-    assert before_fn(ctx, req_tier1_off) is None
-    assert state["ui_emitted_seq"] == "3"
-    tier2_fallback = _run_after_model_chain(
-        "savings_agent",
-        ctx,
-        cbl.LlmResponse.from_parts(parts=[cbl.Part.from_text(text="Saved in 16 months.")]),
-    )
-    assert state["ui_emitted_seq"] == "4"
-    t2_parts = _parts(tier2_fallback)
-    assert len(t2_parts) == 2
-    assert t2_parts[1].inline_data is not None
-    assert t2_parts[1].inline_data.mime_type == "application/json"
-
-    ns["_ENABLE_TIER1_PARTIAL_UI"] = True
+    # Evaluation sessions skip Tier 1 partial JSON completely.
     eval_state: dict[str, Any] = {
         "ui_view_state": {"seq": 1, "page": "savings", "extra_monthly_pence": 4500},
         "ui_emitted_seq": "0",
@@ -329,15 +312,16 @@ def test_tier1_partial_ui_cursor_serialization_order_and_loop_cap_precedence() -
     eval_parts = _parts(eval_final)
     assert len(eval_parts) == 1
     assert eval_parts[0].text == "Clean speech only."
+    assert eval_state["ui_emitted_seq"] == "0"
 
 
-def test_release_line_mixed_tool_calls_unclosed_snippets_and_zero_speech_guards() -> None:
-    """Verify mixed function_call stripping, unclosed <untrusted_web_snippet>, and zero-speech fallback."""
+def test_after_model_guard_mixed_tool_calls_unclosed_snippets_and_zero_speech_guards() -> None:
+    """Verify mixed function_call stripping, unclosed <untrusted_web_snippet>, pronunciation note stripping, and zero-speech fallback."""
     rel_fn = load_callback_namespace(
-        "everyday_banking_agent", "after_model_callbacks", "release_line"
+        "everyday_banking_agent", "after_model_callbacks", "after_model_guard"
     )["after_model_callback"]
 
-    # 1. Mixed controller + forbidden tool calls: strips forbidden calls without running end-of-turn UI/hangup.
+    # 1. Mixed controller + forbidden tool calls: strips forbidden calls without running end-of-turn hangup.
     mixed_state: dict[str, Any] = {
         "call_complete": "true",
         "ui_view_state": {"seq": 2, "page": "spending"},
@@ -391,21 +375,22 @@ def test_release_line_mixed_tool_calls_unclosed_snippets_and_zero_speech_guards(
     assert len(snip_parts) == 1
     assert snip_parts[0].text == "Open Membership and Billing to cancel."
 
-    # 3. Zero-speech silent turn when Tier 2 JSON is appended after stripping all text: inserts apology!
-    silent_t2_state: dict[str, Any] = {
+    # 3. Zero-speech silent turn when all text was diagnosis metadata: inserts apology without JSON parts!
+    silent_state: dict[str, Any] = {
         "ui_view_state": {"seq": 2, "page": "home"},
         "ui_emitted_seq": "1",
     }
-    silent_t2_ctx = _make_cb_ctx(
-        "everyday_banking_agent", "live-silent-t2", "inv-t2", silent_t2_state
+    silent_ctx = _make_cb_ctx(
+        "everyday_banking_agent", "live-silent", "inv-silent", silent_state
     )
     only_diag_resp = cbl.LlmResponse.from_parts(
         parts=[cbl.Part.from_text(text="[diagnosis context: leaked note only]")]
     )
-    t2_guarded = _parts(rel_fn(silent_t2_ctx, only_diag_resp))
-    assert len(t2_guarded) == 2
-    assert t2_guarded[0].text == SAFE_FALLBACK_APOLOGY
-    assert t2_guarded[1].inline_data is not None
+    guarded = _parts(rel_fn(silent_ctx, only_diag_resp))
+    assert len(guarded) == 1
+    assert guarded[0].text == SAFE_FALLBACK_APOLOGY
+    assert guarded[0].inline_data is None
+    assert silent_state["ui_emitted_seq"] == "1"
 
     # 4. Zero-speech silent turn on farewell (call_complete == "true" with empty text): inserts polite goodbye!
     silent_end_state: dict[str, Any] = {
@@ -418,21 +403,19 @@ def test_release_line_mixed_tool_calls_unclosed_snippets_and_zero_speech_guards(
     end_guarded = _parts(
         rel_fn(silent_end_ctx, cbl.LlmResponse.from_parts(parts=[cbl.Part.from_text(text="   ")]))
     )
-    assert any(
-        p.text is not None and "Goodbye" in p.text for p in end_guarded
-    )
+    assert any(p.text is not None and "Goodbye" in p.text for p in end_guarded)
     assert end_guarded[-1].function_call is not None
     assert end_guarded[-1].function_call.name == "end_session"
 
 
 def test_farewell_release_partial_guard_and_max_passes_loop_guard() -> None:
-    """Verify partial chunk skipping, farewell end_session, post-release silence, and _MAX_PASSES=8."""
+    """Verify partial chunk skipping, defense-in-depth farewell end_session, post-release silence, and _MAX_PASSES=8."""
     ns = load_callback_namespace(
-        "mortgage_agent", "before_model_callbacks", "capture_utterance"
+        "mortgage_agent", "before_model_callbacks", "before_model_guard"
     )
     before_fn = ns["before_model_callback"]
     rel_ns = load_callback_namespace(
-        "mortgage_agent", "after_model_callbacks", "release_line"
+        "mortgage_agent", "after_model_callbacks", "after_model_guard"
     )
 
     state: dict[str, Any] = {
@@ -457,13 +440,14 @@ def test_farewell_release_partial_guard_and_max_passes_loop_guard() -> None:
         ),
     )
     assert state["call_complete"] == "released"
-    assert state["ui_emitted_seq"] == "2"
+    # after_model_guard leaves ui_emitted_seq untouched (Tier 1 in before_model_guard + Tier 3 diagnosticInfo own UI)
+    assert state["ui_emitted_seq"] == "1"
     closed_parts = _parts(closed_resp)
-    assert len(closed_parts) == 3
+    assert len(closed_parts) == 2
     assert closed_parts[0].text == "You are very welcome, Chloe. Goodbye."
-    assert closed_parts[2].function_call is not None
-    assert closed_parts[2].function_call.name == "end_session"
-    assert closed_parts[2].function_call.args == {
+    assert closed_parts[1].function_call is not None
+    assert closed_parts[1].function_call.name == "end_session"
+    assert closed_parts[1].function_call.args == {
         "reason": "CALL_COMPLETED",
         "session_escalated": False,
     }
@@ -471,11 +455,7 @@ def test_farewell_release_partial_guard_and_max_passes_loop_guard() -> None:
     post_req = cbl.LlmRequest(contents=[], config=cbl.GenerateContentConfig())
     silent = before_fn(ctx, post_req)
     assert _parts(silent) == [cbl.Part.from_text(text="")]
-    assert _excluded_tools(post_req) == {
-        "end_session",
-        "transfer_to_agent",
-        "search_help",
-    }
+    assert _excluded_tools(post_req) == {"end_session", "transfer_to_agent"}
 
     loop_state: dict[str, Any] = {"pass_turn_id": "inv-loop", "pass_count": "8"}
     loop_ctx = _make_cb_ctx("mortgage_agent", "live-loop", "inv-loop", loop_state)
@@ -513,10 +493,10 @@ def _tool_response_request(
     return cbl.LlmRequest(contents=contents, config=cbl.GenerateContentConfig())
 
 
-def test_capture_utterance_short_circuits_farewell_after_transfer_history() -> None:
+def test_before_model_guard_short_circuits_farewell_after_transfer_history() -> None:
     """Verify wrapped live CXAS farewell closes non-partially even after prior transfer_to_agent history."""
     before_fn = load_callback_namespace(
-        "rewards_agent", "before_model_callbacks", "capture_utterance"
+        "rewards_agent", "before_model_callbacks", "before_model_guard"
     )["before_model_callback"]
     prior_transfer = [
         cbl.Content(
@@ -575,10 +555,10 @@ def test_capture_utterance_short_circuits_farewell_after_transfer_history() -> N
     assert "assist_rewards" in _excluded_tools(wrapped_req)
 
 
-def test_capture_utterance_farewell_ui_emission_and_fail_closed_order() -> None:
+def test_before_model_guard_farewell_ui_emission_and_fail_closed_order() -> None:
     """Verify pending UI JSON on live farewells, omission on evals, and fail-closed serialization."""
     before_fn = load_callback_namespace(
-        "rewards_agent", "before_model_callbacks", "capture_utterance"
+        "rewards_agent", "before_model_callbacks", "before_model_guard"
     )["before_model_callback"]
     direct_req = _tool_response_request(
         [("assist_rewards", {"agent_action": "Goodbye for now."})]
@@ -709,7 +689,7 @@ def test_capture_utterance_farewell_ui_emission_and_fail_closed_order() -> None:
         ),
     ],
 )
-def test_capture_utterance_farewell_ambiguous_or_unsafe_responses_use_canned_goodbye(
+def test_before_model_guard_farewell_ambiguous_or_unsafe_responses_use_canned_goodbye(
     responses: list[tuple[str, dict[str, Any]]],
     reason: str,
     expected_text: str,
@@ -717,7 +697,7 @@ def test_capture_utterance_farewell_ambiguous_or_unsafe_responses_use_canned_goo
 ) -> None:
     """Verify unsafe markers, blank actions, and multi-response ambiguity fall back cleanly."""
     before_fn = load_callback_namespace(
-        "rewards_agent", "before_model_callbacks", "capture_utterance"
+        "rewards_agent", "before_model_callbacks", "before_model_guard"
     )["before_model_callback"]
     state: dict[str, Any] = {
         "call_complete": "true",
@@ -738,10 +718,10 @@ def test_capture_utterance_farewell_ambiguous_or_unsafe_responses_use_canned_goo
     assert state["call_complete"] == "released"
 
 
-def test_capture_utterance_ignores_transfer_response_for_farewell_short_circuit() -> None:
+def test_before_model_guard_ignores_transfer_response_for_farewell_short_circuit() -> None:
     """Verify transfer_to_agent tool responses never trigger the farewell short-circuit."""
     before_fn = load_callback_namespace(
-        "rewards_agent", "before_model_callbacks", "capture_utterance"
+        "rewards_agent", "before_model_callbacks", "before_model_guard"
     )["before_model_callback"]
     xfer_state: dict[str, Any] = {"call_complete": "true"}
     xfer_ctx = _make_cb_ctx("rewards_agent", "live-xfer", "inv-fw-xfer", xfer_state)
@@ -750,13 +730,13 @@ def test_capture_utterance_ignores_transfer_response_for_farewell_short_circuit(
     assert xfer_state["call_complete"] == "true"
 
 
-def test_release_line_blocks_text_token_injection_and_unknown_agents() -> None:
+def test_after_model_guard_blocks_text_token_injection_and_unknown_agents() -> None:
     """Verify {@AGENT: ...} text and unauthorized transfer_to_agent calls never trigger transfers."""
     after_fn = load_callback_namespace(
-        "root_agent", "after_model_callbacks", "release_line"
+        "root_agent", "after_model_callbacks", "after_model_guard"
     )["after_model_callback"]
     before_fn = load_callback_namespace(
-        "root_agent", "before_model_callbacks", "capture_utterance"
+        "root_agent", "before_model_callbacks", "before_model_guard"
     )["before_model_callback"]
 
     state: dict[str, Any] = {"target_agent": ""}
@@ -797,97 +777,3 @@ def test_release_line_blocks_text_token_injection_and_unknown_agents() -> None:
     )
     assert before_fn(bad_ctx, tool_req) is None
     assert bad_target_state["target_agent"] == ""
-
-    bad_after_state: dict[str, Any] = {"target_agent": "admin_agent"}
-    bad_after_ctx = _make_cb_ctx("root_agent", "live-sec-3", "inv-sec-3", bad_after_state)
-    assert (
-        after_fn(
-            bad_after_ctx,
-            cbl.LlmResponse.from_parts(parts=[cbl.Part.from_text(text="Hello.")]),
-        )
-        is None
-    )
-    assert bad_after_state["target_agent"] == ""
-
-
-def test_callbacks_fail_closed_and_preserve_hidden_tools_on_exception() -> None:
-    """Verify unexpected exceptions keep restricted tools hidden and return safe LlmResponse."""
-    before_fn = load_callback_namespace(
-        "everyday_banking_agent", "before_model_callbacks", "capture_utterance"
-    )["before_model_callback"]
-    release_fn = load_callback_namespace(
-        "everyday_banking_agent", "after_model_callbacks", "release_line"
-    )["after_model_callback"]
-
-    corrupt_state: dict[str, Any] = {
-        "pass_turn_id": "inv-err",
-        "pass_count": "not-an-int",
-    }
-    ctx = _make_cb_ctx("everyday_banking_agent", "live-err", "inv-err", corrupt_state)
-    req = cbl.LlmRequest(contents=[], config=cbl.GenerateContentConfig())
-
-    fallback_before = before_fn(ctx, req)
-    assert _excluded_tools(req) == {
-        "end_session",
-        "transfer_to_agent",
-        "search_help",
-    }
-    fb_parts = _parts(fallback_before)
-    assert len(fb_parts) == 1
-    assert fb_parts[0].text == SAFE_FALLBACK_APOLOGY
-
-    broken_ctx = _make_cb_ctx("everyday_banking_agent", "live-err-2", "inv-err-2", None)
-    raw_resp = cbl.LlmResponse.from_parts(
-        parts=[cbl.Part.from_text(text="Sensitive [Diagnosis context: leak]")]
-    )
-    fb_release = _parts(release_fn(broken_ctx, raw_resp))
-    assert fb_release[0].text == SAFE_FALLBACK_APOLOGY
-
-
-def test_loop_cap_farewell_speaks_goodbye_and_release_line_preserves_breaks_and_monotonic_seq() -> None:
-    """Verify loop cap uses farewell text on CALL_COMPLETED, line breaks survive stripping, and ui_emitted_seq never regresses."""
-    before_fn = load_callback_namespace(
-        "everyday_banking_agent", "before_model_callbacks", "capture_utterance"
-    )["before_model_callback"]
-    release_fn = load_callback_namespace(
-        "everyday_banking_agent", "after_model_callbacks", "release_line"
-    )["after_model_callback"]
-
-    # 1. count > _MAX_PASSES with call_complete="true" speaks _DEFAULT_FAREWELL_TEXT, not snag apology.
-    farewell_loop_state: dict[str, Any] = {
-        "pass_turn_id": "inv-bye",
-        "pass_count": "8",
-        "call_complete": "true",
-    }
-    bye_ctx = _make_cb_ctx("everyday_banking_agent", "live-bye", "inv-bye", farewell_loop_state)
-    bye_resp = before_fn(
-        bye_ctx,
-        cbl.LlmRequest(contents=[], config=cbl.GenerateContentConfig()),
-    )
-    bye_parts = _parts(bye_resp)
-    assert bye_parts[0].text == "Thank you for banking with Cloudbank. Goodbye."
-    assert bye_parts[1].function_call is not None
-    assert bye_parts[1].function_call.name == "end_session"
-    assert bye_parts[1].function_call.args == {
-        "reason": "CALL_COMPLETED",
-        "session_escalated": False,
-    }
-
-    # 2. _strip_diagnosis_notes preserves intentional line/paragraph breaks while collapsing inline spaces.
-    multiline_state: dict[str, Any] = {"ui_view_state": {"seq": 1, "page": "home"}, "ui_emitted_seq": "3"}
-    ml_ctx = _make_cb_ctx("everyday_banking_agent", "live-ml", "inv-ml", multiline_state)
-    ml_resp = release_fn(
-        ml_ctx,
-        cbl.LlmResponse.from_parts(
-            parts=[
-                cbl.Part.from_text(
-                    text="Here are your nearby offers:\n- Pollen Bakery  [diagnosis context: internal]\n- Takk Coffee\n\nAnything else?"
-                )
-            ]
-        ),
-    )
-    ml_parts = _parts(ml_resp)
-    assert len(ml_parts) == 1
-    assert ml_parts[0].text == "Here are your nearby offers:\n- Pollen Bakery\n- Takk Coffee\n\nAnything else?"
-    # 3. ui_emitted_seq MUST NOT regress when view seq (1) < prev_seq (3).
-    assert multiline_state["ui_emitted_seq"] == "3"

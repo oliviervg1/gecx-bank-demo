@@ -72,7 +72,36 @@ def assist_savings(
 
 
 # BEGIN SYNCED_CONTROLLER_COMMON
+# BEGIN GROUP: dates_iso
 _PLATFORM_CURRENT_DATE_KEY = "current_date"
+
+
+def _parse_iso_date_strict(
+    raw: str,
+    *,
+    min_year: int | None = None,
+    max_year: int | None = None,
+) -> date | None:
+    """Parse strict YYYY-MM-DD calendar date with optional inclusive year bounds."""
+    text = raw.strip()
+    if len(text) != 10 or text[4] != "-" or text[7] != "-":
+        return None
+    y_s, m_s, d_s = text[:4], text[5:7], text[8:10]
+    if not (y_s.isdigit() and m_s.isdigit() and d_s.isdigit()):
+        return None
+    year, month, day = int(y_s), int(m_s), int(d_s)
+    if min_year is not None and year < min_year:
+        return None
+    if max_year is not None and year > max_year:
+        return None
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+# END GROUP: dates_iso
+
+
+# BEGIN GROUP: dates
 _DEFAULT_DEMO_DATE = "2026-11-24"
 _DEFAULT_DEMO_YMD = (2026, 11, 24)
 _MONTH_NAMES = (
@@ -98,26 +127,14 @@ def _parse_demo_date() -> tuple[int, int, int]:
         or str(context.state.get(_PLATFORM_CURRENT_DATE_KEY) or "").strip()
         or _DEFAULT_DEMO_DATE
     )
-    parts = raw.split("-")
-    if (
-        len(parts) == 3
-        and len(parts[0]) == 4
-        and len(parts[1]) == 2
-        and len(parts[2]) == 2
-        and all(p.isdigit() for p in parts)
-    ):
-        year = int(parts[0])
-        month = int(parts[1])
-        day = int(parts[2])
-        if 2000 <= year <= 2100:
-            try:
-                date(year, month, day)
-                return year, month, day
-            except ValueError:
-                pass
+    parsed = _parse_iso_date_strict(raw, min_year=2000, max_year=2100)
+    if parsed is not None:
+        return parsed.year, parsed.month, parsed.day
     return _DEFAULT_DEMO_YMD
+# END GROUP: dates
 
 
+# BEGIN GROUP: core
 def _emit_ui_view(payload: dict[str, Any]) -> None:
     """Increment ui_view_state.seq monotonically and attach per-vendor anomaly state on spending views."""
     current = dict(context.state.get("ui_view_state") or {})
@@ -138,35 +155,6 @@ def _emit_ui_view(payload: dict[str, Any]) -> None:
             }
     updated["seq"] = next_seq
     context.state["ui_view_state"] = updated
-
-
-def _format_gbp(amount_pence: int) -> str:
-    """Format integer pence as £X,XXX when whole pounds else £X,XXX.XX."""
-    sign = "-" if amount_pence < 0 else ""
-    pounds, pence = divmod(abs(amount_pence), 100)
-    if pence == 0:
-        return f"{sign}£{pounds:,}"
-    return f"{sign}£{pounds:,}.{pence:02d}"
-
-
-def _format_bps(rate_bps: int) -> str:
-    """Format integer basis points as X.XX%."""
-    whole, frac = divmod(abs(rate_bps), 100)
-    return f"{whole}.{frac:02d}%"
-
-
-def _half_up(n: int, d: int) -> int:
-    """Exact integer half-up division for n >= 0 and d > 0."""
-    return (n * 2 + d) // (2 * d)
-
-
-def _to_pence(raw: float | int) -> int:
-    """Clamp model-supplied pound float to [0, £10M] and convert to integer pence."""
-    fx = float(raw or 0.0)
-    if not math.isfinite(fx):
-        return 0
-    clamped = max(0.0, min(fx, 10_000_000.0))
-    return int(math.floor(clamped * 100.0 + 0.5))
 
 
 def _capabilities_message() -> str:
@@ -226,6 +214,65 @@ def _unclear_reset_home_response() -> dict[str, str]:
     return {
         "agent_action": f"I've opened your Home summary on screen. {_capabilities_message()}"
     }
+# END GROUP: core
+
+
+# BEGIN GROUP: spoke_pivot
+def _stage_spoke_transfer(
+    target_agent: str,
+    label: str,
+    *,
+    clear_handoff: bool = False,
+    pass_limit: int = 4,
+) -> dict[str, str]:
+    """Guard pass count and stage target_agent for silent cross-spoke routing."""
+    if int(context.state.get("pass_count") or "0") > pass_limit:
+        return {
+            "agent_action": f"Sure, tell me what you'd like to check on your {label}."
+        }
+    context.state["unclear_count"] = "0"
+    if clear_handoff:
+        context.state["handoff_context"] = {}
+    context.state["target_agent"] = target_agent
+    return {"agent_action": f"Customer wants to explore {label}."}
+# END GROUP: spoke_pivot
+
+
+# BEGIN GROUP: money_gbp
+def _format_gbp(amount_pence: int) -> str:
+    """Format integer pence as £X,XXX when whole pounds else £X,XXX.XX."""
+    sign = "-" if amount_pence < 0 else ""
+    pounds, pence = divmod(abs(amount_pence), 100)
+    if pence == 0:
+        return f"{sign}£{pounds:,}"
+    return f"{sign}£{pounds:,}.{pence:02d}"
+# END GROUP: money_gbp
+
+
+# BEGIN GROUP: money_bps
+def _format_bps(rate_bps: int) -> str:
+    """Format integer basis points as X.XX%."""
+    whole, frac = divmod(abs(rate_bps), 100)
+    return f"{whole}.{frac:02d}%"
+# END GROUP: money_bps
+
+
+# BEGIN GROUP: money_half_up
+def _half_up(n: int, d: int) -> int:
+    """Exact integer half-up division for n >= 0 and d > 0."""
+    return (n * 2 + d) // (2 * d)
+# END GROUP: money_half_up
+
+
+# BEGIN GROUP: money_math
+def _to_pence(raw: float | int) -> int:
+    """Clamp model-supplied pound float to [0, £10M] and convert to integer pence."""
+    fx = float(raw or 0.0)
+    if not math.isfinite(fx):
+        return 0
+    clamped = max(0.0, min(fx, 10_000_000.0))
+    return int(math.floor(clamped * 100.0 + 0.5))
+# END GROUP: money_math
 # END SYNCED_CONTROLLER_COMMON
 
 
@@ -534,15 +581,9 @@ def _handle_switch_intent(switch_intent: str) -> dict:
             "REWARDS": ("rewards_agent", "local partner rewards"),
         }
         target, label = targets[switch_intent]
-        if int(context.state.get("pass_count") or "0") > 4:
-            return {
-                "agent_action": f"Sure, tell me what you'd like to check on your {label}."
-            }
-        context.state["unclear_count"] = "0"
-        if switch_intent == "REWARDS":
-            context.state["handoff_context"] = {}
-        context.state["target_agent"] = target
-        return {"agent_action": f"Customer wants to explore {label}."}
+        return _stage_spoke_transfer(
+            target, label, clear_handoff=(switch_intent == "REWARDS")
+        )
 
     return _handle_unclear()
 

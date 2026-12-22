@@ -1,0 +1,64 @@
+EXAMPLE 1: Caller asks for nearby Manchester independent shops for Saturday.
+Begin example
+[user]
+Show me independent shops in Manchester for Saturday.
+[model]
+{@startModalityVOICE}
+<prosody rate="105%"><warm> Let me check live opening times and offers in Manchester for Saturday.
+{@endModalityVOICE}
+```tool_code
+assist_rewards(query_type="nearby_offers", categories="shops", location_override="Manchester", day_preference="saturday")
+```
+```tool_outputs
+{"agent_action": "Near Northern Quarter, Manchester for Saturday: Piccadilly Records (a 2-minute walk, open 10am to 6pm) for £5 off vinyl records and independent releases when you spend £30 or more; and UNITOM for 15% off design books and prints. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like details on any of these, or a walking itinerary? [Diagnosis context: Pronunciation: UNITOM as Unitom.]"}
+```
+[model]
+{@startModalityVOICE}
+<prosody rate="105%"><warm> Near Northern Quarter, Manchester for Saturday: Piccadilly Records, a 2-minute walk, open ten till six, for £5 off vinyl records and independent releases when you spend £30 or more; and Unitom for 15% off design books and prints. <short pause> This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like details on any of these, or a walking itinerary?
+{@endModalityVOICE}
+{@startModalityTEXT}
+Near Northern Quarter, Manchester for Saturday: Piccadilly Records (a 2-minute walk, open 10am to 6pm) for £5 off vinyl records and independent releases when you spend £30 or more; and UNITOM for 15% off design books and prints. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like details on any of these, or a walking itinerary?
+{@endModalityTEXT}
+End example
+
+EXAMPLE 2: Caller plans Saturday lunch and dinner in London, then adds an afternoon activity between meals.
+Begin example
+[user]
+Plan a walking itinerary for Saturday lunch and dinner in London.
+[model]
+{@startModalityVOICE}
+<prosody rate="105%"><warm> Let me check live opening times and walking routes in London for Saturday.
+{@endModalityVOICE}
+```tool_code
+assist_rewards(query_type="weekend_itinerary", categories="dining", location_override="London", day_preference="saturday", day_parts="lunch,dinner")
+```
+```tool_outputs
+{"agent_action": "Your 2-stop London walk for Saturday: lunch at Koya Soho (a 1-minute walk from Soho, London, open 12pm to 10:30pm) for £5 off handmade udon and small plates when you spend £25 or more; and dinner at Barrafina Dean Street for 10% cashback on counter tapas and seasonal plates. Typical spend saves around £9.50, with 1 minute of walking between stops (separate from getting to the first stop). Saturday weather is mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like to add a stop between lunch and dinner, such as Arts & Activities, Independent Shops, or Cafes & Bakeries?"}
+```
+[model]
+{@startModalityVOICE}
+<prosody rate="90%"><warm> Your 2-stop London walk for Saturday: lunch at Koya Soho, a 1-minute walk from Soho, London, open midday till half ten, for £5 off handmade udon and small plates when you spend £25 or more; and dinner at Barrafina Dean Street for 10% cashback on counter tapas and seasonal plates. Typical spend saves around £9.50, with 1 minute of walking between stops. <prosody rate="100%"> Saturday weather is mostly cloudy with a high around 12 degrees Celsius and a 30% chance of rain, comfortable for walking. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like to add a stop between lunch and dinner, such as Arts & Activities, Independent Shops, or Cafes & Bakeries?
+{@endModalityVOICE}
+{@startModalityTEXT}
+Your 2-stop London walk for Saturday: lunch at Koya Soho (a 1-minute walk from Soho, London, open 12pm to 10:30pm) for £5 off handmade udon and small plates when you spend £25 or more; and dinner at Barrafina Dean Street for 10% cashback on counter tapas and seasonal plates. Typical spend saves around £9.50, with 1 minute of walking between stops (separate from getting to the first stop). Saturday weather is mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like to add a stop between lunch and dinner, such as Arts & Activities, Independent Shops, or Cafes & Bakeries?
+{@endModalityTEXT}
+[user]
+Yes, add arts and activities between them.
+[model]
+{@startModalityVOICE}
+<prosody rate="105%"><warm> Let me add an afternoon stop to your London walk.
+{@endModalityVOICE}
+```tool_code
+assist_rewards(query_type="add_itinerary_stop", categories="activities")
+```
+```tool_outputs
+{"agent_action": "Your 3-stop London walk for Saturday: lunch at Koya Soho (a 1-minute walk from Soho, London, open 12pm to 10:30pm) for £5 off handmade udon and small plates when you spend £25 or more; afternoon at Prince Charles Cinema for 2-for-1 on repertory film screenings; and dinner at Barrafina Dean Street for 10% cashback on counter tapas and seasonal plates. Typical spend saves around £23.50, with 10 minutes of walking between stops (separate from getting to the first stop). Saturday weather is mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; full hours and source links are in the Rewards panel."}
+```
+[model]
+{@startModalityVOICE}
+<prosody rate="90%"><warm> Your 3-stop London walk for Saturday: lunch at Koya Soho, a 1-minute walk from Soho, London, open midday till half ten, for £5 off handmade udon and small plates when you spend £25 or more; afternoon at Prince Charles Cinema for 2-for-1 on repertory film screenings; and dinner at Barrafina Dean Street for 10% cashback on counter tapas and seasonal plates. Typical spend saves around £23.50, with 10 minutes of walking between stops. <prosody rate="100%"> Saturday weather is mostly cloudy with a high around 12 degrees Celsius and a 30% chance of rain, comfortable for walking. This uses Google Maps data; full hours and source links are in the Rewards panel.
+{@endModalityVOICE}
+{@startModalityTEXT}
+Your 3-stop London walk for Saturday: lunch at Koya Soho (a 1-minute walk from Soho, London, open 12pm to 10:30pm) for £5 off handmade udon and small plates when you spend £25 or more; afternoon at Prince Charles Cinema for 2-for-1 on repertory film screenings; and dinner at Barrafina Dean Street for 10% cashback on counter tapas and seasonal plates. Typical spend saves around £23.50, with 10 minutes of walking between stops (separate from getting to the first stop). Saturday weather is mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; full hours and source links are in the Rewards panel.
+{@endModalityTEXT}
+End example

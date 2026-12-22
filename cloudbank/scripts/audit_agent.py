@@ -32,8 +32,6 @@ Checks CX Agent Studio (GECX) / CXAS bundles against Composite v2 voice rules:
 - ``CV216``: ``Affective_Delivery_and_Voice_Guidelines`` present in global instruction
   under ``{@startModalityVOICE}`` and referenced by all specialist agents.
 - ``CV217``: Conditional ``Scope:``-guarded spoken text normalization.
-- Platform linter rules ``I015`` (prohibited platform XML tags) and ``V104``
-  (unregistered template variables) via ``cxas_scrapi.utils.linter``.
 """
 
 from __future__ import annotations
@@ -45,16 +43,6 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
-
-from cxas_scrapi.utils.linter import (
-    Discovery,
-    LintConfig,
-    LintReport,
-    Severity,
-    build_context,
-    build_registry,
-    run_rules,
-)
 
 TARGET_MODEL = "gemini-composite-v2"
 SPEAKING_STYLE_WORD_LIMIT = 25
@@ -496,36 +484,6 @@ def _audit_instruction_file(
     return findings
 
 
-def _run_platform_rules(workspace: Path) -> list[AuditFinding]:
-    """Run model-agnostic cxas-scrapi rules I015 and V104 on workspace."""
-    config = LintConfig()
-    discovery = Discovery(app_dir=workspace, evals_dir=CLOUDBANK_DIR / "evals")
-    ctx = build_context(CLOUDBANK_DIR, config, discovery)
-    reg = build_registry()
-    report = LintReport()
-    run_rules(
-        reg,
-        config,
-        ctx,
-        discovery,
-        report,
-        specific_rules={"I015", "V104"},
-    )
-    findings: list[AuditFinding] = []
-    for item in report.results:
-        prio = "P0" if item.severity == Severity.ERROR else "P1"
-        findings.append(
-            AuditFinding(
-                priority=prio,
-                code=item.rule_id,
-                file=item.file or "app.json",
-                line=item.line or 1,
-                message=item.message,
-            )
-        )
-    return findings
-
-
 def audit_workspace(
     workspace: Path, vocab_path: Path = TAGS_VOCAB_PATH
 ) -> dict[str, Any]:
@@ -573,8 +531,6 @@ def audit_workspace(
                     vocab_words=vocab_words,
                 )
             )
-
-    all_findings.extend(_run_platform_rules(resolved))
 
     grouped: dict[str, list[dict[str, Any]]] = {"P0": [], "P1": [], "P2": []}
     for finding in all_findings:

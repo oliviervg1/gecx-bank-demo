@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import shutil
 import sys
 import types as py_types
 from pathlib import Path
@@ -11,6 +13,7 @@ from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
+import yaml
 
 CLOUDBANK_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = CLOUDBANK_ROOT / "scripts"
@@ -117,8 +120,43 @@ def test_preflight_goldens_runs_real_suite_with_zero_rpcs(
     )
     manifest = run_golden_evals.preflight_goldens(GOLDENS_DIR, app_dir=APP_DIR)
     all_names = [name for _, names in manifest for name in names]
-    assert len(manifest) >= 5
-    assert len(all_names) == len(set(all_names)) >= 11
+    assert len(all_names) == len(set(all_names))
+
+    disk_all: set[str] = set()
+    disk_sample_only: set[str] = set()
+    for gf in sorted(GOLDENS_DIR.glob("*.yaml")):
+        raw = yaml.safe_load(gf.read_text(encoding="utf-8"))
+        for conv in raw.get("conversations") or []:
+            cname = str(conv["conversation"])
+            disk_all.add(cname)
+            if "sample_demo_only" in (conv.get("tags") or []):
+                disk_sample_only.add(cname)
+
+    stock_banking_goldens = {
+        "chloe_hero_multi_product_journey",
+        "chloe_unrecognised_anomaly_journey",
+        "david_mortgage_renewal_and_ee_vendor_journey",
+        "sarah_overpayment_erc_cap_and_savings_journey",
+        "tom_renter_readiness_to_deposit_savings_journey",
+        "tom_renter_declines_savings_pivot_journey",
+        "tom_two_strike_unclear_recovery_journey",
+    }
+    stock_sample_demo = {
+        "rewards_nearby_filter_and_source_journey",
+        "rewards_weekend_itinerary_override_and_everyday_pivot_journey",
+        "rewards_browser_location_out_of_area_and_spoke_pivots_journey",
+        "rewards_lunch_dinner_briefing_and_afternoon_upsell_journey",
+    }
+    assert stock_banking_goldens <= disk_all
+    assert stock_sample_demo <= disk_sample_only
+    assert stock_banking_goldens <= set(all_names)
+    if run_golden_evals.active_catalog_mode(GOLDENS_DIR, APP_DIR) == "sample_demo":
+        assert len(manifest) >= 5
+        assert set(all_names) == disk_all
+    else:
+        assert len(manifest) >= 4
+        assert set(all_names) == (disk_all - disk_sample_only)
+        assert not (stock_sample_demo & set(all_names))
 
 
 def test_preflight_rejects_empty_malformed_duplicate_zero_assertion_and_remote_expectations(
@@ -419,6 +457,139 @@ def test_resolve_evaluations_by_prefix_excludes_scenarios(
     assert run_golden_evals.resolve_evaluations_by_prefix(TEST_APP, "chloe") == [
         f"{TEST_APP}/evaluations/g1"
     ]
+
+
+def test_partner_pilot_filters_mixed_yaml_leaves_excluded_remote_untouched_and_skips_in_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In partner_pilot mode, filter per conversation, never delete excluded remotes, and skip them on run."""
+    mixed_yaml = tmp_path / "mixed_rewards.yaml"
+    mixed_yaml.write_text(
+        """common_session_parameters:
+  persona_id: "chloe"
+conversations:
+  - conversation: "rewards_sample_demo_journey"
+    tags:
+      - "P0"
+      - "rewards"
+      - "sample_demo_only"
+    turns:
+      - user: "Show local rewards."
+        tool_calls:
+          - action: route_banking_intent
+            args:
+              intent: "REWARDS"
+          - action: transfer_to_agent
+            args:
+              agent: "rewards_agent"
+        agent:
+          - "# silent"
+          - "Sample Manchester rewards."
+  - conversation: "rewards_pilot_custom_journey"
+    tags:
+      - "P0"
+      - "rewards"
+      - "pilot"
+    turns:
+      - user: "Show local rewards."
+        tool_calls:
+          - action: route_banking_intent
+            args:
+              intent: "REWARDS"
+          - action: transfer_to_agent
+            args:
+              agent: "rewards_agent"
+        agent:
+          - "# silent"
+          - "Pilot rewards."
+""",
+        encoding="utf-8",
+    )
+
+    # 1. Preflight excludes only sample_demo_only conversation in partner_pilot mode
+    pilot_manifest = run_golden_evals.preflight_goldens(
+        tmp_path, app_dir=APP_DIR, catalog_mode="partner_pilot"
+    )
+    assert len(pilot_manifest) == 1
+    assert pilot_manifest[0][1] == ["rewards_pilot_custom_journey"]
+
+    # Explicit include_sample_demo=True keeps both
+    full_manifest = run_golden_evals.preflight_goldens(
+        tmp_path,
+        app_dir=APP_DIR,
+        catalog_mode="partner_pilot",
+        include_sample_demo=True,
+    )
+    assert full_manifest[0][1] == [
+        "rewards_sample_demo_journey",
+        "rewards_pilot_custom_journey",
+    ]
+
+    # 2. Sync uploads only pilot conversation and NEVER deletes stale remote sample_demo_only or unrelated evals
+    remote_store = [
+        _fake_eval("ev-old-pilot", "rewards_pilot_custom_journey", is_golden=True, etag="etag-p1"),
+        _fake_eval("ev-stale-sample", "rewards_sample_demo_journey", is_golden=True, etag="etag-s1"),
+        _fake_eval("ev-unrelated", "external_partner_eval", is_golden=True, etag="etag-u1"),
+    ]
+    deleted_names: list[str] = []
+    created_names: list[str] = []
+
+    fake_client = MagicMock()
+    fake_client.client.list_evaluation_runs.return_value = []
+    fake_client.client.list_evaluation_datasets.return_value = []
+    fake_client.list_evaluations.side_effect = lambda _app=None, app_name=None: list(remote_store)
+
+    def _del(*, request: Any) -> None:
+        deleted_names.append(request.name)
+        remote_store[:] = [ev for ev in remote_store if ev.name != request.name]
+
+    def _create(evaluation: dict, app_name: str = "") -> SimpleNamespace:
+        del app_name
+        created_names.append(evaluation["displayName"])
+        ev = _fake_eval("ev-new-pilot", evaluation["displayName"], is_golden=True)
+        remote_store.append(ev)
+        return ev
+
+    fake_client.client.delete_evaluation.side_effect = _del
+    fake_client.create_evaluation.side_effect = _create
+
+    tool_map = {"route_banking_intent": f"{TEST_APP}/tools/tool-id-route-999"}
+    agent_map = {"rewards_agent": f"{TEST_APP}/agents/agent-id-rewards-777"}
+    monkeypatch.setattr(run_golden_evals, "evaluations_client", lambda _res: fake_client)
+    monkeypatch.setattr(manage_app, "evaluations_client", lambda _res: fake_client)
+    monkeypatch.setattr(
+        run_golden_evals,
+        "eval_utils_client",
+        lambda res: _bound_offline_eval_utils(res, tool_map, agent_map),
+    )
+
+    run_golden_evals.sync_evals(
+        TEST_APP,
+        tmp_path,
+        app_dir=APP_DIR,
+        assume_yes=True,
+        catalog_mode="partner_pilot",
+    )
+
+    assert deleted_names == [f"{TEST_APP}/evaluations/ev-old-pilot"]
+    assert created_names == ["rewards_pilot_custom_journey"]
+    remaining_display_names = {ev.display_name for ev in remote_store}
+    assert remaining_display_names == {
+        "rewards_pilot_custom_journey",
+        "rewards_sample_demo_journey",
+        "external_partner_eval",
+    }
+
+    # 3. resolve_evaluations_by_prefix with excluded_sample_demo_golden_names skips the stale sample remote
+    excluded = run_golden_evals.excluded_sample_demo_golden_names(
+        tmp_path, app_dir=APP_DIR, catalog_mode="partner_pilot"
+    )
+    assert excluded == {"rewards_sample_demo_journey"}
+    resolved = run_golden_evals.resolve_evaluations_by_prefix(
+        TEST_APP, "rewards_", excluded_names=excluded
+    )
+    assert resolved == [f"{TEST_APP}/evaluations/ev-new-pilot"]
 
 
 def test_run_live_evaluations_never_cancels_other_users_active_runs(
@@ -1039,3 +1210,79 @@ def test_partial_final_harvest_exception_missing_run_id_failed_cancel_and_accura
     monkeypatch.setattr(manage_app, "evaluations_client", lambda _res: fake_cleanup)
     with pytest.raises(RuntimeError, match="Incomplete active evaluation run cleanup"):
         run_golden_evals.cleanup_active_runs(TEST_APP, assume_yes=True)
+
+
+def test_active_catalog_mode_follows_configured_app_workspace_and_fails_closed(
+    tmp_path: Path,
+) -> None:
+    """Configured app_dir governs catalog_mode even when goldens_dir lives in another tree, and missing/blank modes fail closed."""
+    pilot_ws = tmp_path / "pilot_ws"
+    pilot_app = pilot_ws / "cxas_app" / "Cloudbank"
+    (pilot_ws / "shared").mkdir(parents=True)
+    shutil.copytree(APP_DIR, pilot_app)
+    (pilot_ws / "shared" / "rewards_merchants.json").write_text(
+        json.dumps({"catalog_mode": "partner_pilot", "cities": {}, "merchants": []}),
+        encoding="utf-8",
+    )
+
+    # Separate sample_demo goldens tree vs partner_pilot app workspace -> app_dir MUST win!
+    assert (
+        run_golden_evals.active_catalog_mode(goldens_dir=GOLDENS_DIR, app_dir=pilot_app)
+        == "partner_pilot"
+    )
+    manifest = run_golden_evals.preflight_goldens(GOLDENS_DIR, app_dir=pilot_app)
+    active_names = {name for _, names in manifest for name in names}
+    assert "rewards_nearby_filter_and_source_journey" not in active_names
+    assert "chloe_hero_multi_product_journey" in active_names
+
+    # Actual CLI combination: config file in a sample_demo dir pointing app_dir to the pilot tree -> app_dir MUST win over ws.root!
+    demo_cfg_dir = tmp_path / "demo_cfg_ws"
+    (demo_cfg_dir / "shared").mkdir(parents=True)
+    (demo_cfg_dir / "shared" / "rewards_merchants.json").write_text(
+        json.dumps({"catalog_mode": "sample_demo", "cities": {}, "merchants": []}),
+        encoding="utf-8",
+    )
+    cfg_path = demo_cfg_dir / "gecx-config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "gcp_project_id": "demo-proj",
+                "location": "eu",
+                "app_name": "Cloudbank",
+                "deployed_app_id": "11111111-2222-3333-4444-555555555555",
+                "app_dir": str(pilot_ws / "cxas_app"),
+                "goldens_dir": str(GOLDENS_DIR),
+                "simulations_dir": str(CLOUDBANK_ROOT / "evals" / "simulations"),
+            }
+        ),
+        encoding="utf-8",
+    )
+    ws = run_golden_evals.load_workspace(cfg_path)
+    assert ws.root == demo_cfg_dir.resolve()
+    assert ws.app_dir == pilot_app.resolve()
+    assert (
+        run_golden_evals.active_catalog_mode(
+            goldens_dir=ws.goldens_dir, app_dir=ws.app_dir, workspace_root=ws.root
+        )
+        == "partner_pilot"
+    )
+    cli_manifest = run_golden_evals.preflight_goldens(
+        ws.goldens_dir, app_dir=ws.app_dir, workspace_root=ws.root
+    )
+    cli_names = {name for _, names in cli_manifest for name in names}
+    assert "rewards_nearby_filter_and_source_journey" not in cli_names
+    assert "chloe_hero_multi_product_journey" in cli_names
+    # End-to-end CLI main() preflight succeeds using the pilot app_dir
+    run_golden_evals.main(["--config", str(cfg_path), "preflight"])
+
+    # Missing, blank, or unknown catalog_mode MUST fail closed instead of defaulting to sample_demo
+    (pilot_ws / "shared" / "rewards_merchants.json").write_text(
+        json.dumps({"catalog_mode": "", "cities": {}, "merchants": []}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Invalid or missing catalog_mode"):
+        run_golden_evals.active_catalog_mode(goldens_dir=GOLDENS_DIR, app_dir=pilot_app)
+
+    (pilot_ws / "shared" / "rewards_merchants.json").unlink()
+    with pytest.raises(ValueError, match="missing rewards catalogue"):
+        run_golden_evals.active_catalog_mode(goldens_dir=GOLDENS_DIR, app_dir=pilot_app)
