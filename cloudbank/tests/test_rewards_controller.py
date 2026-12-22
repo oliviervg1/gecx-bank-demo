@@ -3790,7 +3790,7 @@ def _make_london_multi_stop_catalog() -> dict[str, Any]:
             },
             {
                 "id": "london-gays-the-word",
-                "name": "Gay's The Word Bookshop",
+                "name": "Gay's The Word",
                 "city": "london",
                 "neighbourhood": "Bloomsbury",
                 "address": "66 Marchmont Street, London",
@@ -4195,3 +4195,191 @@ def test_closed_catalogue_fallback_respects_target_stops(
     ns = _load_synthetic_rewards_ns(st, catalog=closed_catalog)
     closed_plan = ns["_select_itinerary_plan"]("london", [], "sunday", target_stops=2)
     assert len(closed_plan) == 2
+
+
+def test_browse_preserves_itinerary_add_stop_locks_existing_and_caps_walkable_distance(
+    struct_fixtures: dict[str, dict[str, Any]],
+    ui_view_state_schema: dict[str, Any],
+) -> None:
+    """Verify browsing side-questions preserve active trips, add_itinerary_stop locks stops, and walkable radius excludes far-east treks."""
+    catalog = _make_london_multi_stop_catalog()
+    catalog["merchants"].extend(
+        [
+            {
+                "id": "london-kaffeine",
+                "name": "Kaffeine",
+                "city": "london",
+                "neighbourhood": "Fitzrovia",
+                "address": "66 Great Titchfield Street, London",
+                "postcode": "W1W 7QJ",
+                "lat": 51.5185,
+                "lng": -0.1403,
+                "category": "coffee_and_bakery",
+                "reward_type": "percentage_off",
+                "discount_pct": 15,
+                "offer_title": "breakfast pastries and speciality coffee",
+                "typical_spend_pence": 1400,
+                "fallback_hours_by_day": {
+                    "weekday": "07:30-17:00",
+                    "saturday": "08:30-17:00",
+                    "sunday": "09:00-17:00",
+                },
+                "indoor": True,
+                "short_blurb": "Independent Fitzrovia breakfast cafe.",
+                "itinerary_slot": "morning",
+            },
+            {
+                "id": "london-the-common-press",
+                "name": "The Common Press",
+                "city": "london",
+                "neighbourhood": "Shoreditch",
+                "address": "118 Bethnal Green Road, London",
+                "postcode": "E2 6DG",
+                "lat": 51.5250,
+                "lng": -0.0712,
+                "category": "shops",
+                "reward_type": "percentage_off",
+                "discount_pct": 15,
+                "offer_title": "independent books and gifts",
+                "typical_spend_pence": 2000,
+                "fallback_hours_by_day": {
+                    "weekday": "10:00-18:00",
+                    "saturday": "10:00-18:00",
+                    "sunday": "11:00-17:00",
+                },
+                "indoor": True,
+                "short_blurb": "East London community bookshop.",
+                "itinerary_slot": "late_morning",
+            },
+            {
+                "id": "london-conservatory-archives",
+                "name": "Conservatory Archives",
+                "city": "london",
+                "neighbourhood": "Hackney Road",
+                "address": "493 Hackney Road, London",
+                "postcode": "E2 9ED",
+                "lat": 51.5325,
+                "lng": -0.0587,
+                "category": "florists",
+                "reward_type": "free_perk",
+                "reward_badge": "Free plant pot",
+                "estimated_saving_pence": 700,
+                "offer_title": "with any indoor botanical purchase",
+                "typical_spend_pence": 2800,
+                "fallback_hours_by_day": {
+                    "weekday": "10:00-18:00",
+                    "saturday": "10:00-18:00",
+                    "sunday": "11:00-17:00",
+                },
+                "indoor": True,
+                "short_blurb": "Hackney Road botanical studio.",
+                "itinerary_slot": "late_morning",
+            },
+        ]
+    )
+
+    for add_turn_kwargs in (
+        {"query_type": "add_itinerary_stop"},
+        {"stop_count": "4"},
+    ):
+        st = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+        ns = _load_synthetic_rewards_ns(st, catalog=catalog)
+
+        # Turn 2: breakfast -> shopping -> lunch itinerary
+        plan_res = ns["assist_rewards"](
+            query_type="weekend_itinerary",
+            categories="coffee_and_bakery,shops,dining",
+            location_override="London",
+            day_parts="morning,late_morning,lunch",
+        )
+        _assert_rewards_envelope(plan_res, st, ui_view_state_schema)
+        base_ids = list(st["ui_view_state"]["rewards_merchant_ids"])
+        assert len(base_ids) == 3
+        assert [
+            st["ui_view_state"]["rewards_items"][mid]["itinerary_role"] for mid in base_ids
+        ] == ["morning", "late_morning", "lunch"]
+        assert "london-the-common-press" not in base_ids
+
+        # Turn 3: browsing side-question ("presents" = shops,florists) preserves itinerary and excludes 5+ km East London
+        browse_res = ns["assist_rewards"](
+            query_type="nearby_offers",
+            categories="shops,florists",
+        )
+        browse_txt = _assert_rewards_envelope(browse_res, st, ui_view_state_schema)
+        browse_ids = st["ui_view_state"]["rewards_merchant_ids"]
+        assert "london-the-common-press" not in browse_ids
+        assert "london-conservatory-archives" not in browse_ids
+        assert st["rewards_state"]["last_itinerary_stop_ids"] == base_ids
+        assert "add one to your walking itinerary" in browse_txt
+
+        # Turn 4: "Add one more nearby stop to our trip" locks all 3 original stops and adds 1 nearby gift stop
+        add_res = ns["assist_rewards"](**add_turn_kwargs)
+        _assert_rewards_envelope(add_res, st, ui_view_state_schema)
+        added_ids = st["ui_view_state"]["rewards_merchant_ids"]
+        assert len(added_ids) == 4
+        for orig_id in base_ids:
+            assert orig_id in added_ids
+        assert "london-the-common-press" not in added_ids
+        assert "london-conservatory-archives" not in added_ids
+        assert [
+            st["ui_view_state"]["rewards_items"][mid]["itinerary_role"] for mid in added_ids
+        ] == ["morning", "late_morning", "lunch", "afternoon"]
+
+    # Named stop add, duplicate stop check, unknown stop check, and 4-stop maximum check
+    st_n = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_n = _load_synthetic_rewards_ns(st_n, catalog=catalog)
+    ns_n["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="coffee_and_bakery,shops,dining",
+        location_override="London",
+        day_parts="morning,late_morning,lunch",
+    )
+    orig_3 = list(st_n["ui_view_state"]["rewards_merchant_ids"])
+    named_res = ns_n["assist_rewards"](
+        query_type="add_itinerary_stop",
+        merchant_name="Goode Flowers",
+    )
+    _assert_rewards_envelope(named_res, st_n, ui_view_state_schema)
+    after_4 = st_n["ui_view_state"]["rewards_merchant_ids"]
+    assert len(after_4) == 4
+    assert "london-goode-flowers" in after_4
+    for orig_id in orig_3:
+        assert orig_id in after_4
+
+    dup_res = ns_n["assist_rewards"](
+        query_type="add_itinerary_stop",
+        merchant_name="Goode Flowers",
+    )
+    assert "already on your walking itinerary" in dup_res["agent_action"]
+
+    unk_res = ns_n["assist_rewards"](
+        query_type="add_itinerary_stop",
+        merchant_name="Nonexistent Emporium",
+    )
+    assert "could not find" in unk_res["agent_action"].lower()
+
+    full_res = ns_n["assist_rewards"](query_type="add_itinerary_stop")
+    assert "already has 4 stops" in full_res["agent_action"]
+
+    # "Gay's The Word" matches Google Maps title without extra "Bookshop" token
+    gays_merchant = next(m for m in catalog["merchants"] if m["id"] == "london-gays-the-word")
+    verified = ns_n["_verify_place_match"](
+        gays_merchant,
+        {
+            "summary": "Gay's The Word (66 Marchmont Street, WC1N 1AB) [0]. Monday: 10:00 AM - 6:00 PM [0].",
+            "places": [
+                {
+                    "location": {"latitude": 51.5254, "longitude": -0.1251},
+                    "attribution": {
+                        "title": "Gay's The Word - Google Maps",
+                        "url": "https://maps.google.com/?cid=123456",
+                    },
+                    "googleMapsLinks": {"placeUrl": "https://maps.google.com/?cid=123456"},
+                }
+            ],
+        },
+        ns_n["date"](2026, 12, 21),
+        "weekday",
+    )
+    assert verified["hours_status"] == "verified"
+    assert verified["maps_uri"] == "https://maps.google.com/?cid=123456"

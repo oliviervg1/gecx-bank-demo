@@ -45,7 +45,7 @@ Tom rents (`accounts.mortgage` is omitted in `cloudbank/shared/personas/tom.json
 
 ## 4. Conversational-First Local Rewards Walkthrough: Chloe (`Homeowner`, 4 Turns)
 
-Chloe starts in Manchester (`Northern Quarter, Manchester` default anchor) with the expanded 64-venue public `sample_demo` catalogue (`cloudbank/shared/rewards_merchants.json`, 16 independent venues per city across 7 categories and 5 reward variants).
+Chloe starts in Manchester (`Northern Quarter, Manchester` default anchor) with the expanded 68-venue public `sample_demo` catalogue (`cloudbank/shared/rewards_merchants.json`, covering Manchester, Leeds, Bristol, and London across 7 categories and 5 reward variants).
 
 | Turn | Caller Utterance | Active Agent(s) | Python Controller Call(s) & Google Maps MCP Calls | `ui_view_state` (`seq`) & Screen Effect | Concierge Response Summary |
 | :--- | :--- | :--- | :--- | :--- | :--- |

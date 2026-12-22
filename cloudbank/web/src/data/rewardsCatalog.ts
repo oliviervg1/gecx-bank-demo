@@ -108,6 +108,7 @@ export const ITINERARY_SLOT_LABELS: Record<RewardsItineraryRole, string> = {
 
 const MAX_ITINERARY_STOPS = 4
 const MAX_SLOT_CANDIDATES = 6
+const MAX_WALKABLE_METERS = 2600
 
 const ITINERARY_ROLES_IN_ORDER: readonly RewardsItineraryRole[] = [
   'morning',
@@ -706,7 +707,19 @@ function buildItineraryRoleSpecs(
 }
 
 interface CandidateScore {
-  scalars: [number, number, number, number, number, number, number, number, number, number]
+  scalars: [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ]
   indexTiebreak: number[]
 }
 
@@ -730,6 +743,7 @@ function scoreItineraryCandidate(
   prioSet: ReadonlySet<string>,
   catIndex: ReadonlyMap<string, number>,
   originCoords: [number, number] | null,
+  lockedSet?: ReadonlySet<string>,
 ): CandidateScore {
   const k = seq.length
   let adjacentFood = 0
@@ -788,10 +802,19 @@ function scoreItineraryCandidate(
     indexTiebreak.push(catIndex.get(m.id) ?? 9999)
   }
 
+  const chosenIds = new Set<string>(seq.map((m) => m.id))
+  let missingLocked = 0
+  if (lockedSet && lockedSet.size > 0) {
+    for (const lid of lockedSet) {
+      if (!chosenIds.has(lid)) missingLocked += 1
+    }
+  }
+
   return {
     scalars: [
       nonDinnerInDinner,
       nonLunchInLunch,
+      missingLocked,
       adjacentFood,
       postDiningWellness,
       nonMorningInMorning,
@@ -805,9 +828,47 @@ function scoreItineraryCandidate(
   }
 }
 
+function filterWalkableOpenMerchants(
+  cityOpen: readonly RewardsMerchant[],
+  originCoords: [number, number] | null,
+  keepIds: ReadonlySet<string>,
+): RewardsMerchant[] {
+  if (originCoords === null || cityOpen.length === 0) return [...cityOpen]
+  const distFromOrigin = (m: RewardsMerchant): number => {
+    const coords = merchantCoords(m)
+    if (coords === null) return 0
+    return pairDistanceMeters(originCoords[0], originCoords[1], coords[0], coords[1])
+  }
+  const nearby = cityOpen.filter(
+    (m) => distFromOrigin(m) <= MAX_WALKABLE_METERS || keepIds.has(m.id),
+  )
+  if (nearby.some((m) => distFromOrigin(m) <= MAX_WALKABLE_METERS)) {
+    return nearby
+  }
+  let anchor = cityOpen[0]!
+  let minDist = distFromOrigin(anchor)
+  for (let i = 1; i < cityOpen.length; i++) {
+    const d = distFromOrigin(cityOpen[i]!)
+    if (d < minDist) {
+      minDist = d
+      anchor = cityOpen[i]!
+    }
+  }
+  const aCoords = merchantCoords(anchor)
+  if (aCoords === null) return [...cityOpen]
+  const clustered = cityOpen.filter((m) => {
+    if (keepIds.has(m.id)) return true
+    const mc = merchantCoords(m)
+    return (
+      mc === null || pairDistanceMeters(aCoords[0], aCoords[1], mc[0], mc[1]) <= MAX_WALKABLE_METERS
+    )
+  })
+  return clustered.length > 0 ? clustered : [...cityOpen]
+}
+
 /**
  * Exact 1:1 mirror of assist_rewards._select_itinerary_plan.
- * Plans logically paced, non-stacked, shortest-path (merchant, role) stops strictly
+ * Plans logically paced, walkable, non-stacked, shortest-path (merchant, role) stops strictly
  * within selectedCategories and opening hours, matching parity_vectors.json element-for-element.
  */
 export function selectItineraryPlan(
@@ -821,6 +882,8 @@ export function selectItineraryPlan(
   originLng?: number | null,
   dayParts: readonly string[] = [],
   targetStops: number = 0,
+  lockedIds: readonly string[] = [],
+  explicitIncludeIds: readonly string[] = [],
 ): PlannedItineraryStop[] {
   const catIndex = new Map<string, number>()
   merchants.forEach((m, idx) => catIndex.set(m.id, idx))
@@ -829,7 +892,7 @@ export function selectItineraryPlan(
   const cityMerchants = merchants.filter(
     (m) => m.city === citySlug && (filterSet.size === 0 || filterSet.has(m.category)),
   )
-  const cityOpen = cityMerchants.filter(
+  let cityOpen = cityMerchants.filter(
     (m) => m.fallback_hours_by_day[dayKey].trim().toLowerCase() !== 'closed',
   )
   const cityClosed = cityMerchants.filter(
@@ -860,15 +923,23 @@ export function selectItineraryPlan(
     }))
   }
 
-  const explicitParts = normalizeDayParts(dayParts)
-  const roleSpecs = buildItineraryRoleSpecs(cityOpen, explicitParts, dayKey, targetStops)
-  if (roleSpecs.length === 0) return []
-
   const validLat = asFiniteCoord(originLat, -90, 90)
   const validLng = asFiniteCoord(originLng, -180, 180)
   const originCoords: [number, number] | null =
     validLat !== null && validLng !== null ? [validLat, validLng] : null
   const prioSet = new Set<string>(prioritizedIds.filter((id) => typeof id === 'string'))
+  const rawLockedSet = new Set<string>(lockedIds.filter((id) => typeof id === 'string'))
+  const keepWalkableIds = new Set<string>([
+    ...rawLockedSet,
+    ...explicitIncludeIds.filter((id) => typeof id === 'string'),
+  ])
+  cityOpen = filterWalkableOpenMerchants(cityOpen, originCoords, keepWalkableIds)
+  const openIds = new Set<string>(cityOpen.map((m) => m.id))
+  const activeLockedSet = new Set<string>([...rawLockedSet].filter((id) => openIds.has(id)))
+
+  const explicitParts = normalizeDayParts(dayParts)
+  const roleSpecs = buildItineraryRoleSpecs(cityOpen, explicitParts, dayKey, targetStops)
+  if (roleSpecs.length === 0) return []
 
   const originDist = (m: RewardsMerchant): number => {
     const coords = merchantCoords(m)
@@ -876,6 +947,7 @@ export function selectItineraryPlan(
     return pairDistanceMeters(originCoords[0], originCoords[1], coords[0], coords[1])
   }
 
+  const lockedMerchants = cityOpen.filter((m) => activeLockedSet.has(m.id))
   const slotCandidates: RewardsMerchant[][] = roleSpecs.map(([role, prefCats]) => {
     const ranked = [...cityOpen].sort((a, b) => {
       const aPref = prefCats.includes(a.category) ? 0 : 1
@@ -896,6 +968,10 @@ export function selectItineraryPlan(
           : 1
       if (aFit !== bFit) return aFit - bFit
 
+      const aLock = activeLockedSet.has(a.id) ? 0 : 1
+      const bLock = activeLockedSet.has(b.id) ? 0 : 1
+      if (aLock !== bLock) return aLock - bLock
+
       const aPrio = prioSet.has(a.id) ? 0 : 1
       const bPrio = prioSet.has(b.id) ? 0 : 1
       if (aPrio !== bPrio) return aPrio - bPrio
@@ -905,7 +981,15 @@ export function selectItineraryPlan(
 
       return (catIndex.get(a.id) ?? 9999) - (catIndex.get(b.id) ?? 9999)
     })
-    return ranked.slice(0, MAX_SLOT_CANDIDATES)
+    const cands = ranked.slice(0, MAX_SLOT_CANDIDATES)
+    const candIds = new Set<string>(cands.map((m) => m.id))
+    for (const lm of lockedMerchants) {
+      if (!candIds.has(lm.id)) {
+        cands.push(lm)
+        candIds.add(lm.id)
+      }
+    }
+    return cands
   })
 
   let bestScore: CandidateScore | null = null
@@ -921,6 +1005,7 @@ export function selectItineraryPlan(
         prioSet,
         catIndex,
         originCoords,
+        activeLockedSet,
       )
       if (bestScore === null || compareCandidateScores(score, bestScore) < 0) {
         bestScore = score
@@ -956,6 +1041,8 @@ export function selectItineraryStops(
   originLng?: number | null,
   dayParts: readonly string[] = [],
   targetStops: number = 0,
+  lockedIds: readonly string[] = [],
+  explicitIncludeIds: readonly string[] = [],
 ): RewardsMerchant[] {
   return selectItineraryPlan(
     citySlug,
@@ -968,6 +1055,8 @@ export function selectItineraryStops(
     originLng,
     dayParts,
     targetStops,
+    lockedIds,
+    explicitIncludeIds,
   ).map((item) => item.merchant)
 }
 

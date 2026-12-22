@@ -121,7 +121,7 @@ docs/                               # Architecture guides, per-tool symbol specs
 
 Copyright 2026 Google LLC. Licensed under the [Apache License, Version 2.0](LICENSE).
 
-Venue coordinates in `cloudbank/shared/rewards_merchants.json` (64 UK independent venues across Manchester, Leeds, Bristol, and London covering 7 categories and 5 reward variants) are approximate UK postcode centroids derived from the public ONS Postcode Directory (ONSPD August 2026, accessed via Postcodes.io) under the [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/), rather than exact storefront geocodes or third-party map data:
+Venue coordinates in `cloudbank/shared/rewards_merchants.json` (68 UK independent venues across Manchester, Leeds, Bristol, and London covering 7 categories and 5 reward variants) are approximate UK postcode centroids derived from the public ONS Postcode Directory (ONSPD August 2026, accessed via Postcodes.io) under the [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/), rather than exact storefront geocodes or third-party map data:
 
 - Contains OS data © Crown copyright and database right 2026
 - Contains Royal Mail data © Royal Mail copyright and database right 2026

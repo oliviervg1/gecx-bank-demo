@@ -362,6 +362,12 @@ describe('parity_vectors.json: rewards_offer_vectors (5 reward variants, summari
       const pool = rewardsVectors.itinerary_pool as unknown as RewardsMerchant[]
       const targetStops =
         'target_stops' in row && typeof row.target_stops === 'number' ? row.target_stops : 0
+      const lockedIds =
+        'locked_ids' in row && Array.isArray(row.locked_ids) ? (row.locked_ids as string[]) : []
+      const explicitIncludeIds =
+        'explicit_include_ids' in row && Array.isArray(row.explicit_include_ids)
+          ? (row.explicit_include_ids as string[])
+          : []
       const planned = selectItineraryPlan(
         row.city_slug,
         row.selected_categories as RewardsCanonicalCategoryId[],
@@ -373,6 +379,8 @@ describe('parity_vectors.json: rewards_offer_vectors (5 reward variants, summari
         row.origin_lng,
         row.day_parts,
         targetStops,
+        lockedIds,
+        explicitIncludeIds,
       )
       expect(planned.map((item) => item.merchant.id)).toEqual(row.expected_ids)
       expect(planned.map((item) => item.role)).toEqual(row.expected_roles)
@@ -388,6 +396,8 @@ describe('parity_vectors.json: rewards_offer_vectors (5 reward variants, summari
         row.origin_lng,
         row.day_parts,
         targetStops,
+        lockedIds,
+        explicitIncludeIds,
       )
       expect(selectedStops.map((m) => m.id)).toEqual(row.expected_ids)
     },

@@ -1157,6 +1157,33 @@
         "lng": -0.1348,
         "itinerary_slot": "afternoon",
         "fallback_hours_by_day": { "weekday": "08:00-18:00", "saturday": "08:00-18:00", "sunday": "09:00-17:00" }
+      },
+      {
+        "id": "walk-shop-near-1",
+        "city": "walkville",
+        "category": "shops",
+        "lat": 51.5144,
+        "lng": -0.1359,
+        "itinerary_slot": "late_morning",
+        "fallback_hours_by_day": { "weekday": "10:00-19:00", "saturday": "10:00-19:00", "sunday": "12:00-18:00" }
+      },
+      {
+        "id": "walk-shop-near-2",
+        "city": "walkville",
+        "category": "shops",
+        "lat": 51.5133,
+        "lng": -0.1277,
+        "itinerary_slot": "late_morning",
+        "fallback_hours_by_day": { "weekday": "10:00-18:30", "saturday": "10:00-18:30", "sunday": "11:30-17:30" }
+      },
+      {
+        "id": "walk-shop-far-east",
+        "city": "walkville",
+        "category": "shops",
+        "lat": 51.5250,
+        "lng": -0.0712,
+        "itinerary_slot": "late_morning",
+        "fallback_hours_by_day": { "weekday": "10:00-18:00", "saturday": "10:00-18:00", "sunday": "11:00-17:00" }
       }
     ],
     "itinerary_selection_cases": [
@@ -1566,6 +1593,49 @@
         "target_stops": 4,
         "expected_ids": ["onefood-koya"],
         "expected_roles": ["dinner"]
+      },
+      {
+        "id": "walkable_radius_excludes_far_east_venue_when_nearby_open_exist",
+        "city_slug": "walkville",
+        "selected_categories": ["shops"],
+        "day_key": "weekday",
+        "prioritized_ids": [],
+        "origin_lat": 51.5152,
+        "origin_lng": -0.1419,
+        "day_parts": [],
+        "expected_ids": ["walk-shop-near-1", "walk-shop-near-2"],
+        "expected_roles": ["late_morning", "afternoon"]
+      },
+      {
+        "id": "outer_origin_clusters_around_nearest_hub_excluding_far_outlier",
+        "city_slug": "walkville",
+        "selected_categories": ["shops"],
+        "day_key": "weekday",
+        "prioritized_ids": [],
+        "origin_lat": 51.4703,
+        "origin_lng": -0.1845,
+        "day_parts": [],
+        "expected_ids": ["walk-shop-near-1", "walk-shop-near-2"],
+        "expected_roles": ["late_morning", "afternoon"]
+      },
+      {
+        "id": "locked_ids_preserve_active_trip_stops_when_expanding_to_four_stops",
+        "city_slug": "testville",
+        "selected_categories": ["coffee_and_bakery", "dining", "shops", "florists"],
+        "day_key": "weekday",
+        "prioritized_ids": ["pool-cafe-morning", "pool-shop-late-morning", "pool-dining-lunch"],
+        "locked_ids": ["pool-cafe-morning", "pool-shop-late-morning", "pool-dining-lunch"],
+        "origin_lat": 53.4824,
+        "origin_lng": -2.2356,
+        "day_parts": ["morning", "late_morning", "lunch", "afternoon"],
+        "target_stops": 4,
+        "expected_ids": [
+          "pool-cafe-morning",
+          "pool-shop-late-morning",
+          "pool-dining-lunch",
+          "pool-florist-sun-closed"
+        ],
+        "expected_roles": ["morning", "late_morning", "lunch", "afternoon"]
       }
     ]
   }

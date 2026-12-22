@@ -333,7 +333,7 @@ conversations:
               day_preference: "saturday"
         agent:
           - "# silent"
-          - "Here are your Cloudbank local rewards open near W1D 4UB, London for Saturday:\n- Gay's The Word Bookshop (Bloomsbury): £5 off independent books and zines when you spend £25 or more, a 24-minute walk, open 10am to 6pm.\n- The Common Press (Shoreditch): 15% off independent books and gifts, a 74-minute walk, open 10am to 6pm.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like more details on any of these offers, or shall I turn them into a walking itinerary?"
+          - "Here are your Cloudbank local rewards open near W1D 4UB, London for Saturday:\n- Choosing Keeping (Covent Garden): 15% off fine stationery and gifts, a 5-minute walk, open 10am to 6:30pm.\n- Sister Ray (Soho): £5 off independent vinyl and music gifts when you spend £30 or more, a 5-minute walk, open 10am to 7pm.\n- Gay's The Word (Bloomsbury): £5 off independent books and zines when you spend £25 or more, a 24-minute walk, open 10am to 6pm.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like more details on any of these offers, or shall I turn them into a walking itinerary?"
 
       - user: "Check my mortgage summary too."
         tool_calls:
