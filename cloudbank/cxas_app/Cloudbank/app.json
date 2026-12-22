@@ -20,9 +20,9 @@
     },
     "synthesizeSpeechConfigs": {
       "en-GB": {
-        "voice": "en-GB-Chirp3-HD-Aoede",
+        "voice": "en-GB-Ces-Podcaster-George",
         "speakingRate": 1.0,
-        "instruction": "Friendly British woman in her early 30s, warm mid-pitch voice, calm clear pace"
+        "instruction": ""
       }
     }
   },

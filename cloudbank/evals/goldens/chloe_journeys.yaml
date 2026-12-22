@@ -139,7 +139,7 @@ conversations:
               period: "this_month"
         agent:
           - "# silent"
-          - "In November you have spent £2,018.64 so far, which is £77.15 higher than October. One charge is flagged on your screen: £45 at Netflix on 21 November (up from £17.99 in October). Do you recognise that charge?"
+          - "In November you've spent £2,018.64 so far, which is £77.15 higher than October. One charge is flagged on your screen: £45 at Netflix on 21 November, up from £17.99 in October. Do you recognise that charge?"
 
       - user: "Yes, I recognise it, they hiked the plan. How do I cancel Netflix?"
         tool_calls:
@@ -163,7 +163,7 @@ conversations:
               query_type: "projection"
         agent:
           - "# silent"
-          - "Your Home Emergency Pot currently holds £4,850 at 4.50% AER as of November. Adding £45 a month from Netflix lifts your monthly saving to £245, shaving 4 months off your timeline and reaching your £10,000 target in 19 months (June 2028)."
+          - "Your Home Emergency Pot currently holds £4,850 at 4.50% AER as of November. Adding £45 a month from Netflix lifts your monthly saving to £245, shaving 4 months off your timeline and reaching your £10,000 target in 19 months, by June 2028."
 
       - user: "And what if I overpaid my mortgage by £200 a month instead?"
         tool_calls:
@@ -179,14 +179,14 @@ conversations:
               monthly_overpayment: 200.0
         agent:
           - "# silent"
-          - "Starting from November, overpaying £200 a month totals £2,400 in year one, fitting within your remaining £21,450 10% fee-free allowance. It would shave 3 years and 2 months off your remaining term (down to 15 years and 2 months) and save £17,849.18 in total interest. These figures are an indicative illustration only and not personalised mortgage advice."
+          - "Starting from November, overpaying £200 a month totals £2,400 in year one, fitting within your remaining £21,450 10% fee-free allowance. That'd shave 3 years and 2 months off your remaining term, bringing it down to 15 years and 2 months, and save £17,849.18 in total interest. These figures are an indicative illustration only and not personalised mortgage advice."
 
       - user: "Compare my fixed-rate renewal options."
         tool_calls:
           - action: assist_mortgages
             args:
               query_type: "rate_options"
-        agent: "Compared with your November payment of £1,399.71 a month at 4.20%, the 2-year Fixed at 3.89% would be £1,365.17 a month (£34.54 less a month), while the 5-year Fixed at 3.74% would be £1,348.63 a month (£51.08 less a month). These figures are an indicative illustration only and not personalised mortgage advice."
+        agent: "Compared with your November payment of £1,399.71 a month at 4.20%, the 2-year Fixed at 3.89% would be £1,365.17 a month, £34.54 less a month, while the 5-year Fixed at 3.74% would be £1,348.63 a month, £51.08 less a month. These figures are an indicative illustration only and not personalised mortgage advice."
 
       - user: "Thanks, that's everything, goodbye!"
         tool_calls:
@@ -197,7 +197,7 @@ conversations:
             args:
               session_escalated: false
               reason: "CALL_COMPLETED"
-        agent: "You are very welcome, Chloe. Have a great rest of your day, and goodbye."
+        agent: "You're very welcome, Chloe. Have a great rest of your day, and goodbye."
 
   - conversation: "chloe_unrecognised_anomaly_journey"
     tags:
@@ -221,7 +221,7 @@ conversations:
               period: "this_month"
         agent:
           - "# silent"
-          - "In November you have spent £2,018.64 so far, which is £77.15 higher than October. One charge is flagged on your screen: £45 at Netflix on 21 November (up from £17.99 in October). Do you recognise that charge?"
+          - "In November you've spent £2,018.64 so far, which is £77.15 higher than October. One charge is flagged on your screen: £45 at Netflix on 21 November, up from £17.99 in October. Do you recognise that charge?"
 
       - user: "No, I didn't upgrade Netflix, I don't recognise £45."
         tool_calls:
@@ -229,14 +229,14 @@ conversations:
             args:
               query_type: "anomaly_followup"
               anomaly_confirmed: "no"
-        agent: "I have marked the £45 Netflix charge in November as not recognised on your screen. It is worth checking whether anyone in your household upgraded the plan, and you can freeze your card in the Profile tab or contact Cloudbank support if you need to raise a formal card dispute."
+        agent: "I've marked the £45 Netflix charge in November as not recognised on your screen. It's worth checking whether anyone in your household upgraded the plan. You can freeze your card in the Profile tab or contact Cloudbank support if you need to raise a formal card dispute."
 
       - user: "Open my Profile page so I can check my card controls."
         tool_calls:
           - action: assist_everyday_banking
             args:
               switch_intent: "NAVIGATE_PROFILE"
-        agent: "I have opened your Profile page, where your personal details and card controls live. Let me know what else you would like to look at."
+        agent: "I've opened your Profile page, where your personal details and card controls live. Let me know what else you'd like to look at."
 
       - user: "Thanks, goodbye!"
         tool_calls:
@@ -247,4 +247,4 @@ conversations:
             args:
               session_escalated: false
               reason: "CALL_COMPLETED"
-        agent: "You are very welcome, Chloe. Have a great rest of your day, and goodbye."
+        agent: "You're very welcome, Chloe. Have a great rest of your day, and goodbye."

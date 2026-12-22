@@ -143,4 +143,20 @@ describe('streamSanitizer', () => {
     )
     expect(out).toBe('- CAIRN (Old Town): 15% off books.\n- KOVA Coffee: 10% off espresso.')
   })
+
+  it('strips prosody rate shifts and Composite v2 tags across successive streamed frame boundaries', () => {
+    const frames = [
+      '<prosody rate="90%"><warm> Starting from November, overpaying £200 a month totals £2,400 within your 10% ERC allowance.',
+      '<prosody rate="100%"><breath><clear>',
+      '<prosody rate="100%"><positive> That saves £17,849.18, <short pause> an indicative illustration only.',
+      '<prosody rate="105%"><warm> Your pot earns 4.50% AER.',
+    ]
+    const cleaned = frames.map((frame) => sanitizeAgentProse(frame))
+    expect(cleaned).toEqual([
+      'Starting from November, overpaying £200 a month totals £2,400 within your 10% ERC allowance.',
+      '',
+      'That saves £17,849.18, an indicative illustration only.',
+      'Your pot earns 4.50% AER.',
+    ])
+  })
 })

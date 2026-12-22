@@ -103,7 +103,7 @@ conversations:
               query_type: "summary"
         agent:
           - "# silent"
-          - "You do not hold a Cloudbank mortgage right now, though as of November an indicative 4.5 times income multiple on £42,000 suggests borrowing up to £189,000, or a property budget around £224,000 once your £35,000 First Home Deposit is complete (£20,800 left to go). These figures are an indicative illustration only and not personalised mortgage advice. Would you like to look at your First Home Deposit projection?"
+          - "You don't hold a Cloudbank mortgage right now, though as of November an indicative 4.5 times income multiple on £42,000 suggests borrowing up to £189,000. Once your £35,000 First Home Deposit is complete, with £20,800 left to go, that would put your property budget around £224,000. These figures are an indicative illustration only and not personalised mortgage advice. Would you like to look at your First Home Deposit projection?"
 
       - user: "Yes, please show me that."
         tool_calls:
@@ -118,7 +118,7 @@ conversations:
               query_type: "projection"
         agent:
           - "# silent"
-          - "As of November, your First Home Deposit in Cloudbank First Home Saver holds £14,200 at 4.75% AER, and saving £350 a month puts you on track to reach £35,000 in 47 months (October 2030)."
+          - "As of November, your First Home Deposit in Cloudbank First Home Saver holds £14,200 at 4.75% AER. Saving £350 a month puts you on track to reach £35,000 in 47 months, by October 2030."
 
       - user: "Cheers, that's all, goodbye."
         tool_calls:
@@ -129,7 +129,7 @@ conversations:
             args:
               session_escalated: false
               reason: "CALL_COMPLETED"
-        agent: "You are very welcome, Tom. Have a great rest of your day, and goodbye."
+        agent: "You're very welcome, Tom. Have a great rest of your day, and goodbye."
 
   - conversation: "tom_renter_declines_savings_pivot_journey"
     tags:
@@ -152,7 +152,7 @@ conversations:
               query_type: "summary"
         agent:
           - "# silent"
-          - "You do not hold a Cloudbank mortgage right now, though as of November an indicative 4.5 times income multiple on £42,000 suggests borrowing up to £189,000, or a property budget around £224,000 once your £35,000 First Home Deposit is complete (£20,800 left to go). These figures are an indicative illustration only and not personalised mortgage advice. Would you like to look at your First Home Deposit projection?"
+          - "You don't hold a Cloudbank mortgage right now, though as of November an indicative 4.5 times income multiple on £42,000 suggests borrowing up to £189,000. Once your £35,000 First Home Deposit is complete, with £20,800 left to go, that would put your property budget around £224,000. These figures are an indicative illustration only and not personalised mortgage advice. Would you like to look at your First Home Deposit projection?"
 
       - user: "No thanks, not right now."
         tool_calls:
@@ -170,7 +170,7 @@ conversations:
             args:
               session_escalated: false
               reason: "CALL_COMPLETED"
-        agent: "You are very welcome, Tom. Have a great rest of your day, and goodbye."
+        agent: "You're very welcome, Tom. Have a great rest of your day, and goodbye."
 
   - conversation: "tom_two_strike_unclear_recovery_journey"
     tags:
@@ -184,7 +184,7 @@ conversations:
               intent: "UNCLEAR"
               topic_hint:
                 $matchType: "ignore"
-        agent: "Sorry, I did not quite catch that. Would you like help with everyday banking, savings, mortgages, or local rewards?"
+        agent: "Sorry, I didn't quite catch that. Would you like help with everyday banking, savings, mortgages, or local rewards?"
 
       - user: "Static on the line... testing, three four."
         tool_calls:
@@ -193,7 +193,7 @@ conversations:
               intent: "UNCLEAR"
               topic_hint:
                 $matchType: "ignore"
-        agent: "I have opened your Home summary on screen. I can help with everyday banking and spending, your savings pot and goal projections, your mortgage payments, overpayments, and fixed-rate renewal options, or local partner rewards and weekend high street plans. Which area would you like to explore?"
+        agent: "I've opened your Home summary on screen. I can help with everyday banking and spending, your savings pot and goal projections, your mortgage payments and renewal options, or local partner rewards and walking plans. Which area would you like to explore?"
 
       - user: "All good for now, goodbye."
         tool_calls:
@@ -206,4 +206,4 @@ conversations:
             args:
               session_escalated: false
               reason: "CALL_COMPLETED"
-        agent: "You are very welcome, Tom. Have a great rest of your day, and goodbye."
+        agent: "You're very welcome, Tom. Have a great rest of your day, and goodbye."

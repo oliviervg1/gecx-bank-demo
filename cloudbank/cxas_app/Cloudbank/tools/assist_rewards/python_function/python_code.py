@@ -1824,8 +1824,12 @@ def assist_rewards(
 ) -> dict:
     """Find nearby local partner offers, plan walking high street itineraries, or explain offer sources.
 
-    Pass only the arguments spoken by the caller on this turn. Do not speak a
-    conversational pacing phrase before calling this tool; call it immediately.
+    Pass only the arguments spoken by the caller on this turn. In voice mode only,
+    you may speak one brief, varied conversational pacing phrase before slow live
+    Google Maps lookups (when ``query_type`` is ``"nearby_offers"``,
+    ``"weekend_itinerary"``, or ``"merchant_details"``).
+    Keep pre-call speech silent on ``query_type="source_info"``, ``switch_intent``,
+    area/category confirmation turns, and all text-mode turns.
 
     Args:
         query_type: Rewards request type ("nearby_offers", "weekend_itinerary",
@@ -1882,7 +1886,7 @@ def assist_rewards(
     except Exception as exc:
         logger.error("assist_rewards failed (%s)", type(exc).__name__)
         return {
-            "agent_action": "I am sorry, I ran into a temporary issue checking local rewards. Please try asking again in a moment."
+            "agent_action": "I'm sorry, I ran into a temporary issue checking local rewards. Please try asking again in a moment."
         }
 
 
@@ -1988,9 +1992,8 @@ def _capabilities_message() -> str:
     """Return the shared four-product capabilities summary."""
     return (
         "I can help with everyday banking and spending, your savings pot and goal "
-        "projections, your mortgage payments, overpayments, and fixed-rate renewal "
-        "options, or local partner rewards and weekend high street plans. "
-        "Which area would you like to explore?"
+        "projections, your mortgage payments and renewal options, or local partner "
+        "rewards and walking plans. Which area would you like to explore?"
     )
 
 
@@ -2003,7 +2006,7 @@ def _farewell_response() -> dict[str, str]:
     context.state["call_complete"] = "true"
     suffix = f", {first_name}" if first_name else ""
     return {
-        "agent_action": f"You are very welcome{suffix}. Have a great rest of your day, and goodbye."
+        "agent_action": f"You're very welcome{suffix}. Have a great rest of your day, and goodbye."
     }
 
 
@@ -2014,13 +2017,13 @@ def _shared_navigation_response(intent: str) -> dict[str, str]:
         context.state["handoff_context"] = {}
         _emit_ui_view({"page": "home"})
         return {
-            "agent_action": "I have opened your Home summary on screen. What would you like to check next?"
+            "agent_action": "I've opened your Home summary on screen. What would you like to check next?"
         }
     if intent == "NAVIGATE_PROFILE":
         context.state["handoff_context"] = {}
         _emit_ui_view({"page": "profile"})
         return {
-            "agent_action": "I have opened your Profile page, where your personal details and card controls live. Let me know what else you would like to look at."
+            "agent_action": "I've opened your Profile page, where your personal details and card controls live. Let me know what else you'd like to look at."
         }
     return {"agent_action": _capabilities_message()}
 
@@ -2040,7 +2043,7 @@ def _unclear_reset_home_response() -> dict[str, str]:
     """Navigate to Home and restate capabilities on Strike 2 without ending the session."""
     _emit_ui_view({"page": "home"})
     return {
-        "agent_action": f"I have opened your Home summary on screen. {_capabilities_message()}"
+        "agent_action": f"I've opened your Home summary on screen. {_capabilities_message()}"
     }
 # END SYNCED_CONTROLLER_COMMON
 
@@ -5348,14 +5351,14 @@ def _handle_category_prompt(
     if unrecognised_category:
         return {
             "agent_action": (
-                f"I do not have that category listed in {origin['area_label']}. "
+                f"I don't have that category listed in {origin['area_label']}. "
                 f"Locally we have {cats_text}. You can pick one, combine a few, or say all."
                 f"{_maps_disclosure(bool(geo_sources))}"
             )
         }
     return {
         "agent_action": (
-            f"Great, I have set your area to {origin['area_label']}. "
+            f"Great, I've set your area to {origin['area_label']}. "
             f"Which categories are you interested in{itinerary_hint}? "
             f"Locally we have {cats_text}. You can pick one, combine a few, or say all."
             f"{_maps_disclosure(bool(geo_sources))}"
@@ -5406,7 +5409,7 @@ def _handle_unavailable_categories(
     avail_text = _format_categories_display_list(available_cats)
     return {
         "agent_action": (
-            f"There are no participating {req_label} listed in {city_meta['display_name']} right now. "
+            f"There aren't any participating {req_label} listed in {city_meta['display_name']} right now. "
             f"Locally we have {avail_text}. Which would you like to explore, or would you like to see all?"
             f"{_maps_disclosure(bool(geo_sources))}"
         )
@@ -5466,14 +5469,14 @@ def _handle_zero_merchant_city(
     if has_alternative:
         return {
             "agent_action": (
-                f"There are no participating Cloudbank local offers listed in {city_meta['display_name']} right now. "
+                f"There aren't any participating Cloudbank local offers listed in {city_meta['display_name']} right now. "
                 f"The closest participating city with offers is {nearest_name}. "
                 f"Would you like to explore local offers in {nearest_name} instead?{_maps_disclosure(bool(geo_sources))}"
             )
         }
     return {
         "agent_action": (
-            f"There are no participating Cloudbank local offers listed in {city_meta['display_name']} right now."
+            f"There aren't any participating Cloudbank local offers listed in {city_meta['display_name']} right now."
             f"{_maps_disclosure(bool(geo_sources))}"
         )
     }
@@ -5606,7 +5609,7 @@ def _handle_out_of_area(
     )
     return {
         "agent_action": (
-            f"There are no participating Cloudbank local partner offers near {area_label} just yet. "
+            f"There aren't any participating Cloudbank local partner offers near {area_label} just yet. "
             f"Current participating cities are {_participating_cities_phrase()}, with {nearest_name} the closest. "
             f"Would you like to explore local offers in {nearest_name} instead?{_maps_disclosure(bool(geo_sources))}"
         )
@@ -5794,14 +5797,8 @@ def _handle_nearby_offers(
         )
         for m, item in top_items
     ]
-    outage_note = (
-        "Live Google Maps times and hours are unavailable right now, so these show approximate distances and typical hours."
-        if full_outage
-        else (
-            "Some live Google Maps details could not be loaded, so approximate times or typical hours are shown where needed."
-            if partial_outage
-            else ""
-        )
+    outage_note = _format_rewards_outage_note(
+        "nearby", full_outage=full_outage, partial_outage=partial_outage
     )
     next_offer_prompt = (
         "Would you like more details on any of these offers, add one to your walking itinerary, or start a new itinerary with them?"
@@ -6909,6 +6906,74 @@ def _build_itinerary_upsell_note(
     return "", False, False
 
 
+def _format_itinerary_saving_clause(total_saving_pence: int) -> str:
+    """Format the canonical typical-spend savings sentence for itinerary responses."""
+    return f"Across typical spend, you can save around {_format_gbp(total_saving_pence)} in total."
+
+
+def _format_itinerary_walk_clause(itinerary_legs: list[dict[str, Any]]) -> str:
+    """Format the canonical inter-stop walking duration sentence when legs exist."""
+    if not itinerary_legs:
+        return ""
+    inter_stop_mins = sum(int(leg["duration_minutes"]) for leg in itinerary_legs)
+    all_legs_live = all(leg["distance_status"] == "live" for leg in itinerary_legs)
+    approx_prefix = "" if all_legs_live else "about "
+    min_unit = "minute" if inter_stop_mins == 1 else "minutes"
+    return (
+        f"Walking between stops takes {approx_prefix}{inter_stop_mins} {min_unit} in total, "
+        "separate from getting to Stop 1."
+    )
+
+
+def _format_itinerary_weather_clause(weather_ui: dict[str, Any], day_label: str) -> str:
+    """Format the canonical weather forecast sentence including temperature, chance, and indoor hint."""
+    deg_unit = "degree Celsius" if weather_ui["temp_c"] in (1, -1) else "degrees Celsius"
+    temp_phrase = (
+        f"with a high around {weather_ui['temp_c']} {deg_unit}"
+        if weather_ui.get("is_daily_high")
+        else f"around {weather_ui['temp_c']} {deg_unit}"
+    )
+    precip_label = str(weather_ui.get("precip_type") or "precipitation")
+    weather_day_lead = "Today's weather" if day_label == "today" else f"{day_label} weather"
+    precip_pct = int(weather_ui["rain_chance_pct"])
+    precip_article = "an" if precip_pct in (8, 11, 18) or 80 <= precip_pct <= 89 else "a"
+    return (
+        f"{weather_day_lead} is forecast as {weather_ui['summary'].lower()} "
+        f"{temp_phrase}, with {precip_article} {precip_pct}% chance of {precip_label}. "
+        f"{weather_ui['indoor_hint']}"
+    ).strip()
+
+
+def _format_rewards_outage_note(
+    view: str,
+    *,
+    full_outage: bool,
+    partial_outage: bool,
+    has_incomplete_route: bool = False,
+) -> str:
+    """Format the canonical Google Maps outage or incomplete-route disclosure sentence."""
+    if full_outage:
+        return (
+            "Live Google Maps routes, hours, and weather are unavailable right now, "
+            "so these show approximate walking times and typical hours."
+            if view == "itinerary"
+            else "Live Google Maps times and hours are unavailable right now, "
+            "so these show approximate distances and typical hours."
+        )
+    if view == "itinerary" and has_incomplete_route:
+        return (
+            "Part of the street walking path couldn't be loaded on the map right now, "
+            "so approximate walking times or typical hours are shown where needed. "
+            "You can ask me to try again to refresh the full route."
+        )
+    if partial_outage:
+        return (
+            "Some live Google Maps details couldn't be loaded, "
+            "so approximate times or typical hours are shown where needed."
+        )
+    return ""
+
+
 def _render_itinerary_speech(
     *,
     city_display: str,
@@ -6978,57 +7043,40 @@ def _render_itinerary_speech(
                 line = f"{line}, {leg_str} from {prev_stop['name']}"
         stop_phrases.append(f"{line}.")
 
-    inter_stop_clause = ""
-    if len(open_stops) >= 2 and itinerary_legs:
-        inter_stop_mins = sum(int(leg["duration_minutes"]) for leg in itinerary_legs)
-        all_legs_live = all(leg["distance_status"] == "live" for leg in itinerary_legs)
-        approx_prefix = "" if all_legs_live else "about "
-        min_unit = "minute" if inter_stop_mins == 1 else "minutes"
-        inter_stop_clause = (
-            f" Walking between stops takes {approx_prefix}{inter_stop_mins} {min_unit} in total, "
-            "separate from getting to Stop 1."
-        )
+    walk_sentence = (
+        _format_itinerary_walk_clause(itinerary_legs) if len(open_stops) >= 2 else ""
+    )
+    inter_stop_clause = f" {walk_sentence}" if walk_sentence else ""
 
-    weather_clause = ""
-    if weather_ui is not None:
-        deg_unit = "degree Celsius" if weather_ui["temp_c"] in (1, -1) else "degrees Celsius"
-        temp_phrase = (
-            f"with a high around {weather_ui['temp_c']} {deg_unit}"
-            if weather_ui.get("is_daily_high")
-            else f"around {weather_ui['temp_c']} {deg_unit}"
-        )
-        precip_label = str(weather_ui.get("precip_type") or "precipitation")
-        weather_day_lead = "Today's weather" if day_label == "today" else f"{day_label} weather"
-        weather_clause = (
-            f" {weather_day_lead} is forecast as {weather_ui['summary'].lower()} "
-            f"{temp_phrase} ({weather_ui['rain_chance_pct']}% {precip_label} chance). "
-            f"{weather_ui['indoor_hint']}"
-        )
+    weather_clause = (
+        f" {_format_itinerary_weather_clause(weather_ui, day_label)}"
+        if weather_ui is not None
+        else ""
+    )
     day_prep = "today" if day_label == "today" else f"on {day_label}"
-    closed_verb = "they are" if len(skipped_closed) > 1 else "it is"
+    closed_verb = "they're" if len(skipped_closed) > 1 else "it's"
     skipped_note = (
         f" I skipped {', '.join(skipped_closed)} because {closed_verb} closed {day_prep}."
         if skipped_closed
         else ""
     )
 
-    if full_outage:
-        outage_note = " Live Google Maps routes, hours, and weather are unavailable right now, so these show approximate walking times and typical hours."
-    elif has_incomplete_route:
-        outage_note = " Part of the street walking path could not be loaded on the map right now, so approximate walking times or typical hours are shown where needed. You can ask me to try again to refresh the full route."
-    elif partial_outage:
-        outage_note = " Some live Google Maps details could not be loaded, so approximate times or typical hours are shown where needed."
-    else:
-        outage_note = ""
+    raw_outage_note = _format_rewards_outage_note(
+        "itinerary",
+        full_outage=full_outage,
+        partial_outage=partial_outage,
+        has_incomplete_route=has_incomplete_route,
+    )
+    outage_note = f" {raw_outage_note}" if raw_outage_note else ""
 
     is_question_note = upsell_or_sparse_note.rstrip().endswith("?")
     trailing_note = "" if is_question_note else upsell_or_sparse_note
     closing_question = upsell_or_sparse_note if is_question_note else ""
 
     return (
-        f"Here is your local high street walking plan for {day_label} in {city_display}:\n"
+        f"Here's your local high street walking plan for {day_label} in {city_display}:\n"
         f"{chr(10).join(stop_phrases)}\n\n"
-        f"Across typical spend, you can save around {_format_gbp(total_saving_pence)} in total."
+        f"{_format_itinerary_saving_clause(total_saving_pence)}"
         f"{inter_stop_clause}{skipped_note}{dinner_unavailable_note}{weather_clause}{trailing_note}{outage_note}{_maps_disclosure(has_sources)}{closing_question}"
     )
 
@@ -7397,7 +7445,7 @@ def _handle_merchant_details(
         )
         if is_origin_out:
             detail_tail = (
-                f" There are no participating partners near {origin['area_label']} yet. "
+                f" There aren't any participating partners near {origin['area_label']} yet. "
                 f"The nearest participating city is {city_meta['display_name']}."
             )
         elif sample_names:
@@ -7408,7 +7456,7 @@ def _handle_merchant_details(
             detail_tail = ""
         return {
             "agent_action": (
-                f"I do not have a participating Cloudbank local offer listed for {merchant_name or 'that venue'}."
+                f"I don't have a participating Cloudbank local offer listed for {merchant_name or 'that venue'}."
                 f"{detail_tail}"
                 f"{_maps_disclosure(bool(geo_sources))}"
             )
@@ -7457,7 +7505,7 @@ def _handle_merchant_details(
         out_of_area_note = (
             f"{merchant['name']} is in {city_meta['display_name']}, outside {origin['area_label']}."
         )
-        travel_clause = f"is in {city_meta['display_name']} (outside {origin['area_label']})"
+        travel_clause = f"is in {city_meta['display_name']}, outside {origin['area_label']}"
     else:
         approx_m = _approx_distance_meters(
             o_lat3,
@@ -7506,7 +7554,7 @@ def _handle_merchant_details(
         str(p_info["hours_text"]), str(p_info["hours_status"]), day_label
     )
     hours_sentence = (
-        f"It is {hours_clause}."
+        f"It's {hours_clause}."
         if p_info["hours_status"] in ("verified", "closed")
         else f"{hours_clause[0].upper()}{hours_clause[1:]}."
     )
@@ -7526,7 +7574,7 @@ def _handle_merchant_details(
     )
     return {
         "agent_action": (
-            f"{merchant['name']} at {merchant['address']} ({merchant['postcode']}) offers "
+            f"{merchant['name']} at {merchant['address']}, {merchant['postcode']} offers "
             f"{_format_offer_phrase(merchant)} with Cloudbank. It {travel_clause}. "
             f"{hours_sentence}{outage_note}{_maps_disclosure(bool(sources))}{followup}"
         )
@@ -7554,7 +7602,7 @@ def _handle_switch_intent(switch_intent: str) -> dict:
         target, label = targets[switch_intent]
         if int(context.state.get("pass_count") or "0") > 4:
             return {
-                "agent_action": f"Sure, tell me what you would like to check on your {label}."
+                "agent_action": f"Sure, tell me what you'd like to check on your {label}."
             }
         # Clear transient multi-turn stage and pending slots on cross-spoke pivots.
         rewards_st = dict(context.state.get("rewards_state") or {})
@@ -7575,7 +7623,7 @@ def _handle_unclear_in_stage(rewards_st: dict[str, Any]) -> dict:
     stage = str(rewards_st.get("stage") or "")
     if stage == "awaiting_location":
         strike_one = _increment_unclear(
-            "Sorry, I did not quite catch that. Are you in that local area today, or somewhere else in the UK?"
+            "Sorry, I didn't quite catch that. Are you in that local area today, or somewhere else in the UK?"
         )
         if strike_one is not None:
             return strike_one
@@ -7590,7 +7638,7 @@ def _handle_unclear_in_stage(rewards_st: dict[str, Any]) -> dict:
             else "our nearest participating city"
         )
         strike_one = _increment_unclear(
-            f"Sorry, I did not quite catch that. Would you like to explore local offers in {city_name}, or somewhere else in the UK?"
+            f"Sorry, I didn't quite catch that. Would you like to explore local offers in {city_name}, or somewhere else in the UK?"
         )
         if strike_one is not None:
             return strike_one
@@ -7599,7 +7647,7 @@ def _handle_unclear_in_stage(rewards_st: dict[str, Any]) -> dict:
         return _unclear_reset_home_response()
     if stage == "awaiting_categories":
         strike_one = _increment_unclear(
-            "Sorry, I did not quite catch which categories you would like. You can pick one or more local categories, or say all."
+            "Sorry, I didn't quite catch which categories you'd like. You can pick one or more local categories, or say all."
         )
         if strike_one is not None:
             return strike_one
@@ -7612,7 +7660,7 @@ def _handle_unclear_in_stage(rewards_st: dict[str, Any]) -> dict:
 def _handle_unclear() -> dict:
     """Two-strike non-terminating unclear input ladder."""
     strike_one = _increment_unclear(
-        "Sorry, I did not quite catch that. Would you like help with local rewards, everyday banking, savings, or your mortgage?"
+        "Sorry, I didn't quite catch that. Would you like help with local rewards, everyday banking, savings, or your mortgage?"
     )
     if strike_one is not None:
         return strike_one

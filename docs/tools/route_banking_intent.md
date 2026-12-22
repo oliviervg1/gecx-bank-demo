@@ -11,7 +11,7 @@
 Core invariants:
 - Single-key return: always returns `{"agent_action": "..."}` and catches unexpected exceptions gracefully without crashing the session.
 - Silent callback handoff: stages `context.state["target_agent"]` for specialist intents without ever using the words `"transfer"`, `"transferring"`, or `"connecting"`.
-- Unified navigation & farewell phrasing: `NAVIGATE_HOME`, `NAVIGATE_PROFILE`, and `FAREWELL` share consistent spoken framing and pending-state hygiene across hub and spokes.
+- Unified navigation & farewell phrasing: `NAVIGATE_HOME`, `NAVIGATE_PROFILE`, and `FAREWELL` share natural British contractions and pending-state hygiene across hub and spokes, and `root_agent` invokes `route_banking_intent` silently with zero pre-call filler in both voice and text modes.
 - Non-terminating 2-strike unclear policy: Strike 1 increments `unclear_count` to `"1"` and asks a brief clarifying question; Strike 2 resets `unclear_count` to `"0"`, navigates `ui_view_state` to `Home`, states full capabilities, and keeps the session open.
 
 ## 2. Complete Workflow Flowchart
@@ -66,7 +66,7 @@ def route_banking_intent(
 - `_build_greeting()`: composes a `time_of_day` (`morning`, `afternoon`, `evening`) and `first_name`-aware greeting introducing all four banking areas.
 - `_capabilities_message`: summarises support across everyday spending, savings goal projections, mortgages, and local rewards.
 - `_handle_unclear()`, `_increment_unclear()`, and `_unclear_reset_home_response()`: implement the non-terminating 2-strike unclear ladder.
-- `_farewell_response()`: sets `call_complete = "true"` and `escalation_reason = "CALL_COMPLETED"` so `release_line` appends `Part.from_end_session`.
+- `_farewell_response()`: sets `call_complete = "true"` and `escalation_reason = "CALL_COMPLETED"` so `capture_utterance` emits the closing line and `Part.from_end_session` on the post-tool pass (with `release_line` defense-in-depth).
 
 ### Session State Reads & Writes
 

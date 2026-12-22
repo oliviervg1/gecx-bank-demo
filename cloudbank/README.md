@@ -4,7 +4,7 @@ This directory contains the CX Agent Studio (GECX) (`CXAS`) bundle, canonical sh
 
 ## 1. Hub-and-Spoke Agent Topology
 
-`root_agent` is the entry concierge and sole parent in an acyclic 5-agent tree (`S007`). Sub-agents declare `"childAgents": []`, keep `toolsets` detached behind Python controller facades, and omit `modelSettings` so every agent inherits `gemini-composite-v2` (`temperature: 1.0`) and `en-GB-Chirp3-HD-Aoede` from `cxas_app/Cloudbank/app.json`.
+`root_agent` is the entry concierge and sole parent in an acyclic 5-agent tree (`S007`). Sub-agents declare `"childAgents": []`, keep `toolsets` detached behind Python controller facades, and omit `modelSettings` so every agent inherits `gemini-composite-v2` (`temperature: 1.0`) and `en-GB-Ces-Podcaster-George` (`instruction: ""`) from `cxas_app/Cloudbank/app.json`, together with voice/text modality-split formatting, content-aware `<prosody rate>` pacing (`105%` / `90%` / `100%`), and `Scope:`-guarded spoken normalization from `global_instruction.txt`.
 
 ```mermaid
 flowchart LR
@@ -30,9 +30,11 @@ flowchart TD
     In["Caller Turn"] --> Pre["before_model_callback: capture_utterance<br/>(hide internal tools, track pass_count, silent transfer, Tier 1 UI)"]
     Pre --> LLM["gemini-composite-v2<br/>(instruction.txt + global_instruction.txt)"]
     LLM --> Ctrl["Single Exposed Python Controller<br/>(exact integer math + state + ui_view_state)"]
-    Ctrl --> PrePost["Post-Tool capture_utterance<br/>(hide returned controller; emit transfer OR Tier 1 partial JSON)"]
-    PrePost --> Speech["Post-Tool Spoken Synthesis"]
-    Speech --> Post["after_model_callback: release_line<br/>(target_agent defense-in-depth, strip forbidden calls & Diagnosis/snippets, Tier 2 UI JSON, Part.from_end_session)"]
+    Ctrl --> PrePost["Post-Tool capture_utterance<br/>(hide returned controller; emit farewell, transfer, OR Tier 1 partial JSON)"]
+    PrePost -->|"call_complete == true"| EndOut["Terminal Output<br/>(closing agent_action + optional UI JSON + Part.from_end_session)"]
+    PrePost -->|"target_agent != ''"| Dest["Destination Agent<br/>(Part.from_agent_transfer)"]
+    PrePost -->|"Same-agent reply"| Speech["Post-Tool Spoken Synthesis"]
+    Speech --> Post["after_model_callback: release_line<br/>(target_agent & call_complete defense-in-depth, strip forbidden calls & Diagnosis/snippets, Tier 2 UI JSON)"]
 ```
 
 ## 2. Agents & Tools Inventory
@@ -43,7 +45,7 @@ flowchart TD
 | `agents/everyday_banking_agent/` | `assist_everyday_banking` | `search_help`, `end_session` | Current account balance, 3-month spending, category/vendor drilldown, subscriptions, anomaly check (`yes`/`no`), UK cancellation search + savings redirect offer. | `savings_agent`, `mortgage_agent`, `rewards_agent` |
 | `agents/savings_agent/` | `assist_savings` | `end_session` | Savings pot balance, AER vs gross rate, monthly contribution, compound goal projections (consuming `handoff_context.freed_monthly_pence`). | `everyday_banking_agent`, `mortgage_agent`, `rewards_agent` |
 | `agents/mortgage_agent/` | `assist_mortgages` | `end_session` | Mortgage summary, next payment, 10% ERC-free allowance, overpayment amortisation savings, integer-bisection fixed-rate renewals, renter readiness (`accounts.mortgage` omitted). | `everyday_banking_agent`, `savings_agent`, `rewards_agent` |
-| `agents/rewards_agent/` | `assist_rewards` | `google_maps` (`McpToolset`), `end_session` | Conversational 4-stage local rewards discovery (location confirmation, city category selection, multi-category overview with natural 12-hour spoken opening times, venue details, and full walking-path itineraries with arrival and inter-stop polylines and wall-clock weather). | `everyday_banking_agent`, `savings_agent`, `mortgage_agent` |
+| `agents/rewards_agent/` | `assist_rewards` | `google_maps` (`McpToolset`), `end_session` | Conversational 4-stage local rewards discovery (location confirmation, city category selection, multi-category overview, venue details, and full walking-path itineraries with arrival and inter-stop polylines and wall-clock weather), delivering brief spoken summaries with spoken UK hours in voice mode and scannable 12-hour bullet lists verbatim in text mode. | `everyday_banking_agent`, `savings_agent`, `mortgage_agent` |
 
 See [`docs/tools/README.md`](../docs/tools/README.md) for function-symbol specifications of all five Python controllers.
 
@@ -62,8 +64,11 @@ sequenceDiagram
     P->>B: BidiRunSession input
     B->>M: Hide end_session / transfer_to_agent / search_help
     M->>T: Call controller(slot_args)
-    T-->>B: Update state + ui_view_state(seq+1), return {"agent_action": "..."}
-    alt Cross-agent route staged (target_agent != "")
+    T-->>B: Update state (+ optional ui_view_state seq+1), return {"agent_action": "..."}
+    alt Farewell latched (call_complete == "true")
+        B-->>P: Closing agent_action + optional UI JSON + Part.from_end_session
+        P-->>U: Farewell TTS Audio + ServerEnd (skips Pass 2 LLM)
+    else Cross-agent route staged (target_agent != "")
         B-->>B: Clear target_agent, return Part.from_agent_transfer(target)
         Note over B,T: Destination agent runs its own controller pass immediately
     else Same-agent UI update (seq > ui_emitted_seq)
@@ -71,14 +76,14 @@ sequenceDiagram
         P-->>U: ServerUiState (left-hand tab updates immediately)
         B->>M: Continue to post-tool speech pass (controller hidden)
         M->>A: Final spoken response
-        A-->>P: Strip [Diagnosis context], stamp Tier 2 ui_emitted_seq, optional end_session
+        A-->>P: Strip [Diagnosis context], stamp Tier 2 ui_emitted_seq, defense-in-depth end_session
         P-->>U: TTS Audio + Sanitized Text + TurnComplete (Tier 3 fallback)
     end
 ```
 
 | Order | Hook | Callback Path (synced from `cxas_shared/callbacks/` across all 5 agents) | Purpose |
 | :--- | :--- | :--- | :--- |
-| **1** | `before_model_callbacks` | `before_model_callbacks/capture_utterance/python_code.py` | Isolates `hide_tool` calls (`end_session`, `transfer_to_agent`, `search_help` + post-tool `returned_tool`), short-circuits after `call_complete == "released"`, checks `pass_count <= 8` before Tier 1 return, validates `target_agent` against `_ALLOWED_AGENTS` for silent `Part.from_agent_transfer`, serializes `json.dumps(view)` before stamping `ui_emitted_seq` on Tier 1 `partial=True` `Part.from_json`, and fails closed on unexpected errors. |
+| **1** | `before_model_callbacks` | `before_model_callbacks/capture_utterance/python_code.py` | Isolates `hide_tool` calls (`end_session`, `transfer_to_agent`, `search_help` + post-tool `returned_tool`), short-circuits after `call_complete == "released"`, completes latched post-tool farewells (`call_complete == "true"`) directly with closing text + optional live UI JSON + `Part.from_end_session` without a Pass 2 LLM call, checks `pass_count <= 8` before Tier 1 return, validates `target_agent` against `_ALLOWED_AGENTS` for silent `Part.from_agent_transfer`, serializes `json.dumps(view)` before stamping `ui_emitted_seq` on Tier 1 `partial=True` `Part.from_json`, and fails closed on unexpected errors. |
 | **2** | `after_model_callbacks[0]` | `after_model_callbacks/release_line/python_code.py` | Unified post-model guard: strips forbidden `transfer_to_agent`, `end_session`, and `search_help` calls even in mixed multi-call responses, handles state-only `target_agent` defense-in-depth transfers, guards against `llm_response.partial`, strips case-insensitive `[Diagnosis context: ...]` notes and closed/unclosed `<untrusted_web_snippet>` blocks, ensures spoken fallback text before appending Tier 2 `Part.from_json` or `Part.from_end_session`, and latches `call_complete == "released"`. |
 
 ## 4. Session State Contract (`app.json` `variableDeclarations`)

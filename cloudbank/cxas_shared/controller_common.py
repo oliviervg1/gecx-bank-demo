@@ -104,9 +104,8 @@ def _capabilities_message() -> str:
     """Return the shared four-product capabilities summary."""
     return (
         "I can help with everyday banking and spending, your savings pot and goal "
-        "projections, your mortgage payments, overpayments, and fixed-rate renewal "
-        "options, or local partner rewards and weekend high street plans. "
-        "Which area would you like to explore?"
+        "projections, your mortgage payments and renewal options, or local partner "
+        "rewards and walking plans. Which area would you like to explore?"
     )
 
 
@@ -119,7 +118,7 @@ def _farewell_response() -> dict[str, str]:
     context.state["call_complete"] = "true"
     suffix = f", {first_name}" if first_name else ""
     return {
-        "agent_action": f"You are very welcome{suffix}. Have a great rest of your day, and goodbye."
+        "agent_action": f"You're very welcome{suffix}. Have a great rest of your day, and goodbye."
     }
 
 
@@ -130,13 +129,13 @@ def _shared_navigation_response(intent: str) -> dict[str, str]:
         context.state["handoff_context"] = {}
         _emit_ui_view({"page": "home"})
         return {
-            "agent_action": "I have opened your Home summary on screen. What would you like to check next?"
+            "agent_action": "I've opened your Home summary on screen. What would you like to check next?"
         }
     if intent == "NAVIGATE_PROFILE":
         context.state["handoff_context"] = {}
         _emit_ui_view({"page": "profile"})
         return {
-            "agent_action": "I have opened your Profile page, where your personal details and card controls live. Let me know what else you would like to look at."
+            "agent_action": "I've opened your Profile page, where your personal details and card controls live. Let me know what else you'd like to look at."
         }
     return {"agent_action": _capabilities_message()}
 
@@ -156,6 +155,6 @@ def _unclear_reset_home_response() -> dict[str, str]:
     """Navigate to Home and restate capabilities on Strike 2 without ending the session."""
     _emit_ui_view({"page": "home"})
     return {
-        "agent_action": f"I have opened your Home summary on screen. {_capabilities_message()}"
+        "agent_action": f"I've opened your Home summary on screen. {_capabilities_message()}"
     }
 # END SYNCED_CONTROLLER_COMMON

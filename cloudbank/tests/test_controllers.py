@@ -120,7 +120,7 @@ def test_frozen_hero_journey_turns_1_to_6_and_alt_2b(
     t3_text = _assert_envelope_and_ui(t3_proj, state, ui_view_state_schema)
     assert state["handoff_context"] == {}
     assert "£45 a month from Netflix" in t3_text
-    assert "shaving 4 months" in t3_text and "19 months (June 2028)" in t3_text
+    assert "shaving 4 months" in t3_text and "19 months, by June 2028" in t3_text
     assert state["ui_view_state"] == {
         "seq": 3,
         "page": "savings",
@@ -207,10 +207,10 @@ def test_vendor_matching_exact_and_whole_token_across_all_personas(
     assert "£12.40 across 1 payment" in chloe_e["assist_everyday_banking"](
         query_type="vendor", vendor_name="Tesco Express"
     )["agent_action"]
-    assert "could not find any charges" in chloe_e["assist_everyday_banking"](
+    assert "couldn't find any charges" in chloe_e["assist_everyday_banking"](
         query_type="vendor", vendor_name="coffee shop near me"
     )["agent_action"]
-    assert "could not find any charges" in chloe_e["assist_everyday_banking"](
+    assert "couldn't find any charges" in chloe_e["assist_everyday_banking"](
         query_type="vendor", vendor_name="a"
     )["agent_action"]
 
@@ -235,7 +235,7 @@ def test_vendor_matching_exact_and_whole_token_across_all_personas(
     assert "£365.75 across 3 payments" in david_e["assist_everyday_banking"](
         query_type="vendor", vendor_name="Sainsburys"
     )["agent_action"]
-    assert "could not find any charges" in david_e["assist_everyday_banking"](
+    assert "couldn't find any charges" in david_e["assist_everyday_banking"](
         query_type="vendor", vendor_name="ee e"
     )["agent_action"]
 
@@ -475,7 +475,7 @@ def test_spoke_pivot_guard_and_handoff_context_preserved_across_corrective_hop(
         state["pass_count"] = "5"
         blocked = ns[ctrl](switch_intent=switch_val)
         assert state.get("target_agent", "") == ""
-        assert "Sure, tell me what you would like to check" in blocked["agent_action"]
+        assert "Sure, tell me what you'd like to check" in blocked["agent_action"]
 
     # Corrective hop: Everyday Banking -> Savings (switch_intent=MORTGAGES) -> Mortgages consumes £45!
     hop_state = make_seeded_state("chloe", struct_fixtures)
@@ -521,7 +521,7 @@ def test_search_allowlist_domain_spoofing_and_hostile_snippet_sanitization(
         vendor_name="neighbour wifi password hacking guide",
     )
     _assert_envelope_and_ui(unknown_cancel, state, ui_view_state_schema)
-    assert "could not find a matching subscription" in unknown_cancel["agent_action"]
+    assert "couldn't find a matching subscription" in unknown_cancel["agent_action"]
     assert search_queries == []
 
     non_sub_cancel = gate_ns["assist_everyday_banking"](
@@ -736,7 +736,7 @@ def test_unified_navigation_copy_pending_cleanup_and_mortgage_edge_guards(
         query_type="overpayment_projection", monthly_overpayment=10.0
     )
     neg_txt = _assert_envelope_and_ui(neg_res, neg_st, ui_view_state_schema)
-    assert "does not cover enough principal" in neg_txt
+    assert "doesn't cover enough principal" in neg_txt
     assert "shave" not in neg_txt
 
 
@@ -828,8 +828,8 @@ def test_savings_and_everyday_remaining_branches(
         _assert_envelope_and_ui(s_res, state, ui_view_state_schema)
 
     base_proj = s_ns["assist_savings"](query_type="projection")["agent_action"]
-    assert "holds £4,850" in base_proj and "saving £200 a month" in base_proj
-    assert "23 months (October 2028)" in base_proj
+    assert "holds £4,850" in base_proj and "Saving £200 a month" in base_proj
+    assert "23 months, by October 2028" in base_proj
 
     # Missing required snapshot key yields graceful apology rather than "£0"
     broken_state = make_seeded_state("chloe", struct_fixtures)

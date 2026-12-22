@@ -99,9 +99,10 @@ def assist_everyday_banking(
 
     Pass only the arguments spoken by the caller on this turn. When the caller
     accepts an offer to see what freed subscription money does in savings with a
-    bare "yes", pass ``switch_intent="SAVINGS"``. Do not speak a pacing phrase
-    before calling this tool, except when ``query_type`` is ``"cancel_subscription"``,
-    where you may speak one brief sentence before calling the tool.
+    bare "yes", pass ``switch_intent="SAVINGS"``. In voice mode only, you may
+    speak one brief sentence before calling this tool when ``query_type`` is
+    ``"cancel_subscription"``. Keep pre-call speech silent on all other queries
+    and on all text-mode turns.
 
     Args:
         query_type: Specific everyday banking request ("balance", "overview",
@@ -132,7 +133,7 @@ def assist_everyday_banking(
         snapshot = _normalize_snapshot(context.state.get("customer_snapshot") or {})
         if not snapshot:
             return {
-                "agent_action": "I could not load your account snapshot right now. Please try your question again in a moment."
+                "agent_action": "I couldn't load your account snapshot right now. Please try your question again in a moment."
             }
         return _dispatch_everyday(
             snapshot,
@@ -146,7 +147,7 @@ def assist_everyday_banking(
     except Exception:
         logger.exception("assist_everyday_banking failed")
         return {
-            "agent_action": "I am sorry, I ran into a temporary issue checking your account details. Please ask again in a moment."
+            "agent_action": "I'm sorry, I ran into a temporary issue checking your account details. Please ask again in a moment."
         }
 
 
@@ -252,9 +253,8 @@ def _capabilities_message() -> str:
     """Return the shared four-product capabilities summary."""
     return (
         "I can help with everyday banking and spending, your savings pot and goal "
-        "projections, your mortgage payments, overpayments, and fixed-rate renewal "
-        "options, or local partner rewards and weekend high street plans. "
-        "Which area would you like to explore?"
+        "projections, your mortgage payments and renewal options, or local partner "
+        "rewards and walking plans. Which area would you like to explore?"
     )
 
 
@@ -267,7 +267,7 @@ def _farewell_response() -> dict[str, str]:
     context.state["call_complete"] = "true"
     suffix = f", {first_name}" if first_name else ""
     return {
-        "agent_action": f"You are very welcome{suffix}. Have a great rest of your day, and goodbye."
+        "agent_action": f"You're very welcome{suffix}. Have a great rest of your day, and goodbye."
     }
 
 
@@ -278,13 +278,13 @@ def _shared_navigation_response(intent: str) -> dict[str, str]:
         context.state["handoff_context"] = {}
         _emit_ui_view({"page": "home"})
         return {
-            "agent_action": "I have opened your Home summary on screen. What would you like to check next?"
+            "agent_action": "I've opened your Home summary on screen. What would you like to check next?"
         }
     if intent == "NAVIGATE_PROFILE":
         context.state["handoff_context"] = {}
         _emit_ui_view({"page": "profile"})
         return {
-            "agent_action": "I have opened your Profile page, where your personal details and card controls live. Let me know what else you would like to look at."
+            "agent_action": "I've opened your Profile page, where your personal details and card controls live. Let me know what else you'd like to look at."
         }
     return {"agent_action": _capabilities_message()}
 
@@ -304,7 +304,7 @@ def _unclear_reset_home_response() -> dict[str, str]:
     """Navigate to Home and restate capabilities on Strike 2 without ending the session."""
     _emit_ui_view({"page": "home"})
     return {
-        "agent_action": f"I have opened your Home summary on screen. {_capabilities_message()}"
+        "agent_action": f"I've opened your Home summary on screen. {_capabilities_message()}"
     }
 # END SYNCED_CONTROLLER_COMMON
 
@@ -440,8 +440,8 @@ def _dispatch_everyday(
         if deferred_status == "unrecognised":
             return {
                 "agent_action": (
-                    f"I have marked the {deferred_vendor} charge as not recognised on your screen, "
-                    "and you can freeze your card in the Profile tab or contact Cloudbank support "
+                    f"I've marked the {deferred_vendor} charge as not recognised on your screen. "
+                    "You can freeze your card in the Profile tab or contact Cloudbank support "
                     f"if you need to raise a formal card dispute. {result['agent_action']}"
                 )
             }
@@ -454,7 +454,7 @@ def _dispatch_everyday(
             }
         return {
             "agent_action": (
-                f"Of course, we can come back to {deferred_vendor} whenever you are ready. "
+                f"Of course, we can come back to {deferred_vendor} whenever you're ready. "
                 f"{result['agent_action']}"
             )
         }
@@ -619,7 +619,7 @@ def _handle_switch_intent(
         if resolved_on_switch == "unrecognised":
             return {
                 "agent_action": (
-                    f"I have marked the {pending_anom} charge as not recognised on your screen. "
+                    f"I've marked the {pending_anom} charge as not recognised on your screen. "
                     f"{nav_resp['agent_action']}"
                 )
             }
@@ -632,14 +632,14 @@ def _handle_switch_intent(
         )
         if int(context.state.get("pass_count") or "0") > 4:
             return {
-                "agent_action": f"Sure, tell me what you would like to check on your {label}."
+                "agent_action": f"Sure, tell me what you'd like to check on your {label}."
             }
         return _stage_spoke_pivot(target, label, everyday)
 
     if switch_intent == "REWARDS":
         if int(context.state.get("pass_count") or "0") > 4:
             return {
-                "agent_action": "Sure, tell me what you would like to check on your local partner rewards."
+                "agent_action": "Sure, tell me what you'd like to check on your local partner rewards."
             }
         context.state["unclear_count"] = "0"
         context.state["handoff_context"] = {}
@@ -697,7 +697,7 @@ def _handle_redirect_offer_reply(confirmed: str, everyday: dict[str, Any]) -> di
     everyday["pending_redirect_offer"] = False
     context.state["everyday_state"] = everyday
     return {
-        "agent_action": "No problem at all, we will leave your savings pot as it is. Would you like to check anything else on your spending or accounts?"
+        "agent_action": "No problem at all, we'll leave your savings pot as it is. Would you like to check anything else on your spending or accounts?"
     }
 
 
@@ -781,7 +781,7 @@ def _overview_with_anomaly(
         )
         return {
             "agent_action": (
-                f"In {month_name} you have spent {_format_gbp(total_pence)} so far{delta_clause}, "
+                f"In {month_name} you've spent {_format_gbp(total_pence)} so far{delta_clause}, "
                 f"including the {_format_gbp(anom['amount_pence'])} {vendor} charge on "
                 f"{anom['day']} {month_name} that you already {status_label}."
             )
@@ -793,7 +793,7 @@ def _overview_with_anomaly(
         if t["month_offset"] == 1 and _vendors_equal(t["vendor"], vendor)
     ]
     prior_clause = (
-        f" (up from {_format_gbp(prior_matches[0])} in {_month_name_for_offset(anchor_year, anchor_month, 1)})"
+        f", up from {_format_gbp(prior_matches[0])} in {_month_name_for_offset(anchor_year, anchor_month, 1)}"
         if prior_matches
         else ""
     )
@@ -820,7 +820,7 @@ def _overview_with_anomaly(
     )
     return {
         "agent_action": (
-            f"In {month_name} you have spent {_format_gbp(total_pence)} so far{delta_clause}. "
+            f"In {month_name} you've spent {_format_gbp(total_pence)} so far{delta_clause}. "
             f"One charge is flagged on your screen: {_format_gbp(anom['amount_pence'])} at "
             f"{vendor} on {anom['day']} {month_name}{prior_clause}. Do you recognise that charge? "
             f"[Diagnosis context: {month_name} total {_format_gbp(total_pence)}; flagged {anom_kind} {vendor} {_format_gbp(anom['amount_pence'])} on {anom['day']} {month_name}.]"
@@ -904,17 +904,17 @@ def _mark_anomaly_unrecognised(
     amt_str = f"{_format_gbp(monthly_pence)} " if monthly_pence > 0 else ""
     if category == "subscriptions":
         guidance = (
-            "It is worth checking whether anyone in your household upgraded the plan, "
-            "and you can freeze your card in the Profile tab or contact Cloudbank support "
+            "It's worth checking whether anyone in your household upgraded the plan. "
+            "You can freeze your card in the Profile tab or contact Cloudbank support "
             "if you need to raise a formal card dispute."
         )
         return {
-            "agent_action": f"I have marked the {amt_str}{resolved_vendor} charge in {month_name} as not recognised on your screen. {guidance}"
+            "agent_action": f"I've marked the {amt_str}{resolved_vendor} charge in {month_name} as not recognised on your screen. {guidance}"
         }
     cat_label = _CATEGORY_LABELS.get(category, category)
     return {
         "agent_action": (
-            f"I have marked the {amt_str}{resolved_vendor} {cat_label} charge in {month_name} "
+            f"I've marked the {amt_str}{resolved_vendor} {cat_label} charge in {month_name} "
             "as not recognised on your screen. You can freeze your card in the Profile tab "
             "or contact Cloudbank support if you need to raise a formal card dispute."
         )
@@ -945,7 +945,7 @@ def _handle_anomaly_followup(
     canonical, matched = _match_vendor_rows(txns, vendor)
     if not canonical:
         return {
-            "agent_action": "I could not find a matching charge on your statement. Which transaction on your statement would you like me to check?"
+            "agent_action": "I couldn't find a matching charge on your statement. Which transaction on your statement would you like me to check?"
         }
 
     anomaly_rows = [t for t in matched if t["is_anomaly"]]
@@ -1230,7 +1230,7 @@ def _handle_cancel_subscription(
         )
         return {
             "agent_action": (
-                f"I could not find a matching subscription on your statement.{sub_hint} "
+                f"I couldn't find a matching subscription on your statement.{sub_hint} "
                 "Which subscription would you like help cancelling?"
             )
         }
@@ -1251,7 +1251,7 @@ def _handle_cancel_subscription(
         return {
             "agent_action": (
                 f"{resolved_vendor} appears on your statement as {cat_label} purchases "
-                "rather than a recurring subscription, so there is no subscription plan to cancel."
+                "rather than a recurring subscription, so there's no subscription plan to cancel."
             )
         }
 
@@ -1292,8 +1292,8 @@ def _handle_cancel_subscription(
             }
         return {
             "agent_action": (
-                f"I have marked the {amt_str}{resolved_vendor} charge in {month_name} as not recognised on your screen, "
-                "and you can freeze your card in the Profile tab or contact Cloudbank support if you need to raise a formal "
+                f"I've marked the {amt_str}{resolved_vendor} charge in {month_name} as not recognised on your screen. "
+                "You can freeze your card in the Profile tab or contact Cloudbank support if you need to raise a formal "
                 f"card dispute. To cancel {resolved_vendor} directly, sign in to your account settings in the "
                 f"{resolved_vendor} app or website and select the option to cancel or manage your plan."
             )
@@ -1512,7 +1512,7 @@ def _handle_vendor(
         )
         return {
             "agent_action": (
-                f"I could not find any charges for {vendor_name} in your three-month statement history.{sample_clause}"
+                f"I couldn't find any charges for {vendor_name} in your three-month statement history.{sample_clause}"
             )
         }
 
@@ -1594,7 +1594,7 @@ def _handle_trend(
             "agent_action": (
                 f"Over the past three months at {canonical}, your spending went from "
                 f"{_format_gbp(totals[2])} in {names[2]} to {_format_gbp(totals[1])} in {names[1]}, "
-                f"and {_format_gbp(totals[0])} in {names[0]}, totalling {_format_gbp(three_month_total)} ({direction})."
+                f"and {_format_gbp(totals[0])} in {names[0]}, {direction}, totalling {_format_gbp(three_month_total)}."
             )
         }
 
@@ -1624,7 +1624,7 @@ def _handle_trend(
             "agent_action": (
                 f"Over the past three months on {label}, your spending went from "
                 f"{_format_gbp(totals[2])} in {names[2]} to {_format_gbp(totals[1])} in {names[1]}, "
-                f"and {_format_gbp(totals[0])} in {names[0]}, totalling {_format_gbp(three_month_total)} ({direction})."
+                f"and {_format_gbp(totals[0])} in {names[0]}, {direction}, totalling {_format_gbp(three_month_total)}."
             )
         }
 
@@ -1714,7 +1714,7 @@ def _handle_empty_or_unclear(
     """Apply the 2-strike unclear ladder, re-asking pending prompts on strike 1 and clearing on strike 2."""
     pending_vendor = str(everyday.get("pending_anomaly_vendor") or "")
     strike_one_prompt = (
-        "Sorry, I did not quite catch that. Would you like to check everyday banking and spending, your savings pot, your mortgage, or local rewards?"
+        "Sorry, I didn't quite catch that. Would you like to check everyday banking and spending, your savings pot, your mortgage, or local rewards?"
     )
     if pending_vendor:
         strike_one_prompt = f"Just checking on that flagged {pending_vendor} charge on your screen: do you recognise it?"

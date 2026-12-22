@@ -362,7 +362,8 @@ def test_app_json_schema_and_variable_invariants() -> None:
     assert app_cfg["languageSettings"]["defaultLanguageCode"] == "en-GB"
     assert app_cfg["audioProcessingConfig"]["bargeInConfig"]["bargeInAwareness"] is True
     tts_cfg = app_cfg["audioProcessingConfig"]["synthesizeSpeechConfigs"]["en-GB"]
-    assert tts_cfg["voice"] == "en-GB-Chirp3-HD-Aoede"
+    assert tts_cfg["voice"] == "en-GB-Ces-Podcaster-George"
+    assert tts_cfg["instruction"] == ""
     assert app_cfg["loggingSettings"]["redactionConfig"]["enableRedaction"] is True
     assert app_cfg["loggingSettings"]["cloudLoggingSettings"]["enableCloudLogging"] is True
 
@@ -395,6 +396,189 @@ def test_app_json_schema_and_variable_invariants() -> None:
     snap_desc = by_name["customer_snapshot"]["description"]
     assert "seeded by the proxy" in snap_desc.lower()
     assert "web-owned" not in snap_desc.lower()
+
+
+def _make_audit_app_cfg(
+    speech_cfg: dict[str, Any],
+    custom_samples: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Build a minimal app.json mapping for _audit_app_and_agents_json unit tests."""
+    audio_cfg: dict[str, Any] = {"synthesizeSpeechConfigs": {"en-GB": speech_cfg}}
+    if custom_samples is not None:
+        audio_cfg["customVoiceSamples"] = custom_samples
+    return {
+        "modelSettings": {"model": "gemini-composite-v2"},
+        "languageSettings": {"defaultLanguageCode": "en-GB"},
+        "audioProcessingConfig": audio_cfg,
+    }
+
+
+def _valid_custom_sample(name: Any = "cloudbank-custom-uk") -> list[dict[str, Any]]:
+    """Build a minimal valid customVoiceSamples[] list with a configurable sample name."""
+    return [
+        {
+            "name": name,
+            "voiceSampleGcsUri": "gs://bucket/sample.wav",
+            "consentAudioGcsUri": "gs://bucket/consent.wav",
+            "voiceInstructionMode": "NO_INSTRUCTION",
+            "voiceInstruction": "",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("speech_cfg", "custom_samples", "expected_codes"),
+    [
+        pytest.param(
+            {"voice": "en-GB-Ces-Podcaster-George", "instruction": ""},
+            None,
+            [],
+            id="catalog_valid_empty_instruction",
+        ),
+        pytest.param(
+            {"voice": "en-GB-Ces-Podcaster-George", "instruction": "Warm British host"},
+            None,
+            ["CV203"],
+            id="catalog_non_empty_instruction",
+        ),
+        pytest.param(
+            {"voice": "en-GB-Ces-Podcaster-George", "instruction": "   "},
+            None,
+            ["CV203"],
+            id="catalog_whitespace_instruction",
+        ),
+        pytest.param(
+            {"voice": "en-GB-Ces-Podcaster-George", "instruction": 123},
+            None,
+            ["CV203"],
+            id="catalog_truthy_non_string_instruction",
+        ),
+        pytest.param(
+            {"voice": "en-GB-Ces-Podcaster-George", "instruction": None},
+            None,
+            ["CV203"],
+            id="catalog_none_instruction",
+        ),
+        pytest.param(
+            {"voice": "en-GB-Ces-Podcaster-George", "instruction": False},
+            None,
+            ["CV203"],
+            id="catalog_false_instruction",
+        ),
+        pytest.param(
+            {"voice": "en-GB-Ces-Podcaster-George"},
+            None,
+            ["CV203"],
+            id="catalog_missing_instruction_key",
+        ),
+        pytest.param(
+            {"voice": "en-GB-Chirp3-HD-Aoede", "instruction": ""},
+            None,
+            [],
+            id="chirp_valid_empty_instruction",
+        ),
+        pytest.param(
+            {"voice": "en-GB-Chirp3-HD-Aoede", "instruction": " ".join(["word"] * 25)},
+            None,
+            [],
+            id="chirp_valid_25_word_boundary",
+        ),
+        pytest.param(
+            {"voice": "en-GB-Chirp3-HD-Aoede", "instruction": " ".join(["word"] * 26)},
+            None,
+            ["CV203"],
+            id="chirp_rejects_26_words",
+        ),
+        pytest.param(
+            {"voice": "en-GB-Chirp3-HD-Aoede", "instruction": "# Director's note"},
+            None,
+            ["CV203"],
+            id="chirp_rejects_short_directors_note",
+        ),
+        pytest.param(
+            {"voice": "en-GB-Chirp3-HD-Aoede", "instruction": False},
+            None,
+            ["CV203"],
+            id="chirp_rejects_false_instruction",
+        ),
+        pytest.param(
+            {"voice": "cloudbank-custom-uk", "instruction": ""},
+            _valid_custom_sample(),
+            [],
+            id="custom_valid_empty_instruction",
+        ),
+        pytest.param(
+            {"voice": "cloudbank-custom-uk", "instruction": "Warm tone"},
+            _valid_custom_sample(),
+            ["CV203"],
+            id="custom_non_empty_instruction",
+        ),
+        pytest.param(
+            {"voice": "cloudbank-custom-uk", "instruction": " "},
+            _valid_custom_sample(),
+            ["CV203"],
+            id="custom_whitespace_instruction",
+        ),
+        pytest.param(
+            {"voice": "cloudbank-custom-uk", "instruction": None},
+            _valid_custom_sample(),
+            ["CV203"],
+            id="custom_none_instruction",
+        ),
+        pytest.param(
+            {"voice": "cloudbank-custom-uk"},
+            _valid_custom_sample(),
+            ["CV203"],
+            id="custom_missing_instruction_key",
+        ),
+        pytest.param(
+            {"voice": "demo", "instruction": ""},
+            _valid_custom_sample(" demo "),
+            ["CV204"],
+            id="custom_padded_sample_name_does_not_bind",
+        ),
+        pytest.param(
+            {"voice": "123", "instruction": ""},
+            _valid_custom_sample(123),
+            ["CV204"],
+            id="custom_non_string_sample_name_does_not_bind",
+        ),
+    ],
+)
+def test_audit_agent_voice_instruction_and_custom_binding_rules(
+    tmp_path: Path,
+    speech_cfg: dict[str, Any],
+    custom_samples: list[dict[str, Any]] | None,
+    expected_codes: list[str],
+) -> None:
+    """Verify CV203 raw-instruction rules and exact custom voice sample binding."""
+    findings = audit_agent._audit_app_and_agents_json(
+        tmp_path, _make_audit_app_cfg(speech_cfg, custom_samples)
+    )
+    assert [f.code for f in findings] == expected_codes
+
+
+@pytest.mark.parametrize(
+    "bad_voice",
+    [
+        "en-GB-Ces-",
+        "en-GB-Chirp3-HD-",
+        "en-US-Ces-Podcaster-George",
+        "en-US-Chirp3-HD-Aoede",
+        "bad-en-GB-Chirp3-HD-Aoede",
+        "bad-en-GB-Ces-Podcaster-George",
+        "en-GB-Ces-Podcaster George",
+        " en-GB-Ces-Podcaster-George ",
+    ],
+)
+def test_audit_agent_rejects_malformed_voice_names(
+    tmp_path: Path, bad_voice: str
+) -> None:
+    """Verify CV204 rejects empty suffixes, wrong locales, unanchored prefixes, and spaces."""
+    findings = audit_agent._audit_app_and_agents_json(
+        tmp_path, _make_audit_app_cfg({"voice": bad_voice, "instruction": ""})
+    )
+    assert [f.code for f in findings] == ["CV204"]
 
 
 def test_guardrails_active_fail_closed_and_safeguarding_numbers() -> None:
@@ -1393,11 +1577,11 @@ def test_sync_rewards_golden_yaml_uses_ast_marks_handles_common_extras_and_rejec
     t1_reply = cardiff_out_then_clear["conversations"][0]["turns"][0]["agent"][1]
     t2_reply = cardiff_out_then_clear["conversations"][0]["turns"][1]["agent"]
     t3_reply = cardiff_out_then_clear["conversations"][0]["turns"][2]["agent"]
-    assert "no participating Cloudbank local partner offers" in t1_reply
+    assert "aren't any participating Cloudbank local partner offers" in t1_reply
     assert "Cardiff" in t1_reply
     assert "Are you around City Centre, Cardiff today" in t2_reply
     assert "Bute Beans" in t3_reply
-    assert "no participating Cloudbank local partner offers" not in t3_reply
+    assert "aren't any participating Cloudbank local partner offers" not in t3_reply
 
     # Unsupported YAML alias must fail loudly
     alias_yaml = with_snap.replace(
@@ -1496,3 +1680,255 @@ def test_sync_rewards_instruction_examples_middle_turn_repair_and_turn_count_gua
         sync_shared._sync_rewards_instruction_examples(
             broken_second, rewards_ctrl_src, maps_fake_src, raw_fixtures
         )
+
+
+_MODALITY_MARKER_RE = re.compile(
+    r"\{@(?P<action>start|end)Modality(?P<mod>VOICE|TEXT)\}"
+)
+_INLINE_AUDIO_TAG_RE = re.compile(
+    r"<(?:prosody\b[^>]*|[a-z][a-z -]{1,25})>", re.IGNORECASE
+)
+
+
+def _parse_modality_views(raw_text: str) -> tuple[str, str]:
+    """Validate single-stack non-nested VOICE/TEXT markers and return (voice_view, text_view)."""
+    active: str | None = None
+    voice_parts: list[str] = []
+    text_parts: list[str] = []
+    cursor = 0
+    for m in _MODALITY_MARKER_RE.finditer(raw_text):
+        chunk = raw_text[cursor : m.start()]
+        if active is None:
+            voice_parts.append(chunk)
+            text_parts.append(chunk)
+        elif active == "VOICE":
+            voice_parts.append(chunk)
+        else:
+            text_parts.append(chunk)
+
+        action = m.group("action")
+        mod = m.group("mod")
+        if action == "start":
+            assert active is None, (
+                f"Nested or cross-modality marker {{@startModality{mod}}} inside {active}"
+            )
+            active = mod
+        else:
+            assert active == mod, (
+                f"Mismatched {{@endModality{mod}}} while active modality is {active}"
+            )
+            active = None
+        cursor = m.end()
+
+    assert active is None, f"Unclosed {{@startModality{active}}}"
+    tail = raw_text[cursor:]
+    voice_parts.append(tail)
+    text_parts.append(tail)
+    return "".join(voice_parts), "".join(text_parts)
+
+
+def _find_non_structural_audio_tags(text: str) -> list[str]:
+    """Return every non-structural inline angle-bracket tag outside tool_outputs JSON."""
+    structural_heads = set(audit_agent.STRUCTURAL_XML_TAGS)
+    cleaned = re.sub(r"```tool_outputs\n.*?\n```", "", text, flags=re.DOTALL)
+    found: list[str] = []
+    for match in _INLINE_AUDIO_TAG_RE.finditer(cleaned):
+        raw_tag = match.group(0)
+        head = raw_tag[1:-1].strip().split()[0].lower()
+        if head not in structural_heads:
+            found.append(raw_tag)
+    return found
+
+
+def _extract_pre_call_turns(view_text: str) -> list[tuple[str, str, str]]:
+    """Return (pre_text, tool_name, raw_args) for each [model] turn invoking a tool."""
+    ex_start = view_text.find("<examples>")
+    ex_end = view_text.find("</examples>")
+    assert ex_start != -1 and ex_end > ex_start
+    examples = view_text[ex_start:ex_end]
+    turns: list[tuple[str, str, str]] = []
+    for block in re.split(
+        r"(?m)^(?=\[(?:user|model)\]|End example|EXAMPLE \d+:)", examples
+    ):
+        if not block.startswith("[model]"):
+            continue
+        tc = re.search(
+            r"```tool_code\n(?P<tool>\w+)\((?P<args>[^\n]*)\)\n```", block
+        )
+        if tc is None:
+            continue
+        pre = block[len("[model]") : tc.start()].strip()
+        turns.append((pre, tc.group("tool"), tc.group("args")))
+    return turns
+
+
+def test_modality_marker_nesting_and_global_voice_text_isolation() -> None:
+    """Verify single-stack modality parser rejects cross-nesting and global prompt isolates VOICE vs TEXT."""
+    with pytest.raises(AssertionError, match="Nested or cross-modality"):
+        _parse_modality_views(
+            "{@startModalityVOICE}hi{@startModalityTEXT}nested{@endModalityTEXT}{@endModalityVOICE}"
+        )
+    with pytest.raises(AssertionError, match="Mismatched"):
+        _parse_modality_views("{@startModalityVOICE}hi{@endModalityTEXT}")
+
+    global_raw = (BUNDLE_DIR / "global_instruction.txt").read_text(encoding="utf-8")
+    global_voice, global_text = _parse_modality_views(global_raw)
+    assert _find_non_structural_audio_tags(global_text) == []
+    assert "CAPITAL letters" not in global_voice
+    assert '<instruction id="text normalization for speech">' in global_voice
+    assert "Scope:" in global_voice
+    assert '<instruction id="text normalization for speech">' not in global_text
+    assert "Scope:" not in global_text
+    assert "per spoken segment" in global_voice
+    assert '<prosody rate="100%"><positive>' not in global_voice
+    assert "£17,849.18" not in global_voice
+    assert "mentioning source links only when agent_action includes or conditionally notes them" in global_voice
+    for required_term in (
+        "UNITOM",
+        "HOME Manchester",
+        "Siop Shop",
+        "AER",
+        "ERC",
+        "TfGM Metrolink",
+    ):
+        assert required_term in global_voice, f"Missing {required_term!r} in global VOICE view"
+    for banned in BANNED_ROUTING_WORDS:
+        assert banned not in global_text.lower()
+        assert banned not in global_voice.lower()
+
+
+def test_all_agent_instructions_isolate_text_and_voice_pre_call_pacing(
+    struct_fixtures: dict[str, dict[str, Any]],
+) -> None:
+    """Verify zero tags/pre-call filler in TEXT, allowlisted pre-call pacing in VOICE, and voice-only tool docstrings."""
+    approved_pre_call_queries: dict[str, set[str]] = {
+        "root_agent": set(),
+        "everyday_banking_agent": {"cancel_subscription"},
+        "savings_agent": set(),
+        "mortgage_agent": set(),
+        "rewards_agent": {"nearby_offers", "weekend_itinerary", "merchant_details"},
+    }
+    observed_voice_pre_calls: dict[str, list[str]] = {a: [] for a in AGENT_NAMES}
+
+    for agent in AGENT_NAMES:
+        raw = (BUNDLE_DIR / "agents" / agent / "instruction.txt").read_text(encoding="utf-8")
+        voice_view, text_view = _parse_modality_views(raw)
+
+        for banned in BANNED_ROUTING_WORDS:
+            assert banned not in text_view.lower(), f"Banned word {banned!r} in {agent} TEXT"
+            assert banned not in voice_view.lower(), f"Banned word {banned!r} in {agent} VOICE"
+
+        assert _find_non_structural_audio_tags(text_view) == [], f"Audio tag leaked into {agent} TEXT"
+        text_turns = _extract_pre_call_turns(text_view)
+        assert text_turns, f"No example tool calls found in {agent} TEXT view"
+        for pre_text, tool_name, _ in text_turns:
+            assert pre_text == "", (
+                f"Pre-call filler leaked into {agent} TEXT view before {tool_name}: {pre_text!r}"
+            )
+
+        voice_turns = _extract_pre_call_turns(voice_view)
+        assert voice_turns, f"No example tool calls found in {agent} VOICE view"
+        for pre_text, tool_name, raw_args in voice_turns:
+            if not pre_text:
+                continue
+            kwargs = sync_shared._parse_assist_rewards_kwargs(raw_args)
+            qtype = str(kwargs.get("query_type") or "")
+            assert qtype in approved_pre_call_queries[agent], (
+                f"Unapproved voice pre-call pacing on {agent} {tool_name}(query_type={qtype!r})"
+            )
+            observed_voice_pre_calls[agent].append(qtype)
+
+    assert observed_voice_pre_calls["root_agent"] == []
+    assert observed_voice_pre_calls["savings_agent"] == []
+    assert observed_voice_pre_calls["mortgage_agent"] == []
+    assert observed_voice_pre_calls["everyday_banking_agent"] == ["cancel_subscription"]
+    assert observed_voice_pre_calls["rewards_agent"]
+    assert set(observed_voice_pre_calls["rewards_agent"]).issubset(
+        {"nearby_offers", "weekend_itinerary", "merchant_details"}
+    )
+
+    # Tool docstrings for paced tools must qualify pre-call pacing as voice-mode only.
+    state = make_seeded_state("chloe", struct_fixtures)
+    for ctrl in ("assist_everyday_banking", "assist_rewards"):
+        doc = (inspect.getdoc(load_controller_namespace(ctrl, state)[ctrl]) or "").lower()
+        assert "in voice mode only" in doc, f"{ctrl} docstring missing voice-only pacing qualifier"
+        assert "text-mode turns" in doc, f"{ctrl} docstring missing silent text-mode rule"
+
+
+def test_mortgage_agent_voice_example_orders_dense_figure_pace_reset() -> None:
+    """Verify mortgage_agent Example 1 post-tool VOICE opens at 90% and resets to 100% before disclosure."""
+    raw = (BUNDLE_DIR / "agents" / "mortgage_agent" / "instruction.txt").read_text(encoding="utf-8")
+    voice_view, text_view = _parse_modality_views(raw)
+    post_tool_re = re.compile(
+        r"```tool_outputs\n.*?\n```\n\[model\]\n(?P<reply>.*?)\nEnd example",
+        re.DOTALL,
+    )
+    v_match = post_tool_re.search(voice_view)
+    t_match = post_tool_re.search(text_view)
+    assert v_match is not None and t_match is not None
+    v_reply = v_match.group("reply").strip()
+    t_reply = t_match.group("reply").strip()
+
+    canonical_disclaimer = (
+        "these figures are an indicative illustration only and not personalised mortgage advice"
+    )
+    assert v_reply.startswith('<prosody rate="90%"><warm> ')
+    reset_idx = v_reply.find('<prosody rate="100%">')
+    disc_idx = v_reply.lower().find(canonical_disclaimer)
+    assert reset_idx > 0 and disc_idx > reset_idx
+    assert _find_non_structural_audio_tags(t_reply) == []
+    assert canonical_disclaimer in t_reply.lower()
+
+
+def test_rewards_agent_modality_constraints_and_example_parity() -> None:
+    """Verify rewards_agent VOICE-only constraints, source-link/demo honesty, and per-turn modality parity."""
+    rew_raw = (BUNDLE_DIR / "agents" / "rewards_agent" / "instruction.txt").read_text(
+        encoding="utf-8"
+    )
+    c_start = rew_raw.index("<constraints>")
+    c_end = rew_raw.index("</constraints>")
+    constraints_raw = rew_raw[c_start:c_end]
+    voice_constraints_blocks = re.findall(
+        r"\{@startModalityVOICE\}\n(.*?)\n\{@endModalityVOICE\}",
+        constraints_raw,
+        flags=re.DOTALL,
+    )
+    text_constraints_blocks = re.findall(
+        r"\{@startModalityTEXT\}\n(.*?)\n\{@endModalityTEXT\}",
+        constraints_raw,
+        flags=re.DOTALL,
+    )
+    assert len(voice_constraints_blocks) == 1 and len(text_constraints_blocks) == 1
+    v_constraints = voice_constraints_blocks[0]
+    t_constraints = text_constraints_blocks[0]
+
+    for excluded in ("add_itinerary_stop", "source_info", "switch_intent"):
+        assert excluded in v_constraints, f"Missing silent pre-call exclusion {excluded!r} in VOICE constraints"
+    assert "only as supported by agent_action" in v_constraints
+    assert "preserve any source attribution even during a partial outage or empty result" in v_constraints
+    assert "sample-demo disclosure" in v_constraints
+    assert "sample-demo disclosures" in t_constraints
+
+    raw_24h_re = re.compile(r"\b\d{2}:\d{2}\b")
+    voice_block_re = re.compile(r"\{@startModalityVOICE\}\n(.*?)\n\{@endModalityVOICE\}", re.DOTALL)
+    text_block_re = re.compile(r"\{@startModalityTEXT\}\n(.*?)\n\{@endModalityTEXT\}", re.DOTALL)
+    opening_re = re.compile(r'^<prosody rate="\d+%"><warm>\s*')
+    checked_turns = 0
+    for sec in sync_shared._REWARDS_EXAMPLE_SECTION_RE.finditer(rew_raw):
+        for turn in sync_shared._REWARDS_EXAMPLE_TURN_RE.finditer(sec.group("body")):
+            checked_turns += 1
+            expected_action = json.loads(turn.group("outputs").strip())["agent_action"]
+            spoken = turn.group("spoken")
+            v_match = voice_block_re.search(spoken)
+            t_match = text_block_re.search(spoken)
+            assert v_match is not None and t_match is not None
+            v_body = v_match.group(1)
+            t_body = t_match.group(1)
+            assert t_body == expected_action
+            assert ("\n- " in t_body) == ("\n- " in expected_action)
+            assert "\n- " not in v_body
+            assert not raw_24h_re.search(v_body)
+            assert opening_re.match(v_body), f"Expected prosody-first opening in {v_body!r}"
+            mid_tags = _INLINE_AUDIO_TAG_RE.findall(opening_re.sub("", v_body, count=1))
+            assert len(mid_tags) <= 1, f"Too many mid-turn tags in rewards VOICE: {mid_tags}"
+    assert checked_turns >= 5
