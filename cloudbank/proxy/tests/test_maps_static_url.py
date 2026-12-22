@@ -17,10 +17,14 @@ from proxy.maps_static_url import (
     MAX_STATIC_MAP_URL_LEN,
     OriginCoords,
     StaticMapUrlRequest,
+    build_static_map_url,
+)
+from proxy.polyline_utils import (
     _decode_polyline,
     _encode_polyline,
+    _format_coord_3dp,
+    _quantize_coord_3dp,
     _simplify_encoded_polyline,
-    build_static_map_url,
 )
 
 _ISOLATED_CATALOG: dict[str, Any] = {
@@ -286,8 +290,8 @@ def test_coord_3dp_half_up_parity_vectors_match_static_map_origin_pin(
 
     for row in vectors:
         raw_val = float(row["raw"])
-        assert maps_static_url._quantize_coord_3dp(raw_val) == row["expected_float"], row["id"]
-        assert maps_static_url._format_coord_3dp(raw_val) == row["expected_str"], row["id"]
+        assert _quantize_coord_3dp(raw_val) == row["expected_float"], row["id"]
+        assert _format_coord_3dp(raw_val) == row["expected_str"], row["id"]
 
     # Boundary tie pin check: (53.4805, -2.0035) MUST emit exact half-up '53.481,-2.004'
     tie_req = StaticMapUrlRequest(

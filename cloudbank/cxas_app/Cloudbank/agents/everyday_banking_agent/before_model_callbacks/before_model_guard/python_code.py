@@ -4,8 +4,7 @@ import logging
 logger = logging.getLogger(__name__)
 
 _MAX_PASSES = 8
-_ENABLE_TIER1_PARTIAL_UI = True
-_RESTRICTED_TOOLS = ("end_session", "transfer_to_agent", "search_help")
+_RESTRICTED_TOOLS = ("end_session", "transfer_to_agent")
 _ALLOWED_AGENTS = frozenset(
     {
         "root_agent",
@@ -35,7 +34,7 @@ def _hide_restricted_tools(llm_request: LlmRequest) -> bool:
         try:
             llm_request.config.hide_tool(tool_name)
         except Exception:
-            logger.exception("capture_utterance failed to hide tool %s", tool_name)
+            logger.exception("before_model_guard failed to hide tool %s", tool_name)
             all_hidden = False
     return all_hidden
 
@@ -158,7 +157,8 @@ def before_model_callback(
                     llm_request.config.hide_tool(returned_tool)
                 except Exception:
                     logger.exception(
-                        "capture_utterance failed to hide returned tool %s", returned_tool
+                        "before_model_guard failed to hide returned tool %s",
+                        returned_tool,
                     )
 
             # Complete latched farewells directly without a Pass 2 LLM call so
@@ -213,7 +213,6 @@ def before_model_callback(
         session_id = callback_context.session_id or ""
         if (
             is_tool_resp
-            and _ENABLE_TIER1_PARTIAL_UI
             and returned_tool != "transfer_to_agent"
             and not session_id.startswith("evaluation")
         ):
@@ -231,5 +230,5 @@ def before_model_callback(
 
         return None
     except Exception:
-        logger.exception("capture_utterance failed")
+        logger.exception("before_model_guard failed")
         return _safe_fallback_response()

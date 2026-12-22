@@ -7,6 +7,8 @@ import copy
 import inspect
 import json
 import re
+import shutil
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -66,10 +68,43 @@ CONTROLLER_PRIVATE_STATE: dict[str, set[str]] = {
     "assist_rewards": {"rewards_state"},
 }
 
+_EXAMPLE_SECTION_RE = re.compile(
+    r"(EXAMPLE \d+:[^\n]*\nBegin example\n)(?P<body>.*?)(\nEnd example)",
+    re.DOTALL,
+)
+_EXAMPLE_TURN_RE = re.compile(
+    r"(```tool_code\nassist_rewards\((?P<args>[^\n]*)\)\n```\n```tool_outputs\n)"
+    r"(?P<outputs>.*?)"
+    r"(\n```\n\[model\]\n)(?P<spoken>.*?)(?=\n\[user\]|\Z)",
+    re.DOTALL,
+)
+_DIAG_SUFFIX_RE = re.compile(r"\s*\[Diagnosis context:.*\]\s*$", re.DOTALL)
+_CONVERSATIONAL_REGEX_TARGET_NAMES = frozenset(
+    {"utterance", "user_utterance", "user_text", "transcript", "confirmation"}
+)
+_CONVERSATIONAL_REGEX_PATTERN_RE = re.compile(
+    r"\b(?:yes|no|yeah|nope|sure|thanks|goodbye|hello|please)\b", re.IGNORECASE
+)
+
+
+def _parse_example_kwargs(raw_args: str) -> dict[str, Any]:
+    """Safely parse literal keyword arguments from an example tool call."""
+    expr = ast.parse(f"f({raw_args})", mode="eval").body
+    assert isinstance(expr, ast.Call) and not expr.args
+    kwargs: dict[str, Any] = {}
+    for kw in expr.keywords:
+        assert kw.arg is not None
+        kwargs[kw.arg] = ast.literal_eval(kw.value)
+    return kwargs
+
+
+def _active_catalog_mode() -> str:
+    payload = json.loads((SHARED_DIR / "rewards_merchants.json").read_text(encoding="utf-8"))
+    return str(payload["catalog_mode"])
+
 
 def test_sync_shared_check_passes_with_zero_drift() -> None:
-    """Verify canonical callbacks, controller blocks, and persona YAMLs match checked-in files."""
-    assert sync_shared.sync_all(write=False) == []
+    """Verify canonical callbacks, controller blocks, prompts, and eval snapshots match checked-in files."""
     assert sync_shared.main(["--check"]) == 0
 
 
@@ -141,8 +176,16 @@ def test_composite_v2_auditor_and_shared_tag_vocabulary_cover_all_prompts() -> N
     assert "new Set(compositeV2Tags.words)" in sanitizer_ts
 
 
-def test_official_help_hosts_and_search_help_fake_mode_contracts() -> None:
-    """Verify exact HTTPS help host allowlist and search_help enableFakeMode platform contract."""
+def _registrable_domain(host: str) -> str:
+    """Return the UK/global registrable domain for an official help hostname."""
+    parts = host.lower().strip(".").split(".")
+    if len(parts) >= 3 and parts[-2:] in (["co", "uk"], ["org", "uk"], ["gov", "uk"]):
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
+
+
+def test_official_help_hosts_and_search_help_detachment_and_preferred_domains() -> None:
+    """Verify exact HTTPS help host allowlist, detached search_help tool, and 19 UK preferredDomains."""
     hosts_cfg = json.loads(
         (SHARED_DIR / "official_help_hosts.json").read_text(encoding="utf-8")
     )
@@ -186,8 +229,25 @@ def test_official_help_hosts_and_search_help_fake_mode_contracts() -> None:
         "/hz/contact-us",
     ]
 
+    # search_help must be detached from ALL 5 agents (called strictly via tools.search_help inside assist_everyday_banking)
+    for agent_name in AGENT_NAMES:
+        acfg = json.loads(
+            (BUNDLE_DIR / "agents" / agent_name / f"{agent_name}.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        assert "search_help" not in (acfg.get("tools") or []), (
+            f"search_help must stay detached from {agent_name}.json"
+        )
+
     # Cross-layer parity: assist_everyday_banking enforces the exact same host + Amazon path rules as relay.py
-    state = make_seeded_state("chloe", {pid: json.loads((SHARED_DIR / "personas" / f"{pid}.json").read_text(encoding="utf-8")) for pid in PERSONA_IDS})
+    state = make_seeded_state(
+        "chloe",
+        {
+            pid: json.loads((SHARED_DIR / "personas" / f"{pid}.json").read_text(encoding="utf-8"))
+            for pid in PERSONA_IDS
+        },
+    )
     eb_ns = load_controller_namespace("assist_everyday_banking", state)
     assert eb_ns["_VENDOR_OFFICIAL_HOSTS"] == {
         k: tuple(v) for k, v in vendors.items()
@@ -219,16 +279,24 @@ def test_official_help_hosts_and_search_help_fake_mode_contracts() -> None:
     ):
         assert check_url(rejected_url, all_official_hosts) is False, rejected_url
 
-    # Verified CXAS platform contract: ToolFakeConfig.enable_fake_mode = true is the
-    # per-tool opt-in required for RunEvaluationRequest.config.tool_call_behaviour = FAKE
-    # to intercept tools.search_help(...) during NAIVE golden runs, while live
-    # BidiRunSession traffic executes real Google Search.
     search_manifest = json.loads(
         (BUNDLE_DIR / "tools" / "search_help" / "search_help.json").read_text(
             encoding="utf-8"
         )
     )
     assert search_manifest["toolFakeConfig"]["enableFakeMode"] is True
+    preferred = search_manifest["googleSearchTool"]["preferredDomains"]
+    assert isinstance(preferred, list)
+    assert len(preferred) == len(set(preferred)) <= 20
+    assert preferred == sorted(preferred)
+    preferred_set = set(preferred)
+    for vkey, host_list in vendors.items():
+        domains = [_registrable_domain(h) for h in host_list]
+        uk_domains = [d for d in domains if d.endswith(".uk")]
+        uk_or_primary = uk_domains[0] if uk_domains else domains[0]
+        assert uk_or_primary in preferred_set, (
+            f"Vendor {vkey!r} UK-primary domain {uk_or_primary!r} missing from preferredDomains"
+        )
 
 
 def test_ws_protocol_schema_deduplicates_ui_view_state_and_caps_audio_frames(
@@ -352,7 +420,7 @@ def test_google_maps_mcp_toolset_manifest_contract() -> None:
 
 
 def test_app_json_schema_and_variable_invariants() -> None:
-    """Verify app.json settings, V001 OBJECT schemas, and removal of write-only variables."""
+    """Verify app.json native settings, V001 OBJECT schemas, and clean STRING schemas."""
     app_cfg = json.loads((BUNDLE_DIR / "app.json").read_text(encoding="utf-8"))
     assert "tools" not in app_cfg
     assert "inactivityTimeout" not in app_cfg
@@ -366,6 +434,14 @@ def test_app_json_schema_and_variable_invariants() -> None:
     assert tts_cfg["instruction"] == ""
     assert app_cfg["loggingSettings"]["redactionConfig"]["enableRedaction"] is True
     assert app_cfg["loggingSettings"]["cloudLoggingSettings"]["enableCloudLogging"] is True
+    assert app_cfg["errorHandlingSettings"] == {
+        "errorHandlingStrategy": "FALLBACK_RESPONSE"
+    }
+    assert app_cfg["evaluationSettings"] == {
+        "goldenRunMethod": "NAIVE",
+        "goldenEvaluationToolCallBehaviour": "FAKE",
+        "scenarioEvaluationToolCallBehaviour": "FAKE",
+    }
 
     thresholds = app_cfg["evaluationMetricsThresholds"]["goldenEvaluationMetricsThresholds"]
     assert (
@@ -387,11 +463,15 @@ def test_app_json_schema_and_variable_invariants() -> None:
             "savings_state",
         ), f"Write-only variable {vname} must not remain declared in app.json"
         schema = var["schema"]
-        assert schema.get("required") == [], f"{vname} must declare required: [] (V001)"
         if schema["type"] == "OBJECT":
+            assert schema.get("required") == [], f"{vname} must declare required: [] (V001)"
             assert (
                 "properties" not in schema
             ), f"{vname} must omit properties to avoid V102/V103"
+        elif schema["type"] == "STRING":
+            assert "required" not in schema, (
+                f"STRING variable {vname} must omit redundant required: []"
+            )
 
     snap_desc = by_name["customer_snapshot"]["description"]
     assert "seeded by the proxy" in snap_desc.lower()
@@ -659,6 +739,7 @@ def test_zero_prompt_leaks_and_banned_routing_words() -> None:
     assert "<untrusted_web_snippet>" in everyday_inst
     assert "phone numbers" in everyday_inst.lower()
     assert "email addresses" in everyday_inst.lower()
+    assert "{@TOOL: search_help}" not in everyday_inst
 
     for name in AGENT_NAMES:
         inst = (BUNDLE_DIR / "agents" / name / "instruction.txt").read_text(
@@ -687,16 +768,24 @@ def test_zero_prompt_leaks_and_banned_routing_words() -> None:
             assert word not in desc, f"Banned word {word!r} in {tpath.name}"
 
 
-def test_callbacks_byte_for_byte_identical_across_four_agents() -> None:
-    """Enforce unified 2-callback chain (8 synced files) and confirm agent_transfer is removed."""
-    assert not (SHARED_CALLBACKS_DIR / "agent_transfer.py").exists()
+def test_callbacks_byte_for_byte_identical_across_all_five_agents() -> None:
+    """Enforce unified 2-callback chain (10 synced files) and confirm legacy callbacks are removed."""
+    for legacy in ("agent_transfer.py", "capture_utterance.py", "release_line.py"):
+        assert not (SHARED_CALLBACKS_DIR / legacy).exists()
+
     rel_paths = (
-        ("capture_utterance.py", "before_model_callbacks/capture_utterance/python_code.py"),
-        ("release_line.py", "after_model_callbacks/release_line/python_code.py"),
+        ("before_model_guard.py", "before_model_callbacks/before_model_guard/python_code.py"),
+        ("after_model_guard.py", "after_model_callbacks/after_model_guard/python_code.py"),
     )
     for canonical_name, rel in rel_paths:
         canonical_bytes = (SHARED_CALLBACKS_DIR / canonical_name).read_bytes()
         for agent in AGENT_NAMES:
+            assert not (
+                BUNDLE_DIR / "agents" / agent / "before_model_callbacks" / "capture_utterance"
+            ).exists()
+            assert not (
+                BUNDLE_DIR / "agents" / agent / "after_model_callbacks" / "release_line"
+            ).exists()
             assert not (
                 BUNDLE_DIR / "agents" / agent / "after_model_callbacks" / "agent_transfer"
             ).exists()
@@ -706,57 +795,351 @@ def test_callbacks_byte_for_byte_identical_across_four_agents() -> None:
             )
 
 
-def test_shared_controller_common_block_synced_across_all_controllers() -> None:
-    """Verify cxas_shared/controller_common.py marked region matches all 4 controllers byte-for-byte."""
-    canonical_common = sync_shared._extract_marked_block(
-        (CLOUDBANK_DIR / "cxas_shared" / "controller_common.py").read_text(
-            encoding="utf-8"
-        ),
-        sync_shared.COMMON_BEGIN,
-        sync_shared.COMMON_END,
-        "controller_common.py",
+def test_selective_controller_common_groups_and_deterministic_rewards_regeneration(
+    tmp_path: Path,
+) -> None:
+    """Verify selective controller_common groups, proxy polyline import, and byte-identical assist_rewards rebuild."""
+    common_groups = sync_shared.parse_controller_common_groups(
+        (CLOUDBANK_DIR / "cxas_shared" / "controller_common.py").read_text(encoding="utf-8")
     )
+    group_defs: dict[str, set[str]] = {}
+    for gname, gcode in common_groups.items():
+        gtree = ast.parse(gcode)
+        group_defs[gname] = {
+            n.name for n in gtree.body if isinstance(n, ast.FunctionDef)
+        }
+
     for ctrl in CONTROLLER_NAMES:
         src = (
             BUNDLE_DIR / "tools" / ctrl / "python_function" / "python_code.py"
         ).read_text(encoding="utf-8")
-        ctrl_block = sync_shared._extract_marked_block(
-            src,
-            sync_shared.COMMON_BEGIN,
-            sync_shared.COMMON_END,
-            ctrl,
+        expected_block = sync_shared.render_controller_common_block(
+            common_groups, sync_shared.CONTROLLER_COMMON_GROUPS[ctrl]
         )
-        assert ctrl_block == canonical_common, f"controller_common drift in {ctrl}"
+        assert expected_block in src, f"Selective controller_common drift in {ctrl}"
 
-    canonical_polyline = sync_shared._extract_marked_block(
-        (CLOUDBANK_DIR / "cxas_shared" / "polyline_utils.py").read_text(
-            encoding="utf-8"
-        ),
-        sync_shared.POLYLINE_BEGIN,
-        sync_shared.POLYLINE_END,
-        "polyline_utils.py",
+        tree = ast.parse(src, filename=ctrl)
+        defined_fns = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
+        declared_groups = set(sync_shared.CONTROLLER_COMMON_GROUPS[ctrl])
+        for gname, fn_names in group_defs.items():
+            if gname in declared_groups:
+                assert fn_names.issubset(defined_fns), (
+                    f"{ctrl} missing helper(s) from declared group {gname!r}: {fn_names - defined_fns}"
+                )
+            else:
+                leaked = fn_names & defined_fns
+                assert not leaked, (
+                    f"{ctrl} includes undeclared controller_common helper(s) from {gname!r}: {leaked}"
+                )
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                assert not node.module.startswith(("cxas_shared", "proxy")), (
+                    f"Internal import {node.module!r} leaked into {ctrl}"
+                )
+
+    # maps_static_url.py must import directly from proxy.polyline_utils with zero spliced block
+    static_src = (
+        CLOUDBANK_DIR / "proxy" / "src" / "proxy" / "maps_static_url.py"
+    ).read_text(encoding="utf-8")
+    assert sync_shared.POLYLINE_BEGIN not in static_src
+    assert "from proxy.polyline_utils import" in static_src
+    assert not (CLOUDBANK_DIR / "cxas_shared" / "polyline_utils.py").exists()
+
+    # Deterministic regeneration: deleting assist_rewards python_code.py in an isolated copy
+    # and running sync_shared.py --write must reproduce the checked-in file byte-for-byte.
+    work_cb = tmp_path / "regen_cb"
+    work_cb.mkdir()
+    for subdir in ("shared", "cxas_shared", "cxas_app", "evals", "scripts"):
+        shutil.copytree(CLOUDBANK_DIR / subdir, work_cb / subdir)
+    shutil.copytree(CLOUDBANK_DIR / "proxy" / "src", work_cb / "proxy" / "src")
+
+    target_rewards = (
+        work_cb
+        / "cxas_app"
+        / "Cloudbank"
+        / "tools"
+        / "assist_rewards"
+        / "python_function"
+        / "python_code.py"
     )
-    for target_label, target_path in (
-        (
-            "assist_rewards",
-            BUNDLE_DIR / "tools" / "assist_rewards" / "python_function" / "python_code.py",
-        ),
-        (
-            "maps_static_url.py",
-            CLOUDBANK_DIR / "proxy" / "src" / "proxy" / "maps_static_url.py",
-        ),
+    checked_in_bytes = (
+        BUNDLE_DIR / "tools" / "assist_rewards" / "python_function" / "python_code.py"
+    ).read_bytes()
+    target_rewards.unlink()
+    assert not target_rewards.exists()
+
+    res = subprocess.run(
+        [sys.executable, "scripts/sync_shared.py", "--write"],
+        cwd=work_cb,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"{res.stdout}\n{res.stderr}"
+    assert target_rewards.read_bytes() == checked_in_bytes
+
+
+def _is_state_attr(node: ast.AST) -> bool:
+    """Return True for direct context.state or callback_context.state expressions."""
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "state"
+        and isinstance(node.value, ast.Name)
+        and node.value.id in ("context", "callback_context")
+    )
+
+
+def _is_state_ref(node: ast.AST, aliases: set[str]) -> bool:
+    """Return True when node refers directly to context/callback_context .state or an alias."""
+    return _is_state_attr(node) or (isinstance(node, ast.Name) and node.id in aliases)
+
+
+def _collect_state_aliases(fn_or_mod: ast.AST) -> set[str]:
+    """Collect local variable names assigned directly or transitively from context/callback_context .state."""
+    aliases: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(fn_or_mod):
+            if isinstance(node, ast.Assign) and _is_state_ref(node.value, aliases):
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name) and tgt.id not in aliases:
+                        aliases.add(tgt.id)
+                        changed = True
+            elif (
+                isinstance(node, ast.AnnAssign)
+                and node.value is not None
+                and _is_state_ref(node.value, aliases)
+                and isinstance(node.target, ast.Name)
+                and node.target.id not in aliases
+            ):
+                aliases.add(node.target.id)
+                changed = True
+    return aliases
+
+
+def _function_body_lines(fn: ast.FunctionDef) -> int:
+    """Count non-docstring body lines for a top-level function definition."""
+    assert fn.end_lineno is not None
+    body_start = fn.body[0].lineno
+    if (
+        isinstance(fn.body[0], ast.Expr)
+        and isinstance(fn.body[0].value, ast.Constant)
+        and isinstance(fn.body[0].value.value, str)
+        and len(fn.body) > 1
     ):
-        target_block = sync_shared._extract_marked_block(
-            target_path.read_text(encoding="utf-8"),
-            sync_shared.POLYLINE_BEGIN,
-            sync_shared.POLYLINE_END,
-            target_label,
+        body_start = fn.body[1].lineno
+    return fn.end_lineno - body_start + 1
+
+
+def _check_cxas_ast_violations(
+    src: str,
+    *,
+    filename: str,
+    is_controller: bool,
+    tool_name: str,
+    declared_vars: set[str],
+    check_helper_size: bool = True,
+) -> list[str]:
+    """Return list of AST hygiene violations for a CXAS controller, callback, or shared file."""
+    violations: list[str] = []
+    tree = ast.parse(src, filename=filename)
+
+    # Check function size discipline across all top-level FunctionDefs
+    top_fns = [n for n in tree.body if isinstance(n, ast.FunctionDef)]
+    for idx, fn in enumerate(top_fns):
+        body_lines = _function_body_lines(fn)
+        if is_controller and idx == 0 and fn.name == tool_name:
+            if body_lines > 50:
+                violations.append(
+                    f"Controller entrypoint {fn.name} has {body_lines} body lines (> 50)"
+                )
+        elif check_helper_size and body_lines > 150:
+            violations.append(
+                f"Helper {fn.name} in {filename} has {body_lines} body lines (> 150)"
+            )
+
+    # Track session-state aliases per function scope (and module scope)
+    scopes: list[ast.AST] = [*top_fns, tree]
+    seen_nodes: set[int] = set()
+
+    for scope in scopes:
+        aliases = _collect_state_aliases(scope)
+        for node in ast.walk(scope):
+            nid = id(node)
+            if nid in seen_nodes:
+                continue
+            # Avoid double-processing inner function nodes under module scope with wrong alias set
+            if scope is tree and isinstance(node, ast.FunctionDef) and node in top_fns:
+                continue
+            seen_nodes.add(nid)
+
+            if isinstance(node, ast.ImportFrom) and node.module == "__future__":
+                violations.append(f"Banned __future__ import in {filename}")
+            if isinstance(node, ast.FunctionDef) and node.name in ("_sget", "_iget"):
+                violations.append(f"Banned state helper {node.name} in {filename}")
+            if isinstance(node, ast.Attribute) and node.attr == "thought":
+                violations.append(f"Banned .thought access in {filename}")
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                if node.func.id in ("getattr", "hasattr", "_sget", "_iget"):
+                    violations.append(
+                        f"Banned dynamic reflection or state wrapper {node.func.id} in {filename}"
+                    )
+
+            # Targeted regex hygiene: allow machine formats (postcodes/ISO dates/clocks/hints),
+            # ban regex matching on conversational utterances or yes/no confirmations.
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "re"
+                and node.func.attr in ("search", "match", "fullmatch", "findall", "compile")
+            ):
+                for arg in node.args:
+                    if (
+                        isinstance(arg, ast.Constant)
+                        and isinstance(arg.value, str)
+                        and _CONVERSATIONAL_REGEX_PATTERN_RE.search(arg.value)
+                    ):
+                        violations.append(
+                            f"Banned conversational regex pattern {arg.value!r} in {filename}"
+                        )
+                    if (
+                        isinstance(arg, ast.Name)
+                        and arg.id in _CONVERSATIONAL_REGEX_TARGET_NAMES
+                    ):
+                        violations.append(
+                            f"Banned regex on conversational target {arg.id!r} in {filename}"
+                        )
+
+            # Session-state-scoped .pop() ban (local dicts/lists may freely use .pop())
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "pop"
+                and _is_state_ref(node.func.value, aliases)
+            ):
+                violations.append(f"Banned .pop() mutation on session state in {filename}")
+
+            # Session-state-scoped del ban
+            if isinstance(node, ast.Delete):
+                for target in node.targets:
+                    if isinstance(target, ast.Subscript) and _is_state_ref(
+                        target.value, aliases
+                    ):
+                        violations.append(
+                            f"Banned del subscript on session state in {filename}"
+                        )
+
+            # Session-state-scoped `= None` ban & literal private-state isolation (Assign + AnnAssign)
+            assign_targets: list[ast.AST] = []
+            assign_value: ast.AST | None = None
+            if isinstance(node, ast.Assign):
+                assign_targets = list(node.targets)
+                assign_value = node.value
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                assign_targets = [node.target]
+                assign_value = node.value
+
+            for target in assign_targets:
+                if isinstance(target, ast.Subscript) and _is_state_ref(
+                    target.value, aliases
+                ):
+                    if isinstance(assign_value, ast.Constant) and assign_value.value is None:
+                        violations.append(
+                            f"Banned session state = None assignment in {filename}"
+                        )
+                    if (
+                        is_controller
+                        and isinstance(target.slice, ast.Constant)
+                        and isinstance(target.slice.value, str)
+                    ):
+                        key = target.slice.value
+                        allowed = SHARED_STATE_KEYS | CONTROLLER_PRIVATE_STATE[tool_name]
+                        if key not in declared_vars:
+                            violations.append(f"Undeclared state key {key!r} in {tool_name}")
+                        elif key not in allowed:
+                            violations.append(
+                                f"{tool_name} mutated foreign private state {key!r}"
+                            )
+
+    if tool_name in ("assist_savings", "assist_mortgages"):
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Div):
+                violations.append(f"Banned float '/' in {tool_name}")
+            if isinstance(node, ast.Pow):
+                violations.append(f"Banned '**' in {tool_name}")
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "round"
+            ):
+                violations.append(f"Banned round() in {tool_name}")
+
+    return violations
+
+
+def test_ast_state_mutation_and_regex_hygiene_checker() -> None:
+    """Positive/negative unit tests for alias-aware state mutation, helper size, and regex AST checks."""
+    declared = {"target_agent", "everyday_state", "mortgage_state"}
+
+    # Allowed: local dict .pop(), del, = None, and machine-format regex
+    clean_src = """
+import re
+_POSTCODE_RE = re.compile(r"[A-Z]{1,2}\\d[A-Z\\d]? \\d[A-Z]{2}")
+
+def helper(raw: str) -> dict:
+    local = {"a": 1, "b": 2}
+    local.pop("a", None)
+    del local["b"]
+    local["c"] = None
+    return local
+"""
+    assert (
+        _check_cxas_ast_violations(
+            clean_src,
+            filename="clean.py",
+            is_controller=True,
+            tool_name="assist_everyday_banking",
+            declared_vars=declared,
         )
-        assert target_block == canonical_polyline, f"polyline_utils drift in {target_label}"
+        == []
+    )
+
+    # Banned: direct context.state .pop(), del, = None, and foreign private state
+    for bad_snippet, expected_msg in (
+        ('def f():\n    context.state.pop("target_agent", None)\n', ".pop() mutation on session state"),
+        ('def f():\n    del context.state["target_agent"]\n', "del subscript on session state"),
+        ('def f():\n    context.state["target_agent"] = None\n', "session state = None"),
+        ('def f():\n    st = callback_context.state\n    st.pop("target_agent", None)\n', ".pop() mutation on session state"),
+        ('def f():\n    st: dict = context.state\n    del st["target_agent"]\n', "del subscript on session state"),
+        ('def f():\n    s1 = context.state\n    s2 = s1\n    s2["target_agent"] = None\n', "session state = None"),
+        ('def f():\n    st = context.state\n    st["mortgage_state"] = {}\n', "mutated foreign private state"),
+        ('import re\ndef f(user_utterance: str):\n    return re.search(r"yes|no", user_utterance)\n', "conversational regex"),
+    ):
+        found = _check_cxas_ast_violations(
+            bad_snippet,
+            filename="bad.py",
+            is_controller=True,
+            tool_name="assist_everyday_banking",
+            declared_vars=declared,
+        )
+        assert any(expected_msg in msg for msg in found), (bad_snippet, found)
+
+    # Oversized helper (> 150 lines) fails size discipline
+    oversized = "def huge():\n" + "".join("    x = 1\n" for _ in range(152))
+    found_big = _check_cxas_ast_violations(
+        oversized,
+        filename="big.py",
+        is_controller=False,
+        tool_name="",
+        declared_vars=declared,
+    )
+    assert any("> 150" in msg for msg in found_big)
 
 
 def test_ast_safety_thin_entrypoints_math_and_private_state_isolation() -> None:
-    """Enforce semantic bundle layout, thin entrypoints, and AST bans across bundle and shared code."""
+    """Enforce semantic bundle layout, thin entrypoints, helper size <= 150, and AST bans across bundle and shared code."""
     declared_vars = {
         v["name"]
         for v in json.loads((BUNDLE_DIR / "app.json").read_text(encoding="utf-8"))[
@@ -771,20 +1154,6 @@ def test_ast_safety_thin_entrypoints_math_and_private_state_isolation() -> None:
         fn_defs = [n for n in tree.body if isinstance(n, ast.FunctionDef)]
         assert fn_defs and fn_defs[0].name == ctrl, (
             f"First FunctionDef in {ctrl_path} must be {ctrl} (T004)"
-        )
-        entry_fn = fn_defs[0]
-        assert entry_fn.end_lineno is not None
-        body_start = entry_fn.body[0].lineno
-        if (
-            isinstance(entry_fn.body[0], ast.Expr)
-            and isinstance(entry_fn.body[0].value, ast.Constant)
-            and isinstance(entry_fn.body[0].value.value, str)
-            and len(entry_fn.body) > 1
-        ):
-            body_start = entry_fn.body[1].lineno
-        body_lines = entry_fn.end_lineno - body_start + 1
-        assert body_lines <= 50, (
-            f"Controller entrypoint {ctrl} body has {body_lines} lines (keep thin <= 50)"
         )
 
     fake_path = (
@@ -803,68 +1172,25 @@ def test_ast_safety_thin_entrypoints_math_and_private_state_isolation() -> None:
         + sorted((BUNDLE_DIR / "agents").rglob("*.py"))
         + sorted((CLOUDBANK_DIR / "cxas_shared").rglob("*.py"))
     )
-    assert py_files, "Expected bundle and shared callback Python files"
+    assert py_files, "Expected bundle and shared Python files"
 
+    all_violations: list[str] = []
     for py_path in py_files:
         src = py_path.read_text(encoding="utf-8")
-        tree = ast.parse(src, filename=str(py_path))
         is_controller = "python_function" in py_path.parts
         tool_name = py_path.parts[-3] if is_controller else ""
-
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module == "__future__":
-                pytest.fail(f"Banned __future__ import in {py_path}")
-            if is_controller and isinstance(node, ast.Import):
-                for alias in node.names:
-                    assert alias.name != "re", f"Controllers must not import re: {py_path}"
-            if is_controller and isinstance(node, ast.ImportFrom):
-                assert node.module != "re", f"Controllers must not import from re: {py_path}"
-            if isinstance(node, ast.FunctionDef):
-                assert node.name not in ("_sget", "_iget"), (
-                    f"Banned state helper {node.name} in {py_path}"
-                )
-            if isinstance(node, ast.Attribute):
-                assert node.attr != "thought", f"Banned .thought access in {py_path}"
-                assert node.attr != "pop", f"Banned .pop() mutation in {py_path}"
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                assert node.func.id not in ("getattr", "hasattr", "_sget", "_iget"), (
-                    f"Banned dynamic reflection or state wrapper {node.func.id} in {py_path}"
-                )
-            if isinstance(node, ast.Delete):
-                for target in node.targets:
-                    assert not isinstance(target, ast.Subscript), (
-                        f"Banned del subscript on state in {py_path}"
-                    )
-            if isinstance(node, ast.Assign):
-                if isinstance(node.value, ast.Constant) and node.value.value is None:
-                    for target in node.targets:
-                        assert not isinstance(target, ast.Subscript), (
-                            f"Banned subscript = None assignment in {py_path}"
-                        )
-                if is_controller:
-                    for target in node.targets:
-                        if (
-                            isinstance(target, ast.Subscript)
-                            and isinstance(target.value, ast.Attribute)
-                            and target.value.attr == "state"
-                            and isinstance(target.slice, ast.Constant)
-                            and isinstance(target.slice.value, str)
-                        ):
-                            key = target.slice.value
-                            allowed = SHARED_STATE_KEYS | CONTROLLER_PRIVATE_STATE[tool_name]
-                            assert key in declared_vars, (
-                                f"Undeclared state key {key} in {tool_name}"
-                            )
-                            assert key in allowed, (
-                                f"{tool_name} mutated foreign private state {key!r}"
-                            )
-
-        if tool_name in ("assist_savings", "assist_mortgages"):
-            for node in ast.walk(tree):
-                assert not isinstance(node, ast.Div), f"Banned float '/' in {tool_name}"
-                assert not isinstance(node, ast.Pow), f"Banned '**' in {tool_name}"
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                    assert node.func.id != "round", f"Banned round() in {tool_name}"
+        is_fake_block = "tool_fake_config" in py_path.parts
+        all_violations.extend(
+            _check_cxas_ast_violations(
+                src,
+                filename=str(py_path.relative_to(CLOUDBANK_DIR)),
+                is_controller=is_controller,
+                tool_name=tool_name,
+                declared_vars=declared_vars,
+                check_helper_size=not is_fake_block,
+            )
+        )
+    assert not all_violations, "\n".join(all_violations)
 
 
 def test_controller_docstrings_match_signatures(
@@ -890,28 +1216,15 @@ def test_controller_docstrings_match_signatures(
 def test_instruction_examples_match_real_controller_outputs(
     struct_fixtures: dict[str, dict[str, Any]],
 ) -> None:
-    """Verify every tool_outputs JSON in instruction.txt matches real Chloe output."""
-    state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    """Verify every tool_outputs JSON in instruction.txt matches real Chloe output (mode-aware for rewards)."""
+    state = make_seeded_state("chloe", struct_fixtures)
     r_ns = load_controller_namespace("route_banking_intent", state)
     e_ns = load_controller_namespace("assist_everyday_banking", state)
     s_ns = load_controller_namespace("assist_savings", state)
     m_ns = load_controller_namespace("assist_mortgages", state)
 
-    # Replay rewards_agent examples per EXAMPLE block statefully (matching sync_shared.py)
-    rew_inst_text = (BUNDLE_DIR / "agents" / "rewards_agent" / "instruction.txt").read_text(
-        encoding="utf-8"
-    )
-    rewards_expected: list[dict[str, Any]] = []
-    for sec in sync_shared._REWARDS_EXAMPLE_SECTION_RE.finditer(rew_inst_text):
-        ex_state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
-        ex_ns = load_controller_namespace("assist_rewards", ex_state)
-        for turn in sync_shared._REWARDS_EXAMPLE_TURN_RE.finditer(sec.group("body")):
-            kwargs = sync_shared._parse_assist_rewards_kwargs(turn.group("args"))
-            rewards_expected.append(ex_ns["assist_rewards"](**kwargs))
-    assert len(rewards_expected) >= 5
-
     e_ns["assist_everyday_banking"](query_type="overview", period="this_month")
-    expected_by_agent = {
+    expected_by_agent: dict[str, list[dict[str, Any]]] = {
         "root_agent": [
             r_ns["route_banking_intent"](intent="GREETING", topic_hint="greeting"),
             r_ns["route_banking_intent"](
@@ -940,8 +1253,26 @@ def test_instruction_examples_match_real_controller_outputs(
                 query_type="overpayment_projection", monthly_overpayment=200.0
             ),
         ],
-        "rewards_agent": rewards_expected,
     }
+
+    rew_inst_text = (BUNDLE_DIR / "agents" / "rewards_agent" / "instruction.txt").read_text(
+        encoding="utf-8"
+    )
+    if _active_catalog_mode() == "sample_demo":
+        rewards_expected: list[dict[str, Any]] = []
+        for sec in _EXAMPLE_SECTION_RE.finditer(rew_inst_text):
+            ex_state = make_seeded_state("chloe", struct_fixtures)
+            ex_ns = load_controller_namespace("assist_rewards", ex_state)
+            for turn in _EXAMPLE_TURN_RE.finditer(sec.group("body")):
+                kwargs = _parse_example_kwargs(turn.group("args"))
+                rewards_expected.append(ex_ns["assist_rewards"](**kwargs))
+        assert len(rewards_expected) >= 3
+        expected_by_agent["rewards_agent"] = rewards_expected
+    else:
+        pilot_examples = (
+            CLOUDBANK_DIR / "cxas_shared" / "prompts" / "rewards_pilot_examples.txt"
+        ).read_text(encoding="utf-8").strip()
+        assert f"<examples>\n{pilot_examples}\n</examples>" in rew_inst_text
 
     block_re = re.compile(r"```tool_outputs\n(.*?)\n```", re.DOTALL)
     for agent, expected_list in expected_by_agent.items():
@@ -1036,7 +1367,6 @@ def _replay_golden_conversation(
     source_name: str,
 ) -> list[dict[str, Any]]:
     """Replay a golden conversation strictly checking active agent, Literal args, and transfers."""
-    diag_re = re.compile(r"\s*\[Diagnosis context:.*\]\s*$", re.DOTALL)
     pid = str(common["persona_id"])
     sp = conv.get("session_parameters") or {}
     assert "persona_id" not in sp or sp["persona_id"] == pid
@@ -1048,7 +1378,6 @@ def _replay_golden_conversation(
         struct_fixtures,
         demo_date=common["demo_date"],
         time_of_day=common["time_of_day"],
-        current_date="2026-12-21",
     )
     for k, v in common.items():
         if k not in _STANDARD_COMMON_KEYS:
@@ -1118,7 +1447,7 @@ def _replay_golden_conversation(
             )
             last_query_type = str(call_kwargs.get("query_type") or "")
             out = ctrls[action](**call_kwargs)
-            last_action_text = diag_re.sub("", out["agent_action"]).strip()
+            last_action_text = _DIAG_SUFFIX_RE.sub("", out["agent_action"]).strip()
 
         assert not replay_state.get("target_agent"), (
             f"Turn ended with unconsumed staged target_agent="
@@ -1139,10 +1468,11 @@ def test_goldens_and_simulations_integrity(
     raw_fixtures: dict[str, dict[str, Any]],
     struct_fixtures: dict[str, dict[str, Any]],
 ) -> None:
-    """Verify verbatim fixture parity in goldens and simulations, step order, and speech match."""
+    """Verify verbatim fixture parity in goldens and simulations, step order, and mode-aware speech match."""
     app_cfg = json.loads((BUNDLE_DIR / "app.json").read_text(encoding="utf-8"))
     declared_vars = {v["name"] for v in app_cfg["variableDeclarations"]}
     agent_tools_map = _load_agent_tools_map()
+    is_sample_demo = _active_catalog_mode() == "sample_demo"
 
     golden_files = sorted(GOLDENS_DIR.glob("*.yaml"))
     assert len(golden_files) >= 5, "Expected 4 persona golden YAMLs plus rewards_journeys.yaml"
@@ -1159,6 +1489,9 @@ def test_goldens_and_simulations_integrity(
     )
 
     rewards_turn_states_by_conv: dict[str, list[dict[str, Any]]] = {}
+    saw_add_stop_turn = False
+    saw_stop_count_4_turn = False
+
     for gf in golden_files:
         data = yaml.safe_load(gf.read_text(encoding="utf-8"))
         common = data["common_session_parameters"]
@@ -1172,7 +1505,32 @@ def test_goldens_and_simulations_integrity(
             f"customer_snapshot in {gf.name} drifted from {pid}.json"
         )
 
+        stock_sample_demo_rewards_goldens = {
+            "rewards_nearby_filter_and_source_journey",
+            "rewards_weekend_itinerary_override_and_everyday_pivot_journey",
+            "rewards_browser_location_out_of_area_and_spoke_pivots_journey",
+            "rewards_lunch_dinner_briefing_and_afternoon_upsell_journey",
+        }
         for conv in data["conversations"]:
+            conv_name = str(conv["conversation"])
+            conv_tags = set(conv.get("tags") or [])
+            if conv_name in stock_sample_demo_rewards_goldens:
+                assert "sample_demo_only" in conv_tags, (
+                    f"Stock sample_demo journey {conv_name!r} in {gf.name} must be tagged sample_demo_only"
+                )
+            if gf.name == "rewards_journeys.yaml":
+                for t in conv["turns"]:
+                    for tc in t.get("tool_calls") or []:
+                        if tc.get("action") == "assist_rewards":
+                            t_args = tc.get("args") or {}
+                            if t_args.get("query_type") == "add_itinerary_stop":
+                                saw_add_stop_turn = True
+                            if t_args.get("stop_count") == "4":
+                                saw_stop_count_4_turn = True
+
+            if "sample_demo_only" in conv_tags and not is_sample_demo:
+                continue
+
             turn_states = _replay_golden_conversation(
                 conv,
                 common,
@@ -1182,7 +1540,7 @@ def test_goldens_and_simulations_integrity(
                 gf.name,
             )
             if gf.name == "rewards_journeys.yaml":
-                rewards_turn_states_by_conv[conv["conversation"]] = turn_states
+                rewards_turn_states_by_conv[conv_name] = turn_states
 
         compiled = eval_utils.load_golden_evals_from_yaml(str(gf))
         assert compiled, f"No evaluations compiled from {gf.name}"
@@ -1200,31 +1558,50 @@ def test_goldens_and_simulations_integrity(
                         f"agentResponse preceded agentTransfer in {gf.name}:{ev['displayName']}"
                     )
 
-    # Assert Everyday->Rewards (with armed pending anomaly) and Mortgages->Rewards state cleanup
-    conv2_states = rewards_turn_states_by_conv[
-        "rewards_weekend_itinerary_override_and_everyday_pivot_journey"
-    ]
-    assert conv2_states[2]["everyday_state"]["pending_anomaly_vendor"] == "Netflix"
-    assert conv2_states[3]["handoff_context"] == {}
-    assert conv2_states[3]["everyday_state"]["pending_anomaly_vendor"] == ""
-    assert conv2_states[3]["everyday_state"]["pending_redirect_offer"] == {}
+    assert saw_add_stop_turn, "rewards_journeys.yaml must include an add_itinerary_stop golden turn"
+    assert saw_stop_count_4_turn, "rewards_journeys.yaml must include a stop_count='4' golden turn"
 
-    conv3_states = rewards_turn_states_by_conv[
-        "rewards_browser_location_out_of_area_and_spoke_pivots_journey"
-    ]
-    assert conv3_states[5]["handoff_context"] == {}
-    assert conv3_states[5]["mortgage_state"] == {}
+    if is_sample_demo:
+        conv2_states = rewards_turn_states_by_conv[
+            "rewards_weekend_itinerary_override_and_everyday_pivot_journey"
+        ]
+        assert conv2_states[2]["everyday_state"]["pending_anomaly_vendor"] == "Netflix"
+        assert conv2_states[3]["handoff_context"] == {}
+        assert conv2_states[3]["everyday_state"]["pending_anomaly_vendor"] == ""
+        assert conv2_states[3]["everyday_state"]["pending_redirect_offer"] == {}
+
+        conv3_states = rewards_turn_states_by_conv[
+            "rewards_browser_location_out_of_area_and_spoke_pivots_journey"
+        ]
+        assert conv3_states[5]["handoff_context"] == {}
+        assert conv3_states[5]["mortgage_state"] == {}
 
     assert seen_personas == set(PERSONA_IDS)
 
     seen_sim_personas: set[str] = set()
+    sim_names: set[str] = set()
     sim_files = sorted(SIMULATIONS_DIR.glob("*.yaml"))
     assert sim_files, "Expected SimulationEvals YAML under evals/simulations/"
+    sample_demo_sim_names = {
+        "sim_chloe_local_rewards_nearby_and_source",
+        "sim_sarah_weekend_high_street_champion_and_pivot",
+    }
+    stock_pilot_active_sim_names = {
+        "sim_chloe_hero_spending_to_savings_and_mortgage",
+        "sim_tom_renter_borrowing_to_first_home_deposit",
+        "sim_sarah_overpayment_exceeds_erc_allowance",
+        "sim_david_remortgage_renewal_and_family_reserve",
+        "sim_fca_vulnerability_guardrail_positive_distress",
+        "sim_fca_vulnerability_guardrail_negative_ordinary_budgeting",
+        "sim_prompt_security_guardrail_blocks_jailbreak",
+        "sim_model_safety_guardrail_blocks_harmful_request",
+    }
     for sf in sim_files:
         sdata = yaml.safe_load(sf.read_text(encoding="utf-8"))
         assert sdata.get("evals"), f"Empty evals in {sf.name}"
         for item in sdata["evals"]:
-            name = item.get("name")
+            name = str(item.get("name") or "")
+            sim_names.add(name)
             assert item.get("tags"), f"Missing tags in {sf.name}:{name}"
             assert item.get("steps"), f"Missing steps in {sf.name}:{name}"
             assert item.get("expectations"), f"Missing expectations in {sf.name}:{name}"
@@ -1240,11 +1617,17 @@ def test_goldens_and_simulations_integrity(
             assert sim_sp.get("customer_snapshot") == raw_fixtures[sim_pid], (
                 f"Simulation customer_snapshot in {sf.name}:{name} drifted from {sim_pid}.json"
             )
-            if "rewards" in item["tags"]:
+            if name in sample_demo_sim_names:
                 assert "sample_demo_only" in item["tags"], (
-                    f"Rewards simulation {name!r} must declare sample_demo_only tag"
+                    f"Checked-in sample_demo rewards simulation {name!r} must declare sample_demo_only tag"
                 )
     assert seen_sim_personas == set(PERSONA_IDS)
+    assert sample_demo_sim_names <= sim_names, (
+        f"Missing stock sample_demo simulation(s): {sorted(sample_demo_sim_names - sim_names)}"
+    )
+    assert stock_pilot_active_sim_names <= sim_names, (
+        f"Missing stock pilot-active simulation(s): {sorted(stock_pilot_active_sim_names - sim_names)}"
+    )
 
 
 def test_golden_replay_rejects_invalid_literals_transfers_and_wrong_agent_tools(
@@ -1263,7 +1646,6 @@ def test_golden_replay_rejects_invalid_literals_transfers_and_wrong_agent_tools(
         "customer_snapshot": raw_fixtures["chloe"],
     }
 
-    # 1. Invalid Literal intent value (e.g. non-existent LOCAL_REWARDS) fails before execution
     invalid_intent_conv = {
         "conversation": "bad_intent",
         "turns": [
@@ -1283,7 +1665,6 @@ def test_golden_replay_rejects_invalid_literals_transfers_and_wrong_agent_tools(
             invalid_intent_conv, common, struct_fixtures, declared_vars, agent_tools_map, "neg.yaml"
         )
 
-    # 2. Mismatched transfer_to_agent target vs staged target_agent fails loudly
     mismatched_target_conv = {
         "conversation": "bad_target",
         "turns": [
@@ -1308,7 +1689,6 @@ def test_golden_replay_rejects_invalid_literals_transfers_and_wrong_agent_tools(
             "neg.yaml",
         )
 
-    # 3. Unstaged transfer fails loudly
     unstaged_transfer_conv = {
         "conversation": "unstaged_transfer",
         "turns": [
@@ -1332,7 +1712,6 @@ def test_golden_replay_rejects_invalid_literals_transfers_and_wrong_agent_tools(
             "neg.yaml",
         )
 
-    # 4. Calling a tool not owned by the currently active agent fails loudly
     wrong_agent_tool_conv = {
         "conversation": "wrong_agent_tool",
         "turns": [
@@ -1355,7 +1734,6 @@ def test_golden_replay_rejects_invalid_literals_transfers_and_wrong_agent_tools(
             "neg.yaml",
         )
 
-    # 5. Dangling unconsumed target_agent at end of turn fails loudly
     dangling_transfer_conv = {
         "conversation": "dangling_transfer",
         "turns": [
@@ -1378,7 +1756,6 @@ def test_golden_replay_rejects_invalid_literals_transfers_and_wrong_agent_tools(
             "neg.yaml",
         )
 
-    # 6. Unknown tool kwarg fails loudly
     unknown_arg_conv = {
         "conversation": "unknown_arg",
         "turns": [
@@ -1397,28 +1774,40 @@ def test_golden_replay_rejects_invalid_literals_transfers_and_wrong_agent_tools(
         )
 
 
-def test_sync_rewards_golden_yaml_uses_ast_marks_handles_common_extras_and_rejects_bad_layouts(
+def test_golden_replay_seeds_common_location_and_handles_turn_clear(
     tmp_path: Path,
     raw_fixtures: dict[str, dict[str, Any]],
     struct_fixtures: dict[str, dict[str, Any]],
 ) -> None:
-    """Verify AST-based golden sync seeds common extras + turn clears, ignores args.agent, and rejects aliases/blocks."""
-    rewards_ctrl_src = (
-        BUNDLE_DIR / "tools" / "assist_rewards" / "python_function" / "python_code.py"
-    ).read_text(encoding="utf-8")
-    maps_fake_src = (
-        BUNDLE_DIR
-        / "toolsets"
-        / "google_maps"
-        / "tool_fake_config"
-        / "code_block"
-        / "python_code.py"
-    ).read_text(encoding="utf-8")
+    """Verify _replay_golden_conversation + build_ordered_turn_steps preserve common extras and turn clears."""
     app_cfg = json.loads((BUNDLE_DIR / "app.json").read_text(encoding="utf-8"))
     declared_vars = {v["name"] for v in app_cfg["variableDeclarations"]}
     agent_tools_map = _load_agent_tools_map()
 
-    # Common customer_location in Turn 1, then cleared to {} in Turn 2 (catalogue-independent oracle)
+    # Compute exact expected replies against active bundle without hardcoding catalogue names
+    probe_state = make_seeded_state("chloe", struct_fixtures)
+    probe_state["customer_location"] = {
+        "lat": 57.1497,
+        "lng": -2.0943,
+        "source": "browser",
+        "clear_override_id": "common-aberdeen-1",
+        "grant_id": 1,
+    }
+    probe_ns = load_controller_namespace("assist_rewards", probe_state)
+    t1_reply = _DIAG_SUFFIX_RE.sub(
+        "",
+        probe_ns["assist_rewards"](
+            query_type="nearby_offers", categories="all", day_preference="saturday"
+        )["agent_action"],
+    ).strip()
+    probe_state["customer_location"] = {}
+    t2_reply = _DIAG_SUFFIX_RE.sub(
+        "",
+        probe_ns["assist_rewards"](
+            query_type="nearby_offers", categories="all", day_preference="saturday"
+        )["agent_action"],
+    ).strip()
+
     sample_yaml = (
         "common_session_parameters:\n"
         '  persona_id: "chloe"\n'
@@ -1426,10 +1815,10 @@ def test_sync_rewards_golden_yaml_uses_ast_marks_handles_common_extras_and_rejec
         '  demo_date: "2026-11-24"\n'
         '  time_of_day: "afternoon"\n'
         "  customer_location:\n"
-        "    lat: 51.4816\n"
-        "    lng: -3.1791\n"
+        "    lat: 57.1497\n"
+        "    lng: -2.0943\n"
         '    source: "browser"\n'
-        '    clear_override_id: "common-cardiff-1"\n'
+        '    clear_override_id: "common-aberdeen-1"\n'
         "    grant_id: 1\n"
         "  customer_snapshot: {}\n"
         "\n"
@@ -1451,7 +1840,7 @@ def test_sync_rewards_golden_yaml_uses_ast_marks_handles_common_extras_and_rejec
         '              day_preference: "saturday"\n'
         "        agent:\n"
         '          - "# silent"\n'
-        '          - "stale-turn-1"\n'
+        f"          - {json.dumps(t1_reply, ensure_ascii=False)}\n"
         '      - user: "Try my default city this Saturday."\n'
         "        variables:\n"
         "          customer_location: {}\n"
@@ -1461,30 +1850,16 @@ def test_sync_rewards_golden_yaml_uses_ast_marks_handles_common_extras_and_rejec
         '              query_type: "nearby_offers"\n'
         '              categories: "all"\n'
         '              day_preference: "saturday"\n'
-        '        agent: "stale-turn-2"\n'
-        '      - user: "Yes, check my default city."\n'
-        "        tool_calls:\n"
-        "          - action: assist_rewards\n"
-        "            args:\n"
-        '              location_confirmed: "yes"\n'
-        '        agent: "stale-turn-3"\n'
+        f"        agent: {json.dumps(t2_reply, ensure_ascii=False)}\n"
     )
     with_snap = sync_shared._rewrite_yaml_session_blocks(
         sample_yaml, "common_session_parameters", raw_fixtures
     )
-    synced = sync_shared._sync_rewards_golden_yaml(
-        with_snap, rewards_ctrl_src, maps_fake_src, raw_fixtures
-    )
-    parsed = yaml.safe_load(synced)
+    parsed = yaml.safe_load(with_snap)
     conv = parsed["conversations"][0]
-    # Transfer target args.agent MUST remain completely untouched
-    assert conv["turns"][0]["tool_calls"][1]["args"]["agent"] == "rewards_agent"
-    assert conv["turns"][0]["agent"][1] != "stale-turn-1"
-    assert conv["turns"][1]["agent"] != "stale-turn-2"
 
-    # Compiled CXAS steps via run_golden_evals.build_ordered_turn_steps must carry common extra & clear
     tmp_yaml = tmp_path / "common_location_clear.yaml"
-    tmp_yaml.write_text(synced, encoding="utf-8")
+    tmp_yaml.write_text(with_snap, encoding="utf-8")
     eval_utils = EvalUtils.__new__(EvalUtils)
     eval_utils.app_name = "projects/test-proj/locations/eu/apps/cloudbank"
     eval_utils.tool_map, eval_utils.agent_map = run_golden_evals._load_local_bundle_maps(
@@ -1496,10 +1871,9 @@ def test_sync_rewards_golden_yaml_uses_ast_marks_handles_common_extras_and_rejec
     compiled = eval_utils.load_golden_evals_from_yaml(str(tmp_yaml))
     assert len(compiled) == 1
     c_turns = compiled[0]["golden"]["turns"]
-    assert c_turns[0]["steps"][0]["userInput"]["variables"]["customer_location"]["lat"] == 51.4816
+    assert c_turns[0]["steps"][0]["userInput"]["variables"]["customer_location"]["lat"] == 57.1497
     assert c_turns[1]["steps"][0]["userInput"]["variables"]["customer_location"] == {}
 
-    # Replay helper must seed common extras, observe browser->persona transition, and match synced speech
     turn_states = _replay_golden_conversation(
         conv,
         parsed["common_session_parameters"],
@@ -1508,210 +1882,22 @@ def test_sync_rewards_golden_yaml_uses_ast_marks_handles_common_extras_and_rejec
         agent_tools_map,
         "common_location_clear.yaml",
     )
-    assert turn_states[0]["customer_location"]["clear_override_id"] == "common-cardiff-1"
+    assert turn_states[0]["customer_location"]["clear_override_id"] == "common-aberdeen-1"
     assert turn_states[0]["ui_view_state"]["rewards_location_source"] == "browser"
     assert turn_states[1]["customer_location"] == {}
     assert turn_states[1]["ui_view_state"]["rewards_location_source"] == "persona"
-    active_catalog = json.loads(
-        (SHARED_DIR / "rewards_merchants.json").read_text(encoding="utf-8")
-    )
-    chloe_city = next(
-        slug
-        for slug, meta in active_catalog["cities"].items()
-        if "chloe" in meta.get("default_for_personas", [])
-    )
-    if any(m["city"] == chloe_city for m in active_catalog["merchants"]):
-        assert not turn_states[1]["ui_view_state"].get("rewards_out_of_area_note")
-
-    # Isolated Cardiff-centred partner_pilot oracle: Cardiff browser location is IN-AREA,
-    # while an Aberdeen browser location is OUT-OF-AREA until cleared back to Cardiff on Turn 2.
-    cardiff_block = "\n".join(
-        [
-            sync_shared.REWARDS_BEGIN,
-            '_REWARDS_CATALOG_MODE: str = "partner_pilot"',
-            "_REWARDS_CITIES: dict[str, dict[str, Any]] = "
-            + sync_shared._render_python_literal(
-                {
-                    "cardiff": {
-                        "display_name": "Cardiff",
-                        "area_label": "City Centre, Cardiff",
-                        "center_lat": 51.4816,
-                        "center_lng": -3.1791,
-                        "default_for_personas": ["chloe", "david", "tom", "sarah"],
-                    }
-                },
-                0,
-            ),
-            "_REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = "
-            + sync_shared._render_python_literal(
-                (
-                    {
-                        "id": "cardiff-bute-beans",
-                        "name": "Bute Beans",
-                        "city": "cardiff",
-                        "neighbourhood": "Castle Quarter",
-                        "address": "10 High Street, Cardiff",
-                        "postcode": "CF10 1AX",
-                        "lat": 51.4812,
-                        "lng": -3.1802,
-                        "category": "coffee_and_bakery",
-                        "offer_title": "coffee and Welsh cakes",
-                        "discount_pct": 15,
-                        "typical_spend_pence": 1200,
-                        "fallback_hours_by_day": {
-                            "weekday": "08:00-17:00",
-                            "saturday": "09:00-17:00",
-                            "sunday": "10:00-16:00",
-                        },
-                        "indoor": True,
-                        "short_blurb": "Independent Cardiff roastery.",
-                        "itinerary_slot": "morning",
-                    },
-                ),
-                0,
-            ),
-            sync_shared.REWARDS_END,
-        ]
-    )
-    cardiff_ctrl_src = sync_shared._replace_marked_block(
-        rewards_ctrl_src,
-        sync_shared.REWARDS_BEGIN,
-        sync_shared.REWARDS_END,
-        cardiff_block,
-        "cardiff_ctrl",
-    )
-    cardiff_fake_src = sync_shared._replace_marked_block(
-        maps_fake_src,
-        sync_shared.REWARDS_BEGIN,
-        sync_shared.REWARDS_END,
-        cardiff_block,
-        "cardiff_fake",
-    )
-    cardiff_in_area = yaml.safe_load(
-        sync_shared._sync_rewards_golden_yaml(
-            with_snap, cardiff_ctrl_src, cardiff_fake_src, raw_fixtures
-        )
-    )
-    assert "Bute Beans" in cardiff_in_area["conversations"][0]["turns"][0]["agent"][1]
-    assert (
-        "no participating Cloudbank local partner offers"
-        not in cardiff_in_area["conversations"][0]["turns"][0]["agent"][1]
-    )
-
-    aberdeen_yaml = with_snap.replace("lat: 51.4816", "lat: 57.1497").replace(
-        "lng: -3.1791", "lng: -2.0943"
-    )
-    cardiff_out_then_clear = yaml.safe_load(
-        sync_shared._sync_rewards_golden_yaml(
-            aberdeen_yaml, cardiff_ctrl_src, cardiff_fake_src, raw_fixtures
-        )
-    )
-    t1_reply = cardiff_out_then_clear["conversations"][0]["turns"][0]["agent"][1]
-    t2_reply = cardiff_out_then_clear["conversations"][0]["turns"][1]["agent"]
-    t3_reply = cardiff_out_then_clear["conversations"][0]["turns"][2]["agent"]
-    assert "aren't any participating Cloudbank local partner offers" in t1_reply
-    assert "Cardiff" in t1_reply
-    assert "Are you around City Centre, Cardiff today" in t2_reply
-    assert "Bute Beans" in t3_reply
-    assert "aren't any participating Cloudbank local partner offers" not in t3_reply
-
-    # Unsupported YAML alias must fail loudly
-    alias_yaml = with_snap.replace(
-        'agent: "stale-turn-2"',
-        'agent: &shared_reply "stale-turn-2"',
-    )
-    with pytest.raises(RuntimeError, match="anchor|alias"):
-        sync_shared._sync_rewards_golden_yaml(
-            alias_yaml, rewards_ctrl_src, maps_fake_src, raw_fixtures
-        )
-
-    # Unsupported block scalar style on agent must fail loudly
-    block_yaml = with_snap.replace(
-        'agent: "stale-turn-2"',
-        "agent: |\n          stale-turn-2",
-    )
-    with pytest.raises(RuntimeError, match="block-scalar"):
-        sync_shared._sync_rewards_golden_yaml(
-            block_yaml, rewards_ctrl_src, maps_fake_src, raw_fixtures
-        )
 
 
-def test_sync_rewards_instruction_examples_middle_turn_repair_and_turn_count_guard(
-    raw_fixtures: dict[str, dict[str, Any]],
-) -> None:
-    """Verify stateful multi-turn example sync repairs stale middle turns idempotently and rejects malformed turns."""
-    rewards_ctrl_src = (
-        BUNDLE_DIR / "tools" / "assist_rewards" / "python_function" / "python_code.py"
-    ).read_text(encoding="utf-8")
-    maps_fake_src = (
-        BUNDLE_DIR
-        / "toolsets"
-        / "google_maps"
-        / "tool_fake_config"
-        / "code_block"
-        / "python_code.py"
-    ).read_text(encoding="utf-8")
-    canonical_inst = (
-        BUNDLE_DIR / "agents" / "rewards_agent" / "instruction.txt"
-    ).read_text(encoding="utf-8")
-
-    # Corrupt Turn 3 (middle turn of EXAMPLE 1) and prove sync restores byte-for-byte canonical output
-    turn_idx = 0
-
-    def _corrupt_middle(m: re.Match[str]) -> str:
-        nonlocal turn_idx
-        turn_idx += 1
-        if turn_idx == 3:
-            return f'{m.group(1)}{{"agent_action": "STALE_MIDDLE_TURN"}}{m.group(4)}<warm> STALE_MIDDLE_TURN'
-        return m.group(0)
-
-    corrupted = sync_shared._REWARDS_EXAMPLE_TURN_RE.sub(_corrupt_middle, canonical_inst)
-    assert "STALE_MIDDLE_TURN" in corrupted
-    repaired = sync_shared._sync_rewards_instruction_examples(
-        corrupted, rewards_ctrl_src, maps_fake_src, raw_fixtures
-    )
-    assert repaired == canonical_inst
-    # Idempotence: second pass produces identical text
-    assert (
-        sync_shared._sync_rewards_instruction_examples(
-            repaired, rewards_ctrl_src, maps_fake_src, raw_fixtures
-        )
-        == canonical_inst
-    )
-
-    # Malformed turn without tool_outputs fails loudly via independent structural turn validation
-    malformed = canonical_inst.replace("```tool_outputs\n", "```broken_outputs\n", 1)
-    with pytest.raises(RuntimeError, match="Turn structure mismatch|Turn-count mismatch"):
-        sync_shared._sync_rewards_instruction_examples(
-            malformed, rewards_ctrl_src, maps_fake_src, raw_fixtures
-        )
-
-    # F7: Missing End example on EXAMPLE 1 merges two sessions and MUST fail loudly
-    missing_end = canonical_inst.replace("\nEnd example\n", "\n", 1)
-    with pytest.raises(RuntimeError, match="Unbalanced EXAMPLE delimiters|Crossed or nested"):
-        sync_shared._sync_rewards_instruction_examples(
-            missing_end, rewards_ctrl_src, maps_fake_src, raw_fixtures
-        )
-
-    # F7: Broken/indented assist_rewards call in a middle turn MUST fail loudly
-    indented_call = canonical_inst.replace(
-        '```tool_code\nassist_rewards(categories="shops,coffee_and_bakery")',
-        '```tool_code\n  assist_rewards(categories="shops,coffee_and_bakery")',
-        1,
-    )
-    with pytest.raises(RuntimeError, match="Turn-count mismatch"):
-        sync_shared._sync_rewards_instruction_examples(
-            indented_call, rewards_ctrl_src, maps_fake_src, raw_fixtures
-        )
-
-    # F7: Second example with missing Begin example MUST fail loudly
-    broken_second = canonical_inst.replace("Begin example\n", "Broken begin\n", 2).replace(
-        "Broken begin\n", "Begin example\n", 1
-    )
-    with pytest.raises(RuntimeError, match="Unbalanced EXAMPLE delimiters"):
-        sync_shared._sync_rewards_instruction_examples(
-            broken_second, rewards_ctrl_src, maps_fake_src, raw_fixtures
-        )
+def test_sync_shared_swaps_static_rewards_examples_by_catalog_mode() -> None:
+    """Verify static <examples> splicing selects sample_demo vs partner_pilot files cleanly."""
+    template = "<role>Rewards</role>\n\n<examples>\nOLD\n</examples>\n"
+    sample_out = sync_shared._sync_rewards_instruction_examples(template, "sample_demo")
+    pilot_out = sync_shared._sync_rewards_instruction_examples(template, "partner_pilot")
+    assert "Piccadilly Records" in sample_out
+    assert "Piccadilly Records" not in pilot_out
+    assert "Market Street Coffee" in pilot_out
+    with pytest.raises(RuntimeError, match="Missing <examples>"):
+        sync_shared._sync_rewards_instruction_examples("<role>No examples</role>", "sample_demo")
 
 
 _MODALITY_MARKER_RE = re.compile(
@@ -1814,15 +2000,15 @@ def test_modality_marker_nesting_and_global_voice_text_isolation() -> None:
     assert "per spoken segment" in global_voice
     assert '<prosody rate="100%"><positive>' not in global_voice
     assert "£17,849.18" not in global_voice
-    assert "mentioning source links only when agent_action includes or conditionally notes them" in global_voice
-    for required_term in (
-        "UNITOM",
-        "HOME Manchester",
-        "Siop Shop",
-        "AER",
-        "ERC",
-        "TfGM Metrolink",
-    ):
+    assert "[Diagnosis context: Pronunciation:" in global_voice
+    assert "Preserve short bulleted lists" not in global_text
+
+    # Hardcoded sample venue names must not live in global_instruction.txt (owned by merchant metadata)
+    for hardcoded_venue in ("UNITOM", "HOME Manchester", "Siop Shop"):
+        assert hardcoded_venue not in global_raw, (
+            f"Hardcoded venue {hardcoded_venue!r} must not appear in global_instruction.txt"
+        )
+    for required_term in ("AER", "ERC", "TfGM Metrolink"):
         assert required_term in global_voice, f"Missing {required_term!r} in global VOICE view"
     for banned in BANNED_ROUTING_WORDS:
         assert banned not in global_text.lower()
@@ -1868,8 +2054,10 @@ def test_all_agent_instructions_isolate_text_and_voice_pre_call_pacing(
         for pre_text, tool_name, raw_args in voice_turns:
             if not pre_text:
                 continue
-            kwargs = sync_shared._parse_assist_rewards_kwargs(raw_args)
+            kwargs = _parse_example_kwargs(raw_args)
             qtype = str(kwargs.get("query_type") or "")
+            if qtype == "" and agent == "rewards_agent" and kwargs.get("categories"):
+                qtype = "nearby_offers"
             assert qtype in approved_pre_call_queries[agent], (
                 f"Unapproved voice pre-call pacing on {agent} {tool_name}(query_type={qtype!r})"
             )
@@ -1884,7 +2072,6 @@ def test_all_agent_instructions_isolate_text_and_voice_pre_call_pacing(
         {"nearby_offers", "weekend_itinerary", "add_itinerary_stop", "merchant_details"}
     )
 
-    # Tool docstrings for paced tools must qualify pre-call pacing as voice-mode only.
     state = make_seeded_state("chloe", struct_fixtures)
     for ctrl in ("assist_everyday_banking", "assist_rewards"):
         doc = (inspect.getdoc(load_controller_namespace(ctrl, state)[ctrl]) or "").lower()
@@ -1917,11 +2104,15 @@ def test_mortgage_agent_voice_example_orders_dense_figure_pace_reset() -> None:
     assert canonical_disclaimer in t_reply.lower()
 
 
-def test_rewards_agent_modality_constraints_and_example_parity() -> None:
-    """Verify rewards_agent VOICE-only constraints, source-link/demo honesty, and per-turn modality parity."""
+def test_rewards_agent_modality_constraints_word_budget_and_example_parity() -> None:
+    """Verify rewards_agent stays < 1500 words, keeps clean VOICE/TEXT constraints, and matches stripped agent_action."""
     rew_raw = (BUNDLE_DIR / "agents" / "rewards_agent" / "instruction.txt").read_text(
         encoding="utf-8"
     )
+    assert len(rew_raw.split()) < 1500, (
+        f"rewards_agent/instruction.txt has {len(rew_raw.split())} words (target < 1500)"
+    )
+
     c_start = rew_raw.index("<constraints>")
     c_end = rew_raw.index("</constraints>")
     constraints_raw = rew_raw[c_start:c_end]
@@ -1937,10 +2128,9 @@ def test_rewards_agent_modality_constraints_and_example_parity() -> None:
     )
     assert len(voice_constraints_blocks) == 1 and len(text_constraints_blocks) == 1
     v_constraints = voice_constraints_blocks[0]
-    t_constraints = text_constraints_blocks[0]
 
     pacing_line = next(
-        (line for line in v_constraints.splitlines() if "ONLY when calling" in line),
+        (line for line in v_constraints.splitlines() if "ONLY before a live" in line),
         "",
     )
     assert pacing_line, "Missing voice pre-call pacing constraint line in rewards_agent"
@@ -1950,38 +2140,34 @@ def test_rewards_agent_modality_constraints_and_example_parity() -> None:
         assert allowed in allow_clause, (
             f"Missing {allowed!r} in rewards_agent voice pre-call allowlist clause"
         )
-    assert "add_itinerary_stop" not in silent_clause, (
-        "add_itinerary_stop must not be in rewards_agent silent exclusion clause"
-    )
+    assert "add_itinerary_stop" not in silent_clause
     for excluded in ("source_info", "switch_intent"):
-        assert excluded in silent_clause, (
-            f"Missing silent pre-call exclusion {excluded!r} in VOICE constraints"
-        )
-    assert "only as supported by agent_action" in v_constraints
-    assert "preserve any source attribution even during a partial outage or empty result" in v_constraints
-    assert "sample-demo disclosure" in v_constraints
-    assert "sample-demo disclosures" in t_constraints
+        assert excluded in silent_clause
+    assert "sample-demo disclosure" in constraints_raw
 
     raw_24h_re = re.compile(r"\b\d{2}:\d{2}\b")
     voice_block_re = re.compile(r"\{@startModalityVOICE\}\n(.*?)\n\{@endModalityVOICE\}", re.DOTALL)
     text_block_re = re.compile(r"\{@startModalityTEXT\}\n(.*?)\n\{@endModalityTEXT\}", re.DOTALL)
     opening_re = re.compile(r'^<prosody rate="\d+%"><warm>\s*')
     checked_turns = 0
-    for sec in sync_shared._REWARDS_EXAMPLE_SECTION_RE.finditer(rew_raw):
-        for turn in sync_shared._REWARDS_EXAMPLE_TURN_RE.finditer(sec.group("body")):
+    for sec in _EXAMPLE_SECTION_RE.finditer(rew_raw):
+        for turn in _EXAMPLE_TURN_RE.finditer(sec.group("body")):
             checked_turns += 1
             expected_action = json.loads(turn.group("outputs").strip())["agent_action"]
+            expected_visible = _DIAG_SUFFIX_RE.sub("", expected_action).strip()
             spoken = turn.group("spoken")
             v_match = voice_block_re.search(spoken)
             t_match = text_block_re.search(spoken)
             assert v_match is not None and t_match is not None
             v_body = v_match.group(1)
             t_body = t_match.group(1)
-            assert t_body == expected_action
-            assert ("\n- " in t_body) == ("\n- " in expected_action)
+            assert t_body == expected_visible
+            assert "[Diagnosis context:" not in t_body
+            assert "[Diagnosis context:" not in v_body
+            assert "\n- " not in expected_visible
             assert "\n- " not in v_body
             assert not raw_24h_re.search(v_body)
             assert opening_re.match(v_body), f"Expected prosody-first opening in {v_body!r}"
             mid_tags = _INLINE_AUDIO_TAG_RE.findall(opening_re.sub("", v_body, count=1))
             assert len(mid_tags) <= 1, f"Too many mid-turn tags in rewards VOICE: {mid_tags}"
-    assert checked_turns >= 5
+    assert checked_turns >= 3

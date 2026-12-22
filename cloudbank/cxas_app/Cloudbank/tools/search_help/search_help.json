@@ -3,7 +3,28 @@
   "displayName": "search_help",
   "googleSearchTool": {
     "name": "search_help",
-    "description": "Search public UK help guidance on how to cancel or manage a third-party subscription. Do not speak a conversational pacing phrase before calling this tool; call it immediately through the everyday banking controller."
+    "description": "Search public UK help guidance on how to cancel or manage a third-party subscription. Do not speak a conversational pacing phrase before calling this tool; call it immediately through the everyday banking controller.",
+    "preferredDomains": [
+      "adobe.com",
+      "amazon.co.uk",
+      "apple.com",
+      "audible.co.uk",
+      "aviva.co.uk",
+      "britishgas.co.uk",
+      "bt.com",
+      "disneyplus.com",
+      "ee.co.uk",
+      "giffgaff.com",
+      "nationaltrust.org.uk",
+      "netflix.com",
+      "nytimes.com",
+      "octopus.energy",
+      "onepeloton.co.uk",
+      "ovoenergy.com",
+      "puregym.com",
+      "sky.com",
+      "spotify.com"
+    ]
   },
   "toolFakeConfig": {
     "enableFakeMode": true,

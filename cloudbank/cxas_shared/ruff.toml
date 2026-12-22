@@ -8,4 +8,8 @@ builtins = [
   "ToolContext",
   "Tool",
   "tools",
+  "async_tools",
 ]
+
+[lint.per-file-ignores]
+"rewards/*.py" = ["F821"]

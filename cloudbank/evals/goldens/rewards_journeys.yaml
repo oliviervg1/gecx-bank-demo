@@ -122,6 +122,7 @@ conversations:
       - "P0"
       - "rewards"
       - "google_maps"
+      - "sample_demo_only"
     turns:
       - user: "What local rewards are available?"
         tool_calls:
@@ -147,19 +148,20 @@ conversations:
               location_confirmed: "yes"
         agent: "Great, I've set your area to Northern Quarter, Manchester. Which categories are you interested in? Locally we have Cafes & Bakeries, Restaurants & Pubs, Delis & Grocers, Independent Shops, Florists & Plants, Wellness & Fitness, and Arts & Activities. You can pick one, combine a few, or say all."
 
-      - user: "Independent shops and cafes, please."
+      - user: "Independent shops and cafes for Saturday, please."
         tool_calls:
           - action: assist_rewards
             args:
               categories: "shops,coffee_and_bakery"
-        agent: "Here are your Cloudbank local rewards open near Northern Quarter, Manchester for today:\n- Piccadilly Records (Northern Quarter): £5 off vinyl records and independent releases when you spend £30 or more, a 2-minute walk, open 10am to 6pm.\n- Foundation Coffee House (Northern Quarter): 12% cashback on artisan coffee and breakfast bowls, a 2-minute walk, open 7:30am to 6pm.\n- UNITOM (Northern Quarter): 15% off design books and prints, a 3-minute walk, open 10am to 6pm.\n- Siop Shop (Northern Quarter): Free doughnut with any speciality coffee, a 5-minute walk, open 8:30am to 4pm.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like more details on any of these offers, or shall I turn them into a walking itinerary?"
+              day_preference: "saturday"
+        agent: "Near Northern Quarter, Manchester for Saturday: Piccadilly Records (a 2-minute walk, open 10am to 6pm) for £5 off vinyl records and independent releases when you spend £30 or more; Foundation Coffee House for 12% cashback on artisan coffee and breakfast bowls; UNITOM for 15% off design books and prints; and Siop Shop for a free doughnut with any speciality coffee. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like details on any of these, or a walking itinerary?"
 
       - user: "Turn them into a walking itinerary."
         tool_calls:
           - action: assist_rewards
             args:
               query_type: "weekend_itinerary"
-        agent: "Here's your local high street walking plan for today in Manchester:\n- Stop 1 (Morning): Foundation Coffee House (12% cashback on artisan coffee and breakfast bowls, open 7:30am to 6pm), a 2-minute walk from Northern Quarter, Manchester.\n- Stop 2 (Late morning): UNITOM (15% off design books and prints, open 10am to 6pm), a 1-minute walk from Foundation Coffee House.\n- Stop 3 (Afternoon): Siop Shop (Free doughnut with any speciality coffee, open 8:30am to 4pm), a 3-minute walk from UNITOM.\n- Stop 4 (Afternoon): Piccadilly Records (£5 off vinyl records and independent releases when you spend £30 or more, open 10am to 6pm), a 4-minute walk from Siop Shop.\n\nAcross typical spend, you can save around £13.96 in total. Walking between stops takes 8 minutes in total, separate from getting to Stop 1. Today's weather is forecast as light showers with a high around 11 degrees Celsius, with a 65% chance of rain. All stops on this route are indoors if showers arrive. This uses Google Maps data; source links are in the Rewards panel."
+        agent: "Your 4-stop Manchester walk for Saturday: morning at Foundation Coffee House (a 2-minute walk from Northern Quarter, Manchester, open 8:30am to 6pm) for 12% cashback on artisan coffee and breakfast bowls; late morning at UNITOM for 15% off design books and prints; and afternoon at Siop Shop for a free doughnut with any speciality coffee and Piccadilly Records for £5 off vinyl records and independent releases when you spend £30 or more. Typical spend saves around £13.96, with 8 minutes of walking between stops (separate from getting to the first stop). Saturday weather is light showers with a high around 11 degrees Celsius, with a 65% chance of rain. All stops on this route are indoors if showers arrive. This uses Google Maps data; full hours and source links are in the Rewards panel."
 
       - user: "Where do those offers and opening hours come from?"
         tool_calls:
@@ -185,6 +187,7 @@ conversations:
       - "rewards"
       - "itinerary"
       - "google_maps"
+      - "sample_demo_only"
     turns:
       - user: "Help me build a Saturday walking itinerary across all categories in Manchester."
         tool_calls:
@@ -204,7 +207,7 @@ conversations:
               day_preference: "saturday"
         agent:
           - "# silent"
-          - "Here's your local high street walking plan for Saturday in Manchester:\n- Stop 1 (Morning): Foundation Coffee House (12% cashback on artisan coffee and breakfast bowls, open 8:30am to 6pm), a 2-minute walk from Northern Quarter, Manchester.\n- Stop 2 (Late morning): Piccadilly Records (£5 off vinyl records and independent releases when you spend £30 or more, open 10am to 6pm), a 2-minute walk from Foundation Coffee House.\n- Stop 3 (Lunch): Evelyn's Cafe Bar (15% off brunch and lunch dishes, open 9am to 10:30pm), a 1-minute walk from Piccadilly Records.\n- Stop 4 (Afternoon): Frog Flowers (15% off seasonal bouquets and plants, open 10am to 5pm), a 2-minute walk from Evelyn's Cafe Bar.\n\nAcross typical spend, you can save around £15.26 in total. Walking between stops takes 5 minutes in total, separate from getting to Stop 1. Saturday weather is forecast as light showers with a high around 11 degrees Celsius, with a 65% chance of rain. All stops on this route are indoors if showers arrive. This uses Google Maps data; source links are in the Rewards panel."
+          - "Your 4-stop Manchester walk for Saturday: morning at Foundation Coffee House (a 2-minute walk from Northern Quarter, Manchester, open 8:30am to 6pm) for 12% cashback on artisan coffee and breakfast bowls; late morning at Piccadilly Records for £5 off vinyl records and independent releases when you spend £30 or more; lunch at Evelyn's Cafe Bar for 15% off brunch and lunch dishes; and afternoon at Frog Flowers for 15% off seasonal bouquets and plants. Typical spend saves around £15.26, with 5 minutes of walking between stops (separate from getting to the first stop). Saturday weather is light showers with a high around 11 degrees Celsius, with a 65% chance of rain. All stops on this route are indoors if showers arrive. This uses Google Maps data; full hours and source links are in the Rewards panel."
 
       - user: "What local offers do you have for cafes and florists near BS8 4AA this Saturday?"
         tool_calls:
@@ -214,7 +217,7 @@ conversations:
               categories: "coffee_and_bakery,florists"
               location_override: "BS8 4AA"
               day_preference: "saturday"
-        agent: "Here are your Cloudbank local rewards open near BS8 4AA, Bristol for Saturday:\n- Primrose Cafe (Clifton Village): 15% off morning coffee and bakes, a 3-minute walk, open 8:30am to 5:30pm.\n- Bristol Floral Design (Clifton Village): 15% off hand-tied bouquets, a 5-minute walk, open 9:30am to 5pm.\n- Small Street Espresso (Old City): 12% cashback on single-origin espresso and pastries, a 25-minute walk, open 9am to 4:30pm.\n- Hart's Bakery (Temple Meads): Free sourdough bun with any hot drink, a 41-minute walk, open 8am to 3pm.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like more details on any of these offers, or shall I turn them into a walking itinerary?"
+        agent: "Near BS8 4AA, Bristol for Saturday: Primrose Cafe (a 3-minute walk, open 8:30am to 5:30pm) for 15% off morning coffee and bakes; Bristol Floral Design for 15% off hand-tied bouquets; Small Street Espresso for 12% cashback on single-origin espresso and pastries; and Hart's Bakery for a free sourdough bun with any hot drink. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like details on any of these, or a walking itinerary?"
 
       - user: "How much have I spent in total this month?"
         tool_calls:
@@ -248,7 +251,7 @@ conversations:
               day_preference: "saturday"
         agent:
           - "# silent"
-          - "Here are your Cloudbank local rewards open near LS1 5DL, Leeds for Saturday:\n- Whitelock's Ale House (Briggate): 12% cashback on Yorkshire pub lunches and ales, a 1-minute walk, open 11am to 11pm.\n- Laynes (City Centre): Free pastry with any speciality coffee, a 3-minute walk, open 8:30am to 4pm.\n- Friends of Ham (City Centre): £5 off sharing boards and lunch when you spend £25 or more, a 3-minute walk, open 12pm to 10:30pm.\n- Mrs Atha's (City Centre): 10% cashback on morning coffee and brunch plates, a 3-minute walk, open 8:30am to 5pm.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like more details on any of these offers, or shall I turn them into a walking itinerary?"
+          - "Near LS1 5DL, Leeds for Saturday: Whitelock's Ale House (a 1-minute walk, open 11am to 11pm) for 12% cashback on Yorkshire pub lunches and ales; Laynes for a free pastry with any speciality coffee; Friends of Ham for £5 off sharing boards and lunch when you spend £25 or more; and Mrs Atha's for 10% cashback on morning coffee and brunch plates. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like details on any of these, or a walking itinerary?"
 
       - user: "Thanks, that is all for now, goodbye."
         tool_calls:
@@ -267,6 +270,7 @@ conversations:
       - "rewards"
       - "geolocation"
       - "multi_product"
+      - "sample_demo_only"
     turns:
       - user: "Where can I use my local rewards near me this Saturday?"
         variables:
@@ -301,7 +305,7 @@ conversations:
               categories: "all"
               location_override: "W1D 4UB"
               day_preference: "saturday"
-        agent: "Here are your Cloudbank local rewards open near W1D 4UB, London for Saturday:\n- Algerian Coffee Stores (Soho): 15% off coffee beans and espresso, a 1-minute walk, open 9am to 7pm.\n- Koya Soho (Soho): £5 off handmade udon and small plates when you spend £25 or more, a 1-minute walk, open 12pm to 10:30pm.\n- Barrafina Dean Street (Soho): 10% cashback on counter tapas and lunch specials, a 2-minute walk, open 12pm to 10:30pm.\n- Lina Stores Delicatessen (Soho): 10% off fresh pasta and Italian deli items, a 3-minute walk, open 9:30am to 7:30pm.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like more details on any of these offers, or shall I turn them into a walking itinerary?"
+        agent: "Near W1D 4UB, London for Saturday: Algerian Coffee Stores (a 1-minute walk, open 9am to 7pm) for 15% off coffee beans and espresso; Koya Soho for £5 off handmade udon and small plates when you spend £25 or more; Barrafina Dean Street for 10% cashback on counter tapas and seasonal plates; and Lina Stores Delicatessen for 10% off fresh pasta and Italian deli items. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like details on any of these, or a walking itinerary?"
 
       - user: "Check my savings pot summary."
         tool_calls:
@@ -333,7 +337,7 @@ conversations:
               day_preference: "saturday"
         agent:
           - "# silent"
-          - "Here are your Cloudbank local rewards open near W1D 4UB, London for Saturday:\n- Choosing Keeping (Covent Garden): 15% off fine stationery and gifts, a 5-minute walk, open 10am to 6:30pm.\n- Sister Ray (Soho): £5 off independent vinyl and music gifts when you spend £30 or more, a 5-minute walk, open 10am to 7pm.\n- Gay's The Word (Bloomsbury): £5 off independent books and zines when you spend £25 or more, a 24-minute walk, open 10am to 6pm.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like more details on any of these offers, or shall I turn them into a walking itinerary?"
+          - "Near W1D 4UB, London for Saturday: Choosing Keeping (a 5-minute walk, open 10am to 6:30pm) for 15% off fine stationery and gifts; Sister Ray for £5 off independent vinyl and music gifts when you spend £30 or more; and Gay's The Word for £5 off independent books and zines when you spend £25 or more. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like details on any of these, or a walking itinerary?"
 
       - user: "Check my mortgage summary too."
         tool_calls:
@@ -366,7 +370,7 @@ conversations:
               day_preference: "saturday"
         agent:
           - "# silent"
-          - "Here are your Cloudbank local rewards open near M1 1AE, Manchester for Saturday:\n- Foundation Coffee House (Northern Quarter): 12% cashback on artisan coffee and breakfast bowls, a 4-minute walk, open 8:30am to 6pm.\n- Siop Shop (Northern Quarter): Free doughnut with any speciality coffee, a 7-minute walk, open 10am to 4pm.\n- Pollen Bakery (Ancoats): 15% off viennoiserie and sourdough bakes, a 15-minute walk, open 8:30am to 4pm.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like more details on any of these offers, or shall I turn them into a walking itinerary?"
+          - "Near M1 1AE, Manchester for Saturday: Foundation Coffee House (a 4-minute walk, open 8:30am to 6pm) for 12% cashback on artisan coffee and breakfast bowls; Siop Shop for a free doughnut with any speciality coffee; and Pollen Bakery for 15% off viennoiserie and sourdough bakes. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like details on any of these, or a walking itinerary?"
 
       - user: "Thanks, goodbye!"
         tool_calls:
@@ -385,8 +389,9 @@ conversations:
       - "rewards"
       - "itinerary"
       - "google_maps"
+      - "sample_demo_only"
     turns:
-      - user: "Show me restaurants and pubs in London."
+      - user: "Show me restaurants and pubs in London for Saturday."
         tool_calls:
           - action: route_banking_intent
             args:
@@ -401,24 +406,39 @@ conversations:
               query_type: "nearby_offers"
               categories: "dining"
               location_override: "London"
+              day_preference: "saturday"
         agent:
           - "# silent"
-          - "Here are your Cloudbank local rewards open near Soho, London for today:\n- Koya Soho (Soho): £5 off handmade udon and small plates when you spend £25 or more, a 1-minute walk, open 12pm to 10:30pm.\n- Barrafina Dean Street (Soho): 10% cashback on counter tapas and lunch specials, a 2-minute walk, open 12pm to 3pm and 5pm to 10:30pm.\n- Dishoom Carnaby (Soho): 15% off Bombay cafe lunch dishes, a 9-minute walk, open 8am to 11pm.\n\nThis uses Google Maps data; source links are in the Rewards panel. Would you like more details on any of these offers, or shall I turn them into a walking itinerary?"
+          - "Near Soho, London for Saturday: Koya Soho (a 1-minute walk, open 12pm to 10:30pm) for £5 off handmade udon and small plates when you spend £25 or more; Barrafina Dean Street for 10% cashback on counter tapas and seasonal plates; and Dishoom Carnaby for 15% off Bombay cafe dishes. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like details on any of these, or a walking itinerary?"
 
-      - user: "Yes, I would like a walking itinerary for lunch and dinner."
+      - user: "Yes, I would like a Saturday walking itinerary for lunch and dinner."
         tool_calls:
           - action: assist_rewards
             args:
               query_type: "weekend_itinerary"
               day_parts: "lunch,dinner"
-        agent: "Here's your local high street walking plan for today in London:\n- Stop 1 (Lunch): Koya Soho (£5 off handmade udon and small plates when you spend £25 or more, open 12pm to 10:30pm), a 1-minute walk from Soho, London.\n- Stop 2 (Dinner): Barrafina Dean Street (10% cashback on counter tapas and lunch specials, open 12pm to 3pm and 5pm to 10:30pm), a 1-minute walk from Koya Soho.\n\nAcross typical spend, you can save around £9.50 in total. Walking between stops takes 1 minute in total, separate from getting to Stop 1. Today's weather is forecast as mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; source links are in the Rewards panel. Would you like to add a stop between lunch and dinner, such as Arts & Activities, Independent Shops, or Cafes & Bakeries?"
+              day_preference: "saturday"
+        agent: "Your 2-stop London walk for Saturday: lunch at Koya Soho (a 1-minute walk from Soho, London, open 12pm to 10:30pm) for £5 off handmade udon and small plates when you spend £25 or more; and dinner at Barrafina Dean Street for 10% cashback on counter tapas and seasonal plates. Typical spend saves around £9.50, with 1 minute of walking between stops (separate from getting to the first stop). Saturday weather is mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like to add a stop between lunch and dinner, such as Arts & Activities, Independent Shops, or Cafes & Bakeries?"
 
       - user: "Yes, add arts and activities between them."
         tool_calls:
           - action: assist_rewards
             args:
+              query_type: "add_itinerary_stop"
               categories: "activities"
-        agent: "Here's your local high street walking plan for today in London:\n- Stop 1 (Lunch): Koya Soho (£5 off handmade udon and small plates when you spend £25 or more, open 12pm to 10:30pm), a 1-minute walk from Soho, London.\n- Stop 2 (Afternoon): Prince Charles Cinema (2-for-1 on repertory film screenings, open 12pm to 11pm), a 4-minute walk from Koya Soho.\n- Stop 3 (Dinner): Barrafina Dean Street (10% cashback on counter tapas and lunch specials, open 12pm to 3pm and 5pm to 10:30pm), a 6-minute walk from Prince Charles Cinema.\n\nAcross typical spend, you can save around £23.50 in total. Walking between stops takes 10 minutes in total, separate from getting to Stop 1. Today's weather is forecast as mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; source links are in the Rewards panel."
+        agent: "Your 3-stop London walk for Saturday: lunch at Koya Soho (a 1-minute walk from Soho, London, open 12pm to 10:30pm) for £5 off handmade udon and small plates when you spend £25 or more; afternoon at Prince Charles Cinema for 2-for-1 on repertory film screenings; and dinner at Barrafina Dean Street for 10% cashback on counter tapas and seasonal plates. Typical spend saves around £23.50, with 10 minutes of walking between stops (separate from getting to the first stop). Saturday weather is mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; full hours and source links are in the Rewards panel."
+
+      - user: "Actually, build a fresh 4-stop Saturday walk in London for lunch and dinner with two stops in between across all categories."
+        tool_calls:
+          - action: assist_rewards
+            args:
+              query_type: "weekend_itinerary"
+              categories: "all"
+              location_override: "London"
+              day_preference: "saturday"
+              day_parts: "lunch,afternoon,afternoon,dinner"
+              stop_count: "4"
+        agent: "Your 4-stop London walk for Saturday: lunch at Lina Stores Delicatessen (a 3-minute walk from Soho, London, open 9:30am to 7:30pm) for 10% off fresh pasta and Italian deli items; afternoon at Sister Ray for £5 off independent vinyl and music gifts when you spend £30 or more and The Photographers' Gallery for 2-for-1 on gallery entry and print shop; and dinner at Dishoom Carnaby for 15% off Bombay cafe dishes. Typical spend saves around £22.50, with 12 minutes of walking between stops (separate from getting to the first stop). Saturday weather is mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; full hours and source links are in the Rewards panel."
 
       - user: "Thanks, goodbye!"
         tool_calls:

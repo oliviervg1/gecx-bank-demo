@@ -13,38 +13,35 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Synchronize canonical CXAS callbacks, controller helpers, help hosts, rewards catalogue, and persona snapshots.
+"""Synchronize canonical CXAS callbacks, controller helpers, rewards modules, and persona snapshots.
 
 Preserves standalone per-agent callback files and single-file Python controllers under
 ``cxas_app/Cloudbank/`` for 100% ``cxas pull`` / ``import_app`` compatibility while keeping
-a single source of truth in ``cxas_shared/`` and ``shared/`` (including syncing
-``shared/rewards_merchants.json`` into ``assist_rewards``, the Google Maps toolset fake,
-and ``rewards_agent/instruction.txt`` example outputs).
+a single source of truth in ``cxas_shared/``, ``proxy/src/proxy/polyline_utils.py``, and
+``shared/``.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
-import copy
 import json
 import re
 import sys
-import types
 from pathlib import Path
 from typing import Any
 
-import cxas_scrapi.utils.callback_libs as callback_libs
 import yaml
 
 CLOUDBANK_DIR = Path(__file__).resolve().parent.parent
 SHARED_DIR = CLOUDBANK_DIR / "shared"
 SHARED_CALLBACKS_DIR = CLOUDBANK_DIR / "cxas_shared" / "callbacks"
+SHARED_PROMPTS_DIR = CLOUDBANK_DIR / "cxas_shared" / "prompts"
+SHARED_REWARDS_DIR = CLOUDBANK_DIR / "cxas_shared" / "rewards"
 CONTROLLER_COMMON_PATH = CLOUDBANK_DIR / "cxas_shared" / "controller_common.py"
-POLYLINE_UTILS_PATH = CLOUDBANK_DIR / "cxas_shared" / "polyline_utils.py"
+POLYLINE_UTILS_PATH = CLOUDBANK_DIR / "proxy" / "src" / "proxy" / "polyline_utils.py"
 OFFICIAL_HELP_HOSTS_PATH = SHARED_DIR / "official_help_hosts.json"
 REWARDS_MERCHANTS_PATH = SHARED_DIR / "rewards_merchants.json"
-MAPS_STATIC_URL_PATH = CLOUDBANK_DIR / "proxy" / "src" / "proxy" / "maps_static_url.py"
 BUNDLE_DIR = CLOUDBANK_DIR / "cxas_app" / "Cloudbank"
 BUNDLE_AGENTS_DIR = BUNDLE_DIR / "agents"
 BUNDLE_TOOLS_DIR = BUNDLE_DIR / "tools"
@@ -57,7 +54,8 @@ MAPS_FAKE_CODE_PATH = (
     / "python_code.py"
 )
 REWARDS_INSTRUCTION_PATH = BUNDLE_AGENTS_DIR / "rewards_agent" / "instruction.txt"
-REWARDS_GOLDEN_PATH = CLOUDBANK_DIR / "evals" / "goldens" / "rewards_journeys.yaml"
+REWARDS_SAMPLE_EXAMPLES_PATH = SHARED_PROMPTS_DIR / "rewards_sample_demo_examples.txt"
+REWARDS_PILOT_EXAMPLES_PATH = SHARED_PROMPTS_DIR / "rewards_pilot_examples.txt"
 PERSONAS_DIR = SHARED_DIR / "personas"
 GOLDENS_DIR = CLOUDBANK_DIR / "evals" / "goldens"
 SIMULATIONS_DIR = CLOUDBANK_DIR / "evals" / "simulations"
@@ -79,8 +77,73 @@ CONTROLLER_NAMES = (
 )
 
 CALLBACK_TARGETS = (
-    ("capture_utterance.py", "before_model_callbacks/capture_utterance/python_code.py"),
-    ("release_line.py", "after_model_callbacks/release_line/python_code.py"),
+    ("before_model_guard.py", "before_model_callbacks/before_model_guard/python_code.py"),
+    ("after_model_guard.py", "after_model_callbacks/after_model_guard/python_code.py"),
+)
+
+COMMON_GROUP_ORDER = (
+    "dates_iso",
+    "dates",
+    "core",
+    "spoke_pivot",
+    "money_gbp",
+    "money_bps",
+    "money_half_up",
+    "money_math",
+)
+
+COMMON_GROUP_DEPS: dict[str, tuple[str, ...]] = {
+    "dates_iso": (),
+    "dates": ("dates_iso",),
+    "core": (),
+    "spoke_pivot": (),
+    "money_gbp": (),
+    "money_bps": (),
+    "money_half_up": (),
+    "money_math": ("money_half_up",),
+}
+
+CONTROLLER_COMMON_GROUPS: dict[str, tuple[str, ...]] = {
+    "route_banking_intent": ("core",),
+    "assist_everyday_banking": ("core", "dates_iso", "dates", "money_gbp", "money_bps"),
+    "assist_savings": (
+        "core",
+        "spoke_pivot",
+        "dates_iso",
+        "dates",
+        "money_gbp",
+        "money_bps",
+        "money_half_up",
+        "money_math",
+    ),
+    "assist_mortgages": (
+        "core",
+        "spoke_pivot",
+        "dates_iso",
+        "dates",
+        "money_gbp",
+        "money_bps",
+        "money_half_up",
+        "money_math",
+    ),
+    "assist_rewards": (
+        "core",
+        "spoke_pivot",
+        "dates_iso",
+        "money_gbp",
+        "money_half_up",
+    ),
+}
+
+REWARDS_SOURCE_MODULES = (
+    "entrypoint.py",
+    "geo_and_urls.py",
+    "mcp_client.py",
+    "hours_and_verification.py",
+    "origin_and_catalog.py",
+    "itinerary_planner.py",
+    "speech_rendering.py",
+    "handlers.py",
 )
 
 COMMON_BEGIN = "# BEGIN SYNCED_CONTROLLER_COMMON"
@@ -91,29 +154,12 @@ HOSTS_BEGIN = "# BEGIN SYNCED_OFFICIAL_HELP_HOSTS"
 HOSTS_END = "# END SYNCED_OFFICIAL_HELP_HOSTS"
 REWARDS_BEGIN = "# BEGIN SYNCED_REWARDS_MERCHANTS"
 REWARDS_END = "# END SYNCED_REWARDS_MERCHANTS"
-_SYNC_EXAMPLE_CURRENT_DATE = "2026-12-21"
-_REWARDS_EXAMPLE_SECTION_RE = re.compile(
-    r"(EXAMPLE \d+:[^\n]*\nBegin example\n)(?P<body>.*?)(\nEnd example)",
-    re.DOTALL,
-)
-_REWARDS_EXAMPLE_TURN_RE = re.compile(
-    r"(```tool_code\nassist_rewards\((?P<args>[^\n]*)\)\n```\n```tool_outputs\n)"
-    r"(?P<outputs>.*?)"
-    r"(\n```\n\[model\]\n)(?P<spoken>.*?)(?=\n\[user\]|\Z)",
-    re.DOTALL,
-)
 
-
-def _extract_marked_block(text: str, begin_marker: str, end_marker: str, source_label: str) -> str:
-    """Extract inclusive marked region [begin_marker .. end_marker] from text."""
-    start = text.find(begin_marker)
-    if start == -1:
-        raise RuntimeError(f"Missing {begin_marker!r} in {source_label}")
-    end_pos = text.find(end_marker, start)
-    if end_pos == -1:
-        raise RuntimeError(f"Missing {end_marker!r} in {source_label}")
-    end = end_pos + len(end_marker)
-    return text[start:end]
+_GROUP_BEGIN_RE = re.compile(r"^# BEGIN GROUP:\s*([a-z0-9_]+)\s*$")
+_GROUP_END_RE = re.compile(r"^# END GROUP:\s*([a-z0-9_]+)\s*$")
+_STANDARD_COMMON_SESSION_KEYS = frozenset(
+    {"persona_id", "first_name", "demo_date", "time_of_day", "customer_snapshot"}
+)
 
 
 def _replace_marked_block(
@@ -132,6 +178,159 @@ def _replace_marked_block(
         raise RuntimeError(f"Missing {end_marker!r} in {target_label}")
     end = end_pos + len(end_marker)
     return text[:start] + replacement_block + text[end:]
+
+
+def parse_controller_common_groups(text: str) -> dict[str, str]:
+    """Parse named ``# BEGIN GROUP: <name>`` sections from ``controller_common.py``."""
+    groups: dict[str, str] = {}
+    current_name: str | None = None
+    buf: list[str] = []
+
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        m_begin = _GROUP_BEGIN_RE.match(line)
+        if m_begin:
+            if current_name is not None:
+                raise RuntimeError(
+                    f"Nested group {m_begin.group(1)!r} inside {current_name!r} at line {line_no}"
+                )
+            current_name = m_begin.group(1)
+            if current_name in groups:
+                raise RuntimeError(f"Duplicate group {current_name!r} at line {line_no}")
+            buf = []
+            continue
+
+        m_end = _GROUP_END_RE.match(line)
+        if m_end:
+            if current_name is None or m_end.group(1) != current_name:
+                raise RuntimeError(
+                    f"Mismatched END GROUP {m_end.group(1)!r} at line {line_no} (active: {current_name!r})"
+                )
+            groups[current_name] = "\n".join(buf).strip()
+            current_name = None
+            buf = []
+            continue
+
+        if current_name is not None:
+            buf.append(line)
+
+    if current_name is not None:
+        raise RuntimeError(f"Unclosed group {current_name!r} in {CONTROLLER_COMMON_PATH}")
+
+    missing = set(COMMON_GROUP_ORDER) - set(groups)
+    extra = set(groups) - set(COMMON_GROUP_ORDER)
+    if missing or extra:
+        raise RuntimeError(
+            f"controller_common.py group mismatch: missing={sorted(missing)}, extra={sorted(extra)}"
+        )
+    return groups
+
+
+def render_controller_common_block(
+    groups: dict[str, str],
+    declared_groups: tuple[str, ...],
+) -> str:
+    """Render strictly the declared helper groups in canonical dependency order."""
+    declared_set = set(declared_groups)
+    for group_name in declared_groups:
+        if group_name not in COMMON_GROUP_DEPS:
+            raise RuntimeError(f"Unknown controller_common group: {group_name!r}")
+        for dep in COMMON_GROUP_DEPS[group_name]:
+            if dep not in declared_set:
+                raise RuntimeError(
+                    f"Controller group {group_name!r} requires missing dependency {dep!r}"
+                )
+
+    ordered = [g for g in COMMON_GROUP_ORDER if g in declared_set]
+    sections = [
+        f"# BEGIN GROUP: {name}\n{groups[name]}\n# END GROUP: {name}"
+        for name in ordered
+    ]
+    return "\n".join([COMMON_BEGIN, "\n\n\n".join(sections), COMMON_END])
+
+
+def _extract_imports_and_body(source_text: str, source_label: str) -> tuple[set[str], dict[str, set[str]], str]:
+    """Strip leading top-level imports and docstrings/headers, returning (plain_imports, from_imports, body)."""
+    tree = ast.parse(source_text, filename=source_label)
+    lines = source_text.splitlines()
+    plain_imports: set[str] = set()
+    from_imports: dict[str, set[str]] = {}
+    skip_line_ranges: list[tuple[int, int]] = []
+
+    for idx, node in enumerate(tree.body):
+        if (
+            idx == 0
+            and isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        ):
+            skip_line_ranges.append((node.lineno, node.end_lineno or node.lineno))
+            continue
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    raise RuntimeError(f"Unsupported aliased import in {source_label}: {alias.name}")
+                plain_imports.add(alias.name)
+            skip_line_ranges.append((node.lineno, node.end_lineno or node.lineno))
+        elif isinstance(node, ast.ImportFrom):
+            if node.level or not node.module:
+                raise RuntimeError(f"Unsupported relative import in {source_label}")
+            if node.module == "__future__":
+                raise RuntimeError(
+                    f"Disallowed __future__ import in CXAS sandbox source {source_label}"
+                )
+            if node.module.startswith(("cxas_shared", "proxy")):
+                skip_line_ranges.append((node.lineno, node.end_lineno or node.lineno))
+                continue
+            names = from_imports.setdefault(node.module, set())
+            for alias in node.names:
+                if alias.asname:
+                    raise RuntimeError(f"Unsupported aliased import in {source_label}: {alias.name}")
+                names.add(alias.name)
+            skip_line_ranges.append((node.lineno, node.end_lineno or node.lineno))
+        elif (
+            isinstance(node, ast.If)
+            and isinstance(node.test, ast.Name)
+            and node.test.id == "TYPE_CHECKING"
+        ):
+            skip_line_ranges.append((node.lineno, node.end_lineno or node.lineno))
+
+    skip_lines: set[int] = set()
+    for start, end in skip_line_ranges:
+        skip_lines.update(range(start, end + 1))
+
+    body_lines = [
+        line for line_no, line in enumerate(lines, start=1) if line_no not in skip_lines
+    ]
+    return plain_imports, from_imports, "\n".join(body_lines).strip()
+
+
+def _import_name_sort_key(name: str) -> tuple[int, str, str]:
+    """Sort imported symbols in Ruff/isort order: CONSTANTS, CamelCase, lower_case."""
+    if name.isupper():
+        tier = 0
+    elif name[:1].isupper():
+        tier = 1
+    else:
+        tier = 2
+    return (tier, name.lower(), name)
+
+
+def _format_sorted_imports(plain_imports: set[str], from_imports: dict[str, set[str]]) -> str:
+    """Format deduplicated stdlib imports in Ruff I001 sorted order."""
+    lines = [f"import {mod}" for mod in sorted(plain_imports)]
+    for mod in sorted(from_imports):
+        names = ", ".join(sorted(from_imports[mod], key=_import_name_sort_key))
+        lines.append(f"from {mod} import {names}")
+    return "\n".join(lines)
+
+
+def _strip_license_header(source_text: str) -> str:
+    """Strip leading comment header lines before module body."""
+    lines = source_text.splitlines()
+    idx = 0
+    while idx < len(lines) and (not lines[idx].strip() or lines[idx].lstrip().startswith("#")):
+        idx += 1
+    return "\n".join(lines[idx:]).strip()
 
 
 def _render_official_help_hosts_block() -> str:
@@ -206,11 +405,15 @@ def _render_python_literal(value: Any, indent: int = 0) -> str:
     raise TypeError(f"Unsupported literal type: {type(value)!r}")
 
 
-def _render_rewards_merchants_block() -> str:
-    """Render deterministic Python literals from shared/rewards_merchants.json."""
+def _load_rewards_merchants_payload() -> dict[str, Any]:
+    """Load shared/rewards_merchants.json payload."""
     if not REWARDS_MERCHANTS_PATH.is_file():
         raise FileNotFoundError(f"Missing {REWARDS_MERCHANTS_PATH}")
-    payload = json.loads(REWARDS_MERCHANTS_PATH.read_text(encoding="utf-8"))
+    return json.loads(REWARDS_MERCHANTS_PATH.read_text(encoding="utf-8"))
+
+
+def _render_rewards_merchants_block(payload: dict[str, Any]) -> str:
+    """Render deterministic Python literals from shared/rewards_merchants.json."""
     catalog_mode = str(payload["catalog_mode"])
     cities: dict[str, dict[str, Any]] = payload["cities"]
     merchants: tuple[dict[str, Any], ...] = tuple(payload["merchants"])
@@ -226,840 +429,89 @@ def _render_rewards_merchants_block() -> str:
     )
 
 
-def _parse_assist_rewards_kwargs(raw_args: str) -> dict[str, Any]:
-    """Safely parse literal keyword arguments from an assist_rewards(...) example call."""
-    expr = ast.parse(f"f({raw_args})", mode="eval").body
-    if not isinstance(expr, ast.Call) or expr.args:
-        raise RuntimeError(f"Unsupported assist_rewards example call: {raw_args!r}")
-    kwargs: dict[str, Any] = {}
-    for kw in expr.keywords:
-        if kw.arg is None:
-            raise RuntimeError(f"Unsupported **kwargs in assist_rewards example: {raw_args!r}")
-        kwargs[kw.arg] = ast.literal_eval(kw.value)
-    return kwargs
-
-
-def _build_in_memory_rewards_runtime(
-    rewards_ctrl_src: str,
-    maps_fake_src: str,
-    persona_snapshot: dict[str, Any],
-    *,
-    persona_id: str = "chloe",
-    demo_date: str = "2026-11-24",
-    time_of_day: str = "afternoon",
-    current_date: str = _SYNC_EXAMPLE_CURRENT_DATE,
-) -> tuple[Any, dict[str, Any], dict[str, Any]]:
-    """Compile in-memory assist_rewards and google_maps fake, returning (runner, state, ctrl_ns)."""
-    fake_ns: dict[str, Any] = {
-        "CallbackContext": callback_libs.CallbackContext,
-        "Tool": callback_libs.Tool,
-    }
-    exec(compile(maps_fake_src, str(MAPS_FAKE_CODE_PATH), "exec"), fake_ns)
-    fake_fn = fake_ns["fake_tool_call"]
-
-    def _call_fake(op_name: str, inp: dict[str, Any]) -> dict[str, Any] | None:
-        tool_meta = callback_libs.Tool(name=f"google_maps_{op_name}", description="Maps MCP")
-        return fake_fn(tool_meta, inp, callback_libs.CallbackContext())
-
-    tools_ns = types.SimpleNamespace(
-        google_maps_search_places=lambda inp: _call_fake("search_places", inp),
-        google_maps_compute_routes=lambda inp: _call_fake("compute_routes", inp),
-        google_maps_lookup_weather=lambda inp: _call_fake("lookup_weather", inp),
-    )
-    async_tools_ns = types.SimpleNamespace(
-        google_maps_search_places=lambda inp: (lambda: _call_fake("search_places", inp)),
-        google_maps_compute_routes=lambda inp: (lambda: _call_fake("compute_routes", inp)),
-        google_maps_lookup_weather=lambda inp: (lambda: _call_fake("lookup_weather", inp)),
-    )
-
-    state: dict[str, Any] = {
-        "persona_id": persona_id,
-        "first_name": str(persona_snapshot["user"]["first_name"]),
-        "demo_date": demo_date,
-        "time_of_day": time_of_day,
-        "current_date": current_date,
-        "customer_snapshot": json.loads(json.dumps(persona_snapshot)),
-    }
-    tool_ctx = callback_libs.ToolContext()
-    tool_ctx.state = state
-    ctrl_ns: dict[str, Any] = {
-        "__name__": "cxas_tool_assist_rewards_sync",
-        "context": tool_ctx,
-        "tools": tools_ns,
-        "async_tools": async_tools_ns,
-    }
-    exec(compile(rewards_ctrl_src, "assist_rewards/python_code.py", "exec"), ctrl_ns)
-    return ctrl_ns["assist_rewards"], state, ctrl_ns
-
-
-def _build_in_memory_rewards_runner(
-    rewards_ctrl_src: str,
-    maps_fake_src: str,
-    persona_snapshot: dict[str, Any],
-    *,
-    persona_id: str = "chloe",
-    demo_date: str = "2026-11-24",
-    time_of_day: str = "afternoon",
-    current_date: str = _SYNC_EXAMPLE_CURRENT_DATE,
-) -> tuple[Any, dict[str, Any]]:
-    """Compile in-memory assist_rewards and google_maps fake for deterministic sync."""
-    runner, state, _ = _build_in_memory_rewards_runtime(
-        rewards_ctrl_src,
-        maps_fake_src,
-        persona_snapshot,
-        persona_id=persona_id,
-        demo_date=demo_date,
-        time_of_day=time_of_day,
-        current_date=current_date,
-    )
-    return runner, state
-
-
-_HOUR_WORDS: dict[int, str] = {
-    1: "one",
-    2: "two",
-    3: "three",
-    4: "four",
-    5: "five",
-    6: "six",
-    7: "seven",
-    8: "eight",
-    9: "nine",
-    10: "ten",
-    11: "eleven",
-    12: "twelve",
-}
-_TIME_12H_RANGE_RE = re.compile(
-    r"\b(?P<h1>\d{1,2})(?::(?P<m1>\d{2}))?(?P<ap1>am|pm)\s+to\s+"
-    r"(?P<h2>\d{1,2})(?::(?P<m2>\d{2}))?(?P<ap2>am|pm)\b",
-    re.IGNORECASE,
-)
-_TIME_12H_TO_WORD_RE = re.compile(
-    r"\b(?P<h1>\d{1,2})(?::(?P<m1>\d{2}))?(?P<ap1>am|pm)\s+to\s+(?P<word>midnight|midday|noon)\b",
-    re.IGNORECASE,
-)
-_TIME_24H_RANGE_RE = re.compile(
-    r"\b(?P<h1>\d{2}):(?P<m1>\d{2})-(?P<h2>\d{2}):(?P<m2>\d{2})\b"
-)
-
-
-def _spoken_clock_time(hour_12: int, minute: int, meridiem: str = "") -> str:
-    """Format a 12-hour clock time as natural spoken British English."""
-    low_m = meridiem.lower()
-    if hour_12 == 12 and minute == 0 and low_m == "pm":
-        return "midday"
-    if hour_12 == 12 and minute == 0 and low_m == "am":
-        return "midnight"
-    word = _HOUR_WORDS.get(hour_12, str(hour_12))
-    if minute == 0:
-        return word
-    if minute == 30:
-        return f"half {word}"
-    if minute == 15:
-        return f"quarter past {word}"
-    if minute == 45:
-        next_hour = 1 if hour_12 == 12 else hour_12 + 1
-        return f"quarter to {_HOUR_WORDS.get(next_hour, str(next_hour))}"
-    return f"{word} {minute:02d}"
-
-
-def _normalize_spoken_rewards_text(text: str) -> str:
-    """Normalize all-caps venue names and clock ranges for natural British voice output."""
-
-    def _sub_12h(match: re.Match[str]) -> str:
-        h1 = int(match.group("h1"))
-        m1 = int(match.group("m1") or 0)
-        h2 = int(match.group("h2"))
-        m2 = int(match.group("m2") or 0)
-        return (
-            f"{_spoken_clock_time(h1, m1, match.group('ap1'))} till "
-            f"{_spoken_clock_time(h2, m2, match.group('ap2'))}"
-        )
-
-    def _sub_12h_word(match: re.Match[str]) -> str:
-        h1 = int(match.group("h1"))
-        m1 = int(match.group("m1") or 0)
-        end_word = match.group("word").lower()
-        if end_word == "noon":
-            end_word = "midday"
-        return f"{_spoken_clock_time(h1, m1, match.group('ap1'))} till {end_word}"
-
-    def _sub_24h(match: re.Match[str]) -> str:
-        h1_raw = int(match.group("h1"))
-        m1 = int(match.group("m1"))
-        h2_raw = int(match.group("h2"))
-        m2 = int(match.group("m2"))
-        ap1 = "am" if h1_raw < 12 else "pm"
-        ap2 = "am" if h2_raw < 12 else "pm"
-        h1 = 12 if h1_raw % 12 == 0 else h1_raw % 12
-        h2 = 12 if h2_raw % 12 == 0 else h2_raw % 12
-        return f"{_spoken_clock_time(h1, m1, ap1)} till {_spoken_clock_time(h2, m2, ap2)}"
-
-    out = re.sub(r"\bUNITOM\b", "Unitom", text)
-    out = re.sub(r"\bHOME Manchester\b", "Home Manchester", out)
-    out = re.sub(r"\bHOME\b", "Home", out)
-    out = _TIME_12H_RANGE_RE.sub(_sub_12h, out)
-    out = _TIME_12H_TO_WORD_RE.sub(_sub_12h_word, out)
-    out = _TIME_24H_RANGE_RE.sub(_sub_24h, out)
-    return out
-
-
-def _format_voice_offer(offer: str) -> str:
-    """Preserve complete offer eligibility and spend terms in natural spoken grammar."""
-    cleaned = offer.strip()
-    if cleaned.startswith("Free "):
-        return f"a free {cleaned[5:]}"
-    return cleaned
-
-
-def _format_voice_hours(
-    hours_text: str, hours_status: str, ctrl_ns: dict[str, Any]
+def assemble_assist_rewards(
+    common_groups: dict[str, str],
+    rewards_block: str,
 ) -> str:
-    """Format spoken British hours for one merchant, preserving unconfirmed/typical status."""
-    if hours_status == "closed":
-        return "closed"
-    spoken_12h = str(ctrl_ns["_format_spoken_hours"](hours_text))
-    natural = _normalize_spoken_rewards_text(spoken_12h)
-    if hours_status == "verified":
-        return f"open {natural}"
-    return f"typical hours {natural}, unconfirmed"
+    """Assemble standalone assist_rewards controller from cxas_shared/rewards/*.py + shared blocks."""
+    plain_imports: set[str] = set()
+    from_imports: dict[str, set[str]] = {"datetime": {"date"}, "typing": {"Any"}}
+    module_bodies: dict[str, str] = {}
 
+    for filename in REWARDS_SOURCE_MODULES:
+        mod_path = SHARED_REWARDS_DIR / filename
+        if not mod_path.is_file():
+            raise FileNotFoundError(f"Missing rewards source module: {mod_path}")
+        p_imp, f_imp, body = _extract_imports_and_body(
+            mod_path.read_text(encoding="utf-8"), str(mod_path)
+        )
+        plain_imports.update(p_imp)
+        for mod, names in f_imp.items():
+            from_imports.setdefault(mod, set()).update(names)
+        module_bodies[filename] = body
 
-def _format_voice_venue_clause(
-    merchant: dict[str, Any],
-    item: dict[str, Any],
-    ctrl_ns: dict[str, Any],
-    *,
-    include_hours: bool,
-) -> str:
-    """Format one venue with full offer scope/thresholds and optional owning-merchant hours."""
-    name = _normalize_spoken_rewards_text(str(merchant["name"]))
-    offer = _format_voice_offer(str(ctrl_ns["_format_offer_phrase"](merchant)))
-    if not include_hours:
-        return f"{name} for {offer}"
-    hrs = _format_voice_hours(
-        str(item.get("hours_text") or ""),
-        str(item.get("hours_status") or ""),
-        ctrl_ns,
+    if not POLYLINE_UTILS_PATH.is_file():
+        raise FileNotFoundError(f"Missing canonical polyline utils: {POLYLINE_UTILS_PATH}")
+    poly_raw = _strip_license_header(POLYLINE_UTILS_PATH.read_text(encoding="utf-8"))
+    p_imp, f_imp, poly_body = _extract_imports_and_body(poly_raw, str(POLYLINE_UTILS_PATH))
+    plain_imports.update(p_imp)
+    for mod, names in f_imp.items():
+        from_imports.setdefault(mod, set()).update(names)
+    polyline_block = f"{POLYLINE_BEGIN}\n{poly_body}\n{POLYLINE_END}"
+
+    common_block = render_controller_common_block(
+        common_groups, CONTROLLER_COMMON_GROUPS["assist_rewards"]
     )
-    return f"{name}, {hrs}, for {offer}"
+    imports_header = _format_sorted_imports(plain_imports, from_imports)
 
-
-def _format_grouped_itinerary_stops(
-    presented: list[tuple[dict[str, Any], dict[str, Any]]],
-    ctrl_ns: dict[str, Any],
-) -> list[str]:
-    """Group consecutive stops sharing a day part and attach spoken hours strictly to Stop 1."""
-    role_labels = ctrl_ns["_ITINERARY_ROLE_LABELS"]
-    groups: list[tuple[str, list[str]]] = []
-    for idx, (merchant, item) in enumerate(presented):
-        role_slug = str(item.get("itinerary_role") or "")
-        role_label = str(role_labels.get(role_slug, "")).lower()
-        clause = _format_voice_venue_clause(
-            merchant, item, ctrl_ns, include_hours=(idx == 0)
-        )
-        if groups and groups[-1][0] == role_label:
-            groups[-1][1].append(clause)
-        else:
-            groups.append((role_label, [clause]))
-
-    rendered: list[str] = []
-    for role_label, clauses in groups:
-        joined = " and ".join(clauses) if len(clauses) <= 2 else ", ".join(clauses[:-1]) + f", and {clauses[-1]}"
-        rendered.append(f"{role_label} at {joined}" if role_label else joined)
-    return rendered
-
-
-def _strip_exact_clause(text: str, clause: str) -> tuple[str, bool]:
-    """Remove an exact substring from text and collapse surrounding whitespace."""
-    if not clause or clause not in text:
-        return text, False
-    updated = " ".join(text.replace(clause, " ", 1).split()).strip()
-    return updated, True
-
-
-def _strip_required_clause(text: str, clause: str, label: str) -> str:
-    """Remove a mandatory controller clause, failing loudly if controller prose drifted."""
-    updated, matched = _strip_exact_clause(text, clause)
-    if not matched:
-        raise RuntimeError(
-            f"Rewards voice renderer expected controller {label} clause not found in agent_action: {clause!r}"
-        )
-    return updated
-
-
-def _extract_controller_outage_notes(
-    text: str, view: str, ctrl_ns: dict[str, Any]
-) -> tuple[str, list[str]]:
-    """Strip any canonical outage notes generated by assist_rewards._format_rewards_outage_note."""
-    fmt_outage = ctrl_ns["_format_rewards_outage_note"]
-    candidates = [
-        str(fmt_outage(view, full_outage=True, partial_outage=False)),
-        str(
-            fmt_outage(
-                view,
-                full_outage=False,
-                partial_outage=False,
-                has_incomplete_route=True,
-            )
-        ),
-        str(fmt_outage(view, full_outage=False, partial_outage=True)),
+    header = (
+        "# AUTO-GENERATED by scripts/sync_shared.py — edit cxas_shared/rewards/*.py instead.\n\n"
+        f"{imports_header}\n\n"
+    )
+    parts = [
+        # entrypoint.py MUST appear first so assist_rewards is the first FunctionDef (CXAS lint T004).
+        f"# --- module: entrypoint.py ---\n{module_bodies['entrypoint.py']}",
+        rewards_block,
+        common_block,
+        polyline_block,
     ]
-    remainder = text
-    found: list[str] = []
-    for note in candidates:
-        if note and note not in found:
-            remainder, matched = _strip_exact_clause(remainder, note)
-            if matched:
-                found.append(note)
-    return remainder, found
+    for filename in REWARDS_SOURCE_MODULES[1:]:
+        parts.append(f"# --- module: {filename} ---\n{module_bodies[filename]}")
 
+    assembled = header + "\n\n\n".join(parts) + "\n"
 
-def _format_voice_weather_summary(weather: dict[str, Any]) -> str:
-    """Format a compact British spoken weather line preserving daily-high vs current temp."""
-    summary = str(weather["summary"]).strip()
-    lead = f"{summary[0].upper()}{summary[1:]}" if summary else "Weather"
-    deg_unit = "degree" if weather["temp_c"] in (1, -1) else "degrees"
-    temp_phrase = (
-        f"a high of {weather['temp_c']} {deg_unit}"
-        if weather.get("is_daily_high")
-        else f"around {weather['temp_c']} {deg_unit}"
-    )
-    precip_label = str(weather.get("precip_type") or "precipitation")
-    precip_pct = int(weather["rain_chance_pct"])
-    precip_article = "an" if precip_pct in (8, 11, 18) or 80 <= precip_pct <= 89 else "a"
-    indoor_hint = str(weather.get("indoor_hint") or "").strip()
-    if indoor_hint.startswith("All stops on this route are indoors"):
-        short_hint = "and all stops are indoors."
-    elif indoor_hint.startswith("Conditions look comfortable"):
-        short_hint = "comfortable for walking."
-    elif indoor_hint:
-        short_hint = f"{indoor_hint[0].lower()}{indoor_hint[1:]}"
-    else:
-        short_hint = ""
-    base = f"{lead}, {temp_phrase} and {precip_article} {precip_pct}% chance of {precip_label}"
-    return f"{base}, {short_hint}" if short_hint else f"{base}."
-
-
-def _split_trailing_question(text: str) -> tuple[str, str]:
-    """Split a trailing question sentence off the end of closing prose when present."""
-    cleaned = text.strip()
-    if not cleaned.endswith("?"):
-        return cleaned, ""
-    last_period = cleaned.rfind(". ")
-    if last_period == -1:
-        return "", cleaned
-    return cleaned[: last_period + 1].strip(), cleaned[last_period + 2 :].strip()
-
-
-def _render_nearby_voice_reply(
-    *,
-    presented: list[tuple[dict[str, Any], dict[str, Any]]],
-    ui_view_state: dict[str, Any],
-    day_label: str,
-    closing: str,
-    has_sources: bool,
-    maps_disc: str,
-    ctrl_ns: dict[str, Any],
-) -> str:
-    """Render concise spoken British summary for nearby offers with venue-1 hours and panel pointer."""
-    area = _normalize_spoken_rewards_text(
-        str(ui_view_state.get("rewards_area_label") or ui_view_state.get("rewards_city") or "your area")
-    )
-    day_phrase = "today" if day_label == "today" else f"for {day_label}"
-    venue_clauses = [
-        _format_voice_venue_clause(m, item, ctrl_ns, include_hours=(idx == 0))
-        for idx, (m, item) in enumerate(presented)
-    ]
-    if len(venue_clauses) == 1:
-        lead = f"Near {area} {day_phrase}, you've got {venue_clauses[0]}."
-    else:
-        lead = (
-            f"Near {area} {day_phrase}: "
-            + "; ".join(venue_clauses[:-1])
-            + f"; and {venue_clauses[-1]}."
-        )
-
-    remainder = closing
-    if has_sources and maps_disc:
-        remainder = _strip_required_clause(remainder, maps_disc, "maps disclosure")
-    remainder, closing_q = _split_trailing_question(remainder)
-
-    tail_parts: list[str] = []
-    if remainder:
-        tail_parts.append(_normalize_spoken_rewards_text(remainder))
-    if has_sources:
-        tail_parts.append(
-            "This uses Google Maps data, with full hours and source links in the Rewards panel."
-        )
-    elif len(presented) >= 2:
-        tail_parts.append("Full hours are in the Rewards panel.")
-    if closing_q:
-        tail_parts.append(_normalize_spoken_rewards_text(closing_q))
-    tail = f" <short pause> {' '.join(tail_parts)}" if tail_parts else ""
-    return f'<prosody rate="105%"><warm> {lead}{tail}'
-
-
-def _render_itinerary_voice_reply(
-    *,
-    presented: list[tuple[dict[str, Any], dict[str, Any]]],
-    ui_view_state: dict[str, Any],
-    day_label: str,
-    closing: str,
-    has_sources: bool,
-    maps_disc: str,
-    ctrl_ns: dict[str, Any],
-) -> str:
-    """Render concise grouped spoken itinerary with single pace reset and controller-owned clauses."""
-    city = _normalize_spoken_rewards_text(str(ui_view_state.get("rewards_city") or "your area"))
-    day_phrase = "today" if day_label == "today" else f"for {day_label}"
-    grouped_stops = _format_grouped_itinerary_stops(presented, ctrl_ns)
-
-    total_saving_pence = sum(int(ctrl_ns["_merchant_saving_pence"](m)) for m, _ in presented)
-    saving_gbp = str(ctrl_ns["_format_gbp"](total_saving_pence))
-    exact_saving_sent = str(ctrl_ns["_format_itinerary_saving_clause"](total_saving_pence))
-    remainder = _strip_required_clause(closing, exact_saving_sent, "itinerary savings")
-
-    walk_tail = ""
-    legs = ui_view_state.get("rewards_itinerary_legs") or []
-    if len(presented) >= 2 and legs:
-        exact_walk_sent = str(ctrl_ns["_format_itinerary_walk_clause"](legs))
-        remainder = _strip_required_clause(remainder, exact_walk_sent, "inter-stop walk")
-        inter_mins = sum(int(leg["duration_minutes"]) for leg in legs)
-        all_live = all(leg.get("distance_status") == "live" for leg in legs)
-        approx = "" if all_live else "about "
-        unit = "minute" if inter_mins == 1 else "minutes"
-        walk_tail = f", with {approx}{inter_mins} {unit} of walking between stops"
-
-    weather_ui = ui_view_state.get("rewards_weather")
-    weather_voice = ""
-    if isinstance(weather_ui, dict):
-        exact_weather = str(ctrl_ns["_format_itinerary_weather_clause"](weather_ui, day_label))
-        remainder = _strip_required_clause(remainder, exact_weather, "weather")
-        weather_voice = _format_voice_weather_summary(weather_ui)
-
-    remainder, outage_notes = _extract_controller_outage_notes(remainder, "itinerary", ctrl_ns)
-    if has_sources and maps_disc:
-        remainder = _strip_required_clause(remainder, maps_disc, "maps disclosure")
-    remainder, closing_q = _split_trailing_question(remainder)
-
-    pre_reset_parts = [f"On typical spend, you could save around {saving_gbp}{walk_tail}."]
-    if remainder:
-        pre_reset_parts.append(_normalize_spoken_rewards_text(remainder))
-
-    post_reset_parts: list[str] = []
-    if weather_voice:
-        post_reset_parts.append(weather_voice)
-    if outage_notes:
-        post_reset_parts.extend(outage_notes)
-    if has_sources:
-        post_reset_parts.append(
-            "This uses Google Maps data, with full hours and source links in the Rewards panel."
-        )
-    elif len(presented) >= 2:
-        post_reset_parts.append("Full hours are in the Rewards panel.")
-    if closing_q:
-        post_reset_parts.append(_normalize_spoken_rewards_text(closing_q))
-    if not post_reset_parts:
-        post_reset_parts.append("Full details are in the Rewards panel.")
-
-    if len(presented) == 1:
-        lead = f"Your {city} walking stop {day_phrase} is {grouped_stops[0]}."
-        tail = " ".join([*pre_reset_parts, *post_reset_parts])
-        return f'<prosody rate="105%"><warm> {lead} <short pause> {tail}'
-
-    if len(grouped_stops) == 1:
-        stops_body = grouped_stops[0]
-    else:
-        stops_body = "; ".join(grouped_stops[:-1]) + f"; and {grouped_stops[-1]}"
-    lead = f"Your {len(presented)}-stop {city} walk {day_phrase}: {stops_body}."
-    # Multi-stop itineraries open at 90% and use strictly one mid-turn tag: the 100% pace reset.
-    return (
-        f'<prosody rate="90%"><warm> {lead} {" ".join(pre_reset_parts)} '
-        f'<prosody rate="100%"> {" ".join(post_reset_parts)}'
-    )
-
-
-def _render_rewards_voice_reply(
-    agent_action: str,
-    *,
-    ui_view_state: dict[str, Any] | None,
-    ui_updated: bool,
-    rewards_state: dict[str, Any] | None,
-    ctrl_ns: dict[str, Any],
-) -> str:
-    """Validate structured turn state and dispatch deterministic voice-mode reply rendering."""
-    cleaned = agent_action.strip()
-    if "\n- " not in cleaned:
-        spoken = _normalize_spoken_rewards_text(" ".join(cleaned.splitlines()))
-        return f'<prosody rate="105%"><warm> {spoken}'
-
-    if (
-        not ui_updated
-        or not isinstance(ui_view_state, dict)
-        or ui_view_state.get("page") != "rewards"
-    ):
+    # Fail loudly if assembly breaks AST validity, T004 ordering, or leaks internal imports.
+    parsed = ast.parse(assembled, filename="assist_rewards/python_code.py")
+    top_funcs = [n.name for n in parsed.body if isinstance(n, ast.FunctionDef)]
+    if not top_funcs or top_funcs[0] != "assist_rewards":
         raise RuntimeError(
-            "Rewards voice renderer received bulleted agent_action without a fresh rewards ui_view_state"
+            f"Assembled assist_rewards must define assist_rewards first (got {top_funcs[:3]!r})"
         )
+    for node in ast.walk(parsed):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith(("cxas_shared", "proxy")):
+            raise RuntimeError(f"Disallowed internal import in assembled assist_rewards: {node.module}")
+    return assembled
 
-    paragraphs = [p.strip() for p in cleaned.split("\n\n") if p.strip()]
-    first_lines = [line.strip() for line in paragraphs[0].splitlines() if line.strip()]
-    bullet_lines = [line for line in first_lines[1:] if line.startswith("- ")]
-    closing = " ".join(paragraphs[1:]).strip()
 
-    view = str(ui_view_state.get("rewards_view") or "")
-    if view not in ("nearby", "itinerary"):
-        raise RuntimeError(f"Unsupported rewards_view {view!r} for bulleted rewards reply")
-
-    raw_ids = [str(mid) for mid in (ui_view_state.get("rewards_merchant_ids") or [])]
-    presented_ids = raw_ids[:4] if view == "nearby" else raw_ids
-    if not bullet_lines or len(bullet_lines) != len(presented_ids):
-        raise RuntimeError(
-            f"Rewards voice renderer list/count mismatch for view={view!r}: "
-            f"{len(bullet_lines)} bullet line(s) vs {len(presented_ids)} presented merchant ID(s)"
-        )
-
-    merchants_by_id = {str(m["id"]): m for m in ctrl_ns["_REWARDS_MERCHANTS"]}
-    items = ui_view_state.get("rewards_items") or {}
-    presented: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    for mid in presented_ids:
-        if mid not in merchants_by_id:
-            raise RuntimeError(f"Presented merchant ID {mid!r} missing from catalogue")
-        if mid not in items or not isinstance(items[mid], dict):
-            raise RuntimeError(
-                f"Presented merchant ID {mid!r} missing from ui_view_state.rewards_items"
-            )
-        presented.append((merchants_by_id[mid], items[mid]))
-
-    has_sources = bool(ui_view_state.get("maps_sources"))
-    maps_disc = str(ctrl_ns["_maps_disclosure"](has_sources)).strip()
-    r_state = rewards_state or {}
-    day_pref = str(
-        (
-            r_state.get("last_itinerary_day_pref")
-            if view == "itinerary"
-            else r_state.get("confirmed_day_preference")
-        )
-        or r_state.get("confirmed_day_preference")
-        or ""
+def _sync_rewards_instruction_examples(raw_instruction: str, catalog_mode: str) -> str:
+    """Splice the static catalog_mode-matched <examples> file into rewards_agent/instruction.txt."""
+    examples_path = (
+        REWARDS_SAMPLE_EXAMPLES_PATH
+        if catalog_mode == "sample_demo"
+        else REWARDS_PILOT_EXAMPLES_PATH
     )
-    day_label = str(ctrl_ns["_resolve_target_day"](day_pref)[2])
-
-    if view == "nearby":
-        return _render_nearby_voice_reply(
-            presented=presented,
-            ui_view_state=ui_view_state,
-            day_label=day_label,
-            closing=closing,
-            has_sources=has_sources,
-            maps_disc=maps_disc,
-            ctrl_ns=ctrl_ns,
-        )
-    return _render_itinerary_voice_reply(
-        presented=presented,
-        ui_view_state=ui_view_state,
-        day_label=day_label,
-        closing=closing,
-        has_sources=has_sources,
-        maps_disc=maps_disc,
-        ctrl_ns=ctrl_ns,
-    )
-
-
-def _sync_rewards_instruction_examples(
-    raw_instruction: str,
-    rewards_ctrl_src: str,
-    maps_fake_src: str,
-    personas: dict[str, dict[str, Any]],
-) -> str:
-    """Replay every EXAMPLE block statefully with independent structural delimiter validation."""
-    chloe_snap = personas["chloe"]
-    examples_start = raw_instruction.find("<examples>")
-    examples_end = raw_instruction.find("</examples>")
-    if examples_start == -1 or examples_end == -1 or examples_end <= examples_start:
+    if not examples_path.is_file():
+        raise FileNotFoundError(f"Missing rewards prompt examples file: {examples_path}")
+    examples_body = examples_path.read_text(encoding="utf-8").strip()
+    start = raw_instruction.find("<examples>")
+    end = raw_instruction.find("</examples>")
+    if start == -1 or end == -1 or end <= start:
         raise RuntimeError(
             f"Missing <examples>...</examples> block in {REWARDS_INSTRUCTION_PATH}"
         )
-    examples_region = raw_instruction[examples_start:examples_end]
-    header_count = len(re.findall(r"(?m)^EXAMPLE \d+:", examples_region))
-    begin_count = len(re.findall(r"(?m)^Begin example\s*$", examples_region))
-    end_count = len(re.findall(r"(?m)^End example\s*$", examples_region))
-    if header_count < 1 or not (header_count == begin_count == end_count):
-        raise RuntimeError(
-            f"Unbalanced EXAMPLE delimiters in {REWARDS_INSTRUCTION_PATH}: "
-            f"headers={header_count}, begins={begin_count}, ends={end_count}"
-        )
-
-    total_examples = 0
-
-    def _replace_section(sec_match: re.Match[str]) -> str:
-        nonlocal total_examples
-        total_examples += 1
-        body = sec_match.group("body")
-        if (
-            re.search(r"(?m)^EXAMPLE \d+:", body)
-            or re.search(r"(?m)^Begin example\s*$", body)
-            or re.search(r"(?m)^End example\s*$", body)
-        ):
-            raise RuntimeError(
-                f"Crossed or nested EXAMPLE delimiter detected inside example {total_examples} "
-                f"of {REWARDS_INSTRUCTION_PATH}"
-            )
-        user_turns = len(re.findall(r"(?m)^\[user\]\s*$", body))
-        tool_code_blocks = len(re.findall(r"(?m)^```tool_code\s*$", body))
-        tool_output_blocks = len(re.findall(r"(?m)^```tool_outputs\s*$", body))
-        if user_turns < 1 or not (user_turns == tool_code_blocks == tool_output_blocks):
-            raise RuntimeError(
-                f"Turn structure mismatch in example {total_examples} of {REWARDS_INSTRUCTION_PATH}: "
-                f"users={user_turns}, tool_code={tool_code_blocks}, tool_outputs={tool_output_blocks}"
-            )
-        runner, state, ctrl_ns = _build_in_memory_rewards_runtime(
-            rewards_ctrl_src, maps_fake_src, chloe_snap
-        )
-
-        def _replace_turn(turn_match: re.Match[str]) -> str:
-            kwargs = _parse_assist_rewards_kwargs(turn_match.group("args"))
-            prev_ui = state.get("ui_view_state")
-            prev_seq = int(prev_ui.get("seq") or 0) if isinstance(prev_ui, dict) else 0
-            out = runner(**kwargs)
-            cur_ui = state.get("ui_view_state")
-            cur_seq = int(cur_ui.get("seq") or 0) if isinstance(cur_ui, dict) else 0
-            json_line = json.dumps(out, ensure_ascii=False)
-            voice_reply = _render_rewards_voice_reply(
-                out["agent_action"],
-                ui_view_state=cur_ui if isinstance(cur_ui, dict) else None,
-                ui_updated=(cur_seq > prev_seq),
-                rewards_state=state.get("rewards_state")
-                if isinstance(state.get("rewards_state"), dict)
-                else None,
-                ctrl_ns=ctrl_ns,
-            )
-            text_reply = out["agent_action"]
-            modality_block = (
-                "{@startModalityVOICE}\n"
-                f"{voice_reply}\n"
-                "{@endModalityVOICE}\n"
-                "{@startModalityTEXT}\n"
-                f"{text_reply}\n"
-                "{@endModalityTEXT}"
-            )
-            return (
-                f"{turn_match.group(1)}{json_line}{turn_match.group(4)}{modality_block}"
-            )
-
-        updated_body, replaced_turns = _REWARDS_EXAMPLE_TURN_RE.subn(
-            _replace_turn, body
-        )
-        if replaced_turns != user_turns:
-            raise RuntimeError(
-                f"Turn-count mismatch in example {total_examples} of {REWARDS_INSTRUCTION_PATH}: "
-                f"replaced {replaced_turns}, expected {user_turns}"
-            )
-        return f"{sec_match.group(1)}{updated_body}{sec_match.group(3)}"
-
-    updated_region, section_count = _REWARDS_EXAMPLE_SECTION_RE.subn(
-        _replace_section, examples_region
-    )
-    if section_count != header_count:
-        raise RuntimeError(
-            f"Example section count mismatch in {REWARDS_INSTRUCTION_PATH}: "
-            f"matched {section_count}, expected {header_count}"
-        )
-    return (
-        raw_instruction[:examples_start]
-        + updated_region
-        + raw_instruction[examples_end:]
-    )
-
-
-_DIAG_CONTEXT_RE = re.compile(r"\s*\[Diagnosis context:.*\]\s*$", re.DOTALL)
-_STANDARD_COMMON_SESSION_KEYS = frozenset(
-    {"persona_id", "first_name", "demo_date", "time_of_day", "customer_snapshot"}
-)
-
-
-def _find_yaml_mapping_value(node: yaml.MappingNode, key: str) -> yaml.Node | None:
-    """Return the child node for an exact scalar key in a PyYAML MappingNode."""
-    for key_node, val_node in node.value:
-        if isinstance(key_node, yaml.ScalarNode) and key_node.value == key:
-            return val_node
-    return None
-
-
-def _select_turn_agent_scalar_node(
-    turn_node: yaml.Node,
-    conv_idx: int,
-    turn_idx: int,
-    raw_text: str,
-) -> tuple[yaml.ScalarNode, int | None]:
-    """Locate the exact spoken reply ScalarNode for a turn's ``agent`` field."""
-    if not isinstance(turn_node, yaml.MappingNode):
-        raise RuntimeError(
-            f"Unsupported turn node in conversation {conv_idx + 1}, turn {turn_idx + 1}"
-        )
-    agent_node = _find_yaml_mapping_value(turn_node, "agent")
-    if agent_node is None:
-        raise RuntimeError(
-            f"Missing agent field in conversation {conv_idx + 1}, turn {turn_idx + 1}"
-        )
-    if isinstance(agent_node, yaml.ScalarNode):
-        target_node = agent_node
-        seq_idx: int | None = None
-    elif isinstance(agent_node, yaml.SequenceNode):
-        spoken_entries = [
-            (idx, item)
-            for idx, item in enumerate(agent_node.value)
-            if not (isinstance(item, yaml.ScalarNode) and item.value == "# silent")
-        ]
-        if len(spoken_entries) != 1 or not isinstance(spoken_entries[0][1], yaml.ScalarNode):
-            raise RuntimeError(
-                f"Unsupported multi-segment agent layout in conversation {conv_idx + 1}, "
-                f"turn {turn_idx + 1}: expected exactly one spoken scalar reply"
-            )
-        seq_idx, target_node = spoken_entries[0]
-    else:
-        raise RuntimeError(
-            f"Unsupported agent YAML node type {type(agent_node).__name__} in "
-            f"conversation {conv_idx + 1}, turn {turn_idx + 1}"
-        )
-
-    if target_node.style in ("|", ">"):
-        raise RuntimeError(
-            f"Unsupported block-scalar agent style {target_node.style!r} in "
-            f"conversation {conv_idx + 1}, turn {turn_idx + 1}; use a quoted YAML string"
-        )
-    start = target_node.start_mark.index
-    end = target_node.end_mark.index
-    if target_node.style is None and "\n" in raw_text[start:end]:
-        raise RuntimeError(
-            f"Unsupported multiline plain agent scalar in conversation {conv_idx + 1}, "
-            f"turn {turn_idx + 1}; use a quoted YAML string"
-        )
-    return target_node, seq_idx
-
-
-def _sync_rewards_golden_yaml(
-    raw_text: str,
-    rewards_ctrl_src: str,
-    maps_fake_src: str,
-    personas: dict[str, dict[str, Any]],
-) -> str:
-    """Replay assist_rewards turns in rewards_journeys.yaml and sync expected agent strings."""
-    for event in yaml.parse(raw_text):
-        if isinstance(event, yaml.AliasEvent):
-            raise RuntimeError(
-                "Unsupported YAML alias in rewards golden file; expand aliases explicitly"
-            )
-        if isinstance(event, yaml.NodeEvent) and event.anchor is not None:
-            raise RuntimeError(
-                "Unsupported YAML anchor in rewards golden file; remove anchors before sync"
-            )
-
-    loaded = yaml.safe_load(raw_text)
-    root_node = yaml.compose(raw_text)
-    if not isinstance(root_node, yaml.MappingNode):
-        raise RuntimeError("Rewards golden YAML root must be a mapping")
-    convs_node = _find_yaml_mapping_value(root_node, "conversations")
-    if not isinstance(convs_node, yaml.SequenceNode):
-        raise RuntimeError("Rewards golden YAML must contain a conversations sequence")
-
-    common = loaded["common_session_parameters"]
-    pid = str(common["persona_id"])
-    persona_snap = personas[pid]
-    conversations = loaded.get("conversations") or []
-    if len(convs_node.value) != len(conversations):
-        raise RuntimeError("Conversations AST length mismatch during rewards golden sync")
-
-    span_edits: list[tuple[int, int, str]] = []
-    expected_loaded = copy.deepcopy(loaded)
-    seen_node_ids: set[int] = set()
-
-    for conv_idx, (conv, conv_node) in enumerate(
-        zip(conversations, convs_node.value, strict=True)
-    ):
-        if not isinstance(conv_node, yaml.MappingNode):
-            raise RuntimeError(f"Conversation {conv_idx + 1} must be a YAML mapping")
-        turns_node = _find_yaml_mapping_value(conv_node, "turns")
-        turns = conv.get("turns") or []
-        if not isinstance(turns_node, yaml.SequenceNode) or len(turns_node.value) != len(turns):
-            raise RuntimeError(f"Conversation {conv_idx + 1} turns AST mismatch")
-
-        runner, state = _build_in_memory_rewards_runner(
-            rewards_ctrl_src,
-            maps_fake_src,
-            persona_snap,
-            persona_id=pid,
-            demo_date=str(common.get("demo_date") or "2026-11-24"),
-            time_of_day=str(common.get("time_of_day") or "afternoon"),
-        )
-        for k, v in common.items():
-            if k not in _STANDARD_COMMON_SESSION_KEYS:
-                state[k] = json.loads(json.dumps(v))
-        conv_sp = conv.get("session_parameters") or {}
-        for k, v in conv_sp.items():
-            state[k] = json.loads(json.dumps(v))
-
-        for turn_idx, (turn, turn_node) in enumerate(
-            zip(turns, turns_node.value, strict=True)
-        ):
-            for k, v in (turn.get("variables") or {}).items():
-                state[k] = json.loads(json.dumps(v))
-            last_rewards_reply: str | None = None
-            for tc in turn.get("tool_calls") or []:
-                action = tc.get("action")
-                if action != "assist_rewards":
-                    continue
-                call_kwargs = {
-                    k: ("" if isinstance(v, dict) and "$matchType" in v else v)
-                    for k, v in (tc.get("args") or {}).items()
-                }
-                if call_kwargs.get("switch_intent"):
-                    continue
-                out = runner(**call_kwargs)
-                last_rewards_reply = _DIAG_CONTEXT_RE.sub("", out["agent_action"]).strip()
-            if last_rewards_reply is None:
-                continue
-
-            target_node, seq_idx = _select_turn_agent_scalar_node(
-                turn_node, conv_idx, turn_idx, raw_text
-            )
-            if id(target_node) in seen_node_ids:
-                raise RuntimeError("Duplicate YAML node reference detected during sync")
-            seen_node_ids.add(id(target_node))
-            span_edits.append(
-                (
-                    target_node.start_mark.index,
-                    target_node.end_mark.index,
-                    json.dumps(last_rewards_reply, ensure_ascii=False),
-                )
-            )
-            exp_turn = expected_loaded["conversations"][conv_idx]["turns"][turn_idx]
-            if seq_idx is None:
-                exp_turn["agent"] = last_rewards_reply
-            else:
-                exp_turn["agent"][seq_idx] = last_rewards_reply
-
-    if not span_edits:
-        return raw_text
-
-    ordered_edits = sorted(span_edits, key=lambda item: item[0], reverse=True)
-    prev_start: int | None = None
-    for start, end, _ in ordered_edits:
-        if start < 0 or end < start or (prev_start is not None and end > prev_start):
-            raise RuntimeError("Overlapping or invalid YAML source spans during sync")
-        prev_start = start
-
-    updated = raw_text
-    for start, end, replacement in ordered_edits:
-        updated = updated[:start] + replacement + updated[end:]
-
-    verified = yaml.safe_load(updated)
-    if verified != expected_loaded:
-        raise RuntimeError(
-            "Post-sync YAML verification failed: edits modified fields outside intended turn agent replies"
-        )
-    return updated
+    end_after = end + len("</examples>")
+    replacement = f"<examples>\n{examples_body}\n</examples>"
+    return raw_instruction[:start] + replacement + raw_instruction[end_after:]
 
 
 def _yaml_scalar(value: Any) -> str:
@@ -1237,7 +689,7 @@ def load_personas() -> dict[str, dict[str, Any]]:
 
 
 def sync_all(write: bool) -> list[str]:
-    """Compare or write all synced callbacks, controllers, and eval YAMLs, returning drifted paths."""
+    """Compare or write all synced callbacks, controllers, prompts, and eval snapshots."""
     drifted: list[str] = []
 
     for src_name, rel_dest in CALLBACK_TARGETS:
@@ -1256,79 +708,46 @@ def sync_all(write: bool) -> list[str]:
 
     if not CONTROLLER_COMMON_PATH.is_file():
         raise FileNotFoundError(f"Missing canonical controller common: {CONTROLLER_COMMON_PATH}")
-    common_block = _extract_marked_block(
-        CONTROLLER_COMMON_PATH.read_text(encoding="utf-8"),
-        COMMON_BEGIN,
-        COMMON_END,
-        str(CONTROLLER_COMMON_PATH),
-    )
-    if not POLYLINE_UTILS_PATH.is_file():
-        raise FileNotFoundError(f"Missing canonical polyline utils: {POLYLINE_UTILS_PATH}")
-    polyline_block = _extract_marked_block(
-        POLYLINE_UTILS_PATH.read_text(encoding="utf-8"),
-        POLYLINE_BEGIN,
-        POLYLINE_END,
-        str(POLYLINE_UTILS_PATH),
+    common_groups = parse_controller_common_groups(
+        CONTROLLER_COMMON_PATH.read_text(encoding="utf-8")
     )
     hosts_block = _render_official_help_hosts_block()
-    rewards_block = _render_rewards_merchants_block()
+    rewards_payload = _load_rewards_merchants_payload()
+    catalog_mode = str(rewards_payload["catalog_mode"])
+    rewards_block = _render_rewards_merchants_block(rewards_payload)
 
-    rewards_ctrl_src = ""
     for ctrl_name in CONTROLLER_NAMES:
         ctrl_path = BUNDLE_TOOLS_DIR / ctrl_name / "python_function" / "python_code.py"
-        if not ctrl_path.is_file():
-            raise FileNotFoundError(f"Missing controller file: {ctrl_path}")
-        original_ctrl = ctrl_path.read_text(encoding="utf-8")
-        updated_ctrl = _replace_marked_block(
-            original_ctrl,
-            COMMON_BEGIN,
-            COMMON_END,
-            common_block,
-            str(ctrl_path),
-        )
-        if ctrl_name == "assist_everyday_banking":
-            updated_ctrl = _replace_marked_block(
-                updated_ctrl,
-                HOSTS_BEGIN,
-                HOSTS_END,
-                hosts_block,
-                str(ctrl_path),
-            )
         if ctrl_name == "assist_rewards":
-            updated_ctrl = _replace_marked_block(
-                updated_ctrl,
-                REWARDS_BEGIN,
-                REWARDS_END,
-                rewards_block,
-                str(ctrl_path),
+            original_ctrl = ctrl_path.read_text(encoding="utf-8") if ctrl_path.is_file() else ""
+            updated_ctrl = assemble_assist_rewards(common_groups, rewards_block)
+        else:
+            if not ctrl_path.is_file():
+                raise FileNotFoundError(f"Missing controller file: {ctrl_path}")
+            original_ctrl = ctrl_path.read_text(encoding="utf-8")
+            ctrl_common = render_controller_common_block(
+                common_groups, CONTROLLER_COMMON_GROUPS[ctrl_name]
             )
             updated_ctrl = _replace_marked_block(
-                updated_ctrl,
-                POLYLINE_BEGIN,
-                POLYLINE_END,
-                polyline_block,
+                original_ctrl,
+                COMMON_BEGIN,
+                COMMON_END,
+                ctrl_common,
                 str(ctrl_path),
             )
-            rewards_ctrl_src = updated_ctrl
+            if ctrl_name == "assist_everyday_banking":
+                updated_ctrl = _replace_marked_block(
+                    updated_ctrl,
+                    HOSTS_BEGIN,
+                    HOSTS_END,
+                    hosts_block,
+                    str(ctrl_path),
+                )
         if updated_ctrl != original_ctrl:
             drifted.append(str(ctrl_path.relative_to(CLOUDBANK_DIR)))
             if write:
+                ctrl_path.parent.mkdir(parents=True, exist_ok=True)
                 ctrl_path.write_text(updated_ctrl, encoding="utf-8")
-
-    if not MAPS_STATIC_URL_PATH.is_file():
-        raise FileNotFoundError(f"Missing Maps Static URL builder: {MAPS_STATIC_URL_PATH}")
-    original_static = MAPS_STATIC_URL_PATH.read_text(encoding="utf-8")
-    updated_static = _replace_marked_block(
-        original_static,
-        POLYLINE_BEGIN,
-        POLYLINE_END,
-        polyline_block,
-        str(MAPS_STATIC_URL_PATH),
-    )
-    if updated_static != original_static:
-        drifted.append(str(MAPS_STATIC_URL_PATH.relative_to(CLOUDBANK_DIR)))
-        if write:
-            MAPS_STATIC_URL_PATH.write_text(updated_static, encoding="utf-8")
 
     if not MAPS_FAKE_CODE_PATH.is_file():
         raise FileNotFoundError(f"Missing Maps fake code: {MAPS_FAKE_CODE_PATH}")
@@ -1345,31 +764,23 @@ def sync_all(write: bool) -> list[str]:
         if write:
             MAPS_FAKE_CODE_PATH.write_text(updated_fake, encoding="utf-8")
 
-    personas = load_personas()
-
     if not REWARDS_INSTRUCTION_PATH.is_file():
         raise FileNotFoundError(f"Missing rewards instruction: {REWARDS_INSTRUCTION_PATH}")
     original_rew_inst = REWARDS_INSTRUCTION_PATH.read_text(encoding="utf-8")
     expected_rew_inst = _sync_rewards_instruction_examples(
-        original_rew_inst,
-        rewards_ctrl_src,
-        updated_fake,
-        personas,
+        original_rew_inst, catalog_mode
     )
     if expected_rew_inst != original_rew_inst:
         drifted.append(str(REWARDS_INSTRUCTION_PATH.relative_to(CLOUDBANK_DIR)))
         if write:
             REWARDS_INSTRUCTION_PATH.write_text(expected_rew_inst, encoding="utf-8")
 
+    personas = load_personas()
     for golden_path in sorted(GOLDENS_DIR.glob("*.yaml")):
         original = golden_path.read_text(encoding="utf-8")
         expected = _rewrite_yaml_session_blocks(
             original, "common_session_parameters", personas
         )
-        if golden_path == REWARDS_GOLDEN_PATH:
-            expected = _sync_rewards_golden_yaml(
-                expected, rewards_ctrl_src, updated_fake, personas
-            )
         if original != expected:
             drifted.append(str(golden_path.relative_to(CLOUDBANK_DIR)))
             if write:
@@ -1392,18 +803,18 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser for sync_shared.py."""
     parser = argparse.ArgumentParser(
         prog="sync_shared.py",
-        description="Synchronize canonical callbacks, controller helpers, and persona fixtures into the CXAS bundle and evals.",
+        description="Synchronize canonical callbacks, controller helpers, rewards modules, and persona fixtures.",
     )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument(
         "--check",
         action="store_true",
-        help="Verify all callbacks, controller blocks, and eval YAML snapshots match canonical sources.",
+        help="Verify all callbacks, controller blocks, prompts, and eval snapshots match canonical sources.",
     )
     mode.add_argument(
         "--write",
         action="store_true",
-        help="Write canonical callbacks, controller blocks, and persona snapshots into bundle and eval files.",
+        help="Write canonical callbacks, controller blocks, prompts, and persona snapshots into bundle and eval files.",
     )
     return parser
 

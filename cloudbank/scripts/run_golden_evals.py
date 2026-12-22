@@ -37,9 +37,11 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gecx_workspace import (  # noqa: E402
+    DEFAULT_CATALOG_MODE,
     Workspace,
     add_config_argument,
     load_workspace,
+    resolve_catalog_mode,
 )
 from manage_app import (  # noqa: E402
     ensure_no_active_runs,
@@ -66,6 +68,96 @@ _ACTIVE_RUN_STATES = frozenset(
     {"QUEUED", "RUNNING", "EVALUATION_RUN_STATE_UNSPECIFIED"}
 )
 _TERMINAL_RUN_STATES = frozenset({"COMPLETED", "ERROR", "CANCELLED"})
+_SAMPLE_DEMO_ONLY_TAG = "sample_demo_only"
+_DEFAULT_CATALOG_MODE = DEFAULT_CATALOG_MODE
+
+
+def active_catalog_mode(
+    goldens_dir: Path | None = None,
+    app_dir: Path | None = None,
+    *,
+    workspace_root: Path | None = None,
+) -> str:
+    """Resolve active rewards catalog_mode strictly from the configured app workspace."""
+    return resolve_catalog_mode(
+        app_dir=app_dir,
+        workspace_root=workspace_root,
+        evals_dir=goldens_dir,
+    )
+
+
+def _has_sample_demo_only_tag(tags: Any) -> bool:
+    """Return True when tags include the sample_demo_only marker."""
+    return isinstance(tags, list) and any(
+        isinstance(t, str) and t.strip() == _SAMPLE_DEMO_ONLY_TAG for t in tags
+    )
+
+
+def excluded_sample_demo_golden_names(
+    goldens_dir: Path,
+    *,
+    app_dir: Path | None = None,
+    workspace_root: Path | None = None,
+    include_sample_demo: bool = False,
+    catalog_mode: str | None = None,
+) -> set[str]:
+    """Return golden conversation names excluded because catalog_mode != sample_demo."""
+    mode = catalog_mode or active_catalog_mode(
+        goldens_dir=goldens_dir, app_dir=app_dir, workspace_root=workspace_root
+    )
+    if include_sample_demo or mode == _DEFAULT_CATALOG_MODE:
+        return set()
+    gdir = Path(goldens_dir)
+    excluded: set[str] = set()
+    for gf in sorted(gdir.glob("*.yaml")):
+        raw_text = gf.read_text(encoding="utf-8")
+        if not raw_text.strip():
+            continue
+        data = yaml.safe_load(raw_text)
+        if not isinstance(data, dict):
+            continue
+        for conv in data.get("conversations") or []:
+            if isinstance(conv, dict) and _has_sample_demo_only_tag(conv.get("tags")):
+                name = str(conv.get("conversation") or "").strip()
+                if name:
+                    excluded.add(name)
+    return excluded
+
+
+def active_golden_prefixes(
+    ws: Workspace,
+    *,
+    include_sample_demo: bool = False,
+    catalog_mode: str | None = None,
+) -> list[str]:
+    """Return default journey prefixes excluding any prefix backed solely by excluded sample_demo goldens."""
+    configured = golden_prefixes(ws)
+    excluded = excluded_sample_demo_golden_names(
+        ws.goldens_dir,
+        app_dir=ws.app_dir,
+        workspace_root=ws.root,
+        include_sample_demo=include_sample_demo,
+        catalog_mode=catalog_mode,
+    )
+    if not excluded:
+        return configured
+
+    manifest = preflight_goldens(
+        ws.goldens_dir,
+        app_dir=ws.app_dir,
+        workspace_root=ws.root,
+        include_sample_demo=include_sample_demo,
+        catalog_mode=catalog_mode,
+    )
+    active_names = [name for _, names in manifest for name in names]
+    filtered = [
+        prefix
+        for prefix in configured
+        if not prefix
+        or any(name.startswith(prefix) for name in active_names)
+        or not any(name.startswith(prefix) for name in excluded)
+    ]
+    return filtered or configured
 
 
 def _resolve_tool_resource(eval_utils: Any, action: str) -> str:
@@ -415,11 +507,39 @@ def _validate_compiled_eval_payload(
         ) from exc
 
 
+def _filter_compiled_by_names(
+    compiled: list[dict[str, Any]],
+    expected_names: list[str],
+    source_name: str,
+) -> list[dict[str, Any]]:
+    """Select compiled evaluations strictly matching expected_names in order."""
+    expected_set = set(expected_names)
+    selected = [
+        ev
+        for ev in compiled
+        if str(ev.get("displayName") or "").strip() in expected_set
+    ]
+    if len(selected) != len(expected_names):
+        raise ValueError(
+            f"{source_name}: compiled {len(selected)} active evaluation(s) matching "
+            f"{expected_names!r}, expected {len(expected_names)}."
+        )
+    return selected
+
+
 def preflight_goldens(
     goldens_dir: Path,
     app_dir: Path | None = None,
+    *,
+    workspace_root: Path | None = None,
+    include_sample_demo: bool = False,
+    catalog_mode: str | None = None,
 ) -> list[tuple[Path, list[str]]]:
-    """Strictly validate and offline-compile every golden YAML file with zero remote RPCs.
+    """Strictly validate and offline-compile every active golden YAML file with zero remote RPCs.
+
+    When ``catalog_mode != "sample_demo"`` (unless ``include_sample_demo=True``),
+    conversations tagged ``sample_demo_only`` are filtered out per conversation
+    while still syntax- and schema-validating every conversation in the file.
 
     Returns ``[(file_path, [display_name, ...]), ...]`` in deterministic order.
     """
@@ -428,9 +548,15 @@ def preflight_goldens(
     if not golden_files:
         raise ValueError(f"No golden YAML files found in '{gdir}'.")
 
+    mode = catalog_mode or active_catalog_mode(
+        goldens_dir=gdir, app_dir=app_dir, workspace_root=workspace_root
+    )
+    skip_sample_demo = mode != _DEFAULT_CATALOG_MODE and not include_sample_demo
+
     offline_eu = _offline_eval_utils(app_dir=app_dir)
     seen_names: dict[str, str] = {}
     manifest: list[tuple[Path, list[str]]] = []
+    skipped_count = 0
 
     for gf in golden_files:
         raw_text = gf.read_text(encoding="utf-8")
@@ -449,7 +575,7 @@ def preflight_goldens(
                 f"{gf.name}: expected a non-empty 'conversations' list."
             )
 
-        expected_names: list[str] = []
+        active_names: list[str] = []
         for idx, conv in enumerate(conversations, start=1):
             if not isinstance(conv, dict):
                 raise ValueError(f"{gf.name}: conversation #{idx} must be a mapping.")
@@ -483,24 +609,43 @@ def preflight_goldens(
                         f"{gf.name} ({name}) turn {turn_idx}: must declare at least one "
                         "tool_calls entry or non-silent agent expectation."
                     )
-            expected_names.append(name)
+            if skip_sample_demo and _has_sample_demo_only_tag(conv.get("tags")):
+                skipped_count += 1
+                continue
+            active_names.append(name)
+
+        if not active_names:
+            logger.info(
+                "Skipping %s (all conversations tagged %s under catalog_mode=%s).",
+                gf.name,
+                _SAMPLE_DEMO_ONLY_TAG,
+                mode,
+            )
+            continue
 
         compiled = offline_eu.load_golden_evals_from_yaml(str(gf))
-        if len(compiled) != len(expected_names):
-            raise ValueError(
-                f"{gf.name}: offline EvalUtils compiled {len(compiled)} evaluation(s), "
-                f"expected {len(expected_names)}."
-            )
-        for eval_dict, expected_name in zip(compiled, expected_names, strict=True):
+        active_compiled = _filter_compiled_by_names(compiled, active_names, gf.name)
+        for eval_dict, expected_name in zip(active_compiled, active_names, strict=True):
             _validate_compiled_eval_payload(eval_dict, expected_name, gf.name)
 
-        manifest.append((gf, expected_names))
+        manifest.append((gf, active_names))
+
+    if not manifest:
+        raise ValueError(
+            f"No active golden evaluations remained in '{gdir}' under catalog_mode={mode!r}."
+        )
 
     total = sum(len(names) for _, names in manifest)
+    skipped_note = (
+        f" (skipped {skipped_count} {_SAMPLE_DEMO_ONLY_TAG} conversation(s) for catalog_mode={mode})"
+        if skipped_count
+        else ""
+    )
     logger.info(
-        "Preflight verified %d golden evaluation(s) across %d YAML file(s) with zero RPCs.",
+        "Preflight verified %d golden evaluation(s) across %d YAML file(s) with zero RPCs%s.",
         total,
         len(manifest),
+        skipped_note,
     )
     return manifest
 
@@ -602,16 +747,25 @@ def sync_evals(
     goldens_dir: Path,
     app_dir: Path | None = None,
     *,
+    workspace_root: Path | None = None,
     assume_yes: bool = False,
     replace_all: bool = False,
     force_active_runs: bool = False,
     prod_app_resource: str | None = None,
+    include_sample_demo: bool = False,
+    catalog_mode: str | None = None,
 ) -> None:
     """Preflight, live-bind, scope-replace, upload, and verify managed golden evaluations."""
     logger.info("==> Synchronizing golden evaluations to %s...", app_resource)
 
     # 1. Zero-RPC offline preflight before any remote call.
-    manifest = preflight_goldens(goldens_dir, app_dir=app_dir)
+    manifest = preflight_goldens(
+        goldens_dir,
+        app_dir=app_dir,
+        workspace_root=workspace_root,
+        include_sample_demo=include_sample_demo,
+        catalog_mode=catalog_mode,
+    )
     managed_order = [name for _, names in manifest for name in names]
     managed_names = set(managed_order)
 
@@ -630,12 +784,8 @@ def sync_evals(
     bound_evals: list[dict[str, Any]] = []
     for gf, expected_names in manifest:
         loaded = live_eval_utils.load_golden_evals_from_yaml(str(gf))
-        if len(loaded) != len(expected_names):
-            raise RuntimeError(
-                f"{gf.name}: live EvalUtils bound {len(loaded)} evaluation(s), "
-                f"expected {len(expected_names)}."
-            )
-        for eval_dict, expected_name in zip(loaded, expected_names, strict=True):
+        active_loaded = _filter_compiled_by_names(loaded, expected_names, gf.name)
+        for eval_dict, expected_name in zip(active_loaded, expected_names, strict=True):
             _validate_compiled_eval_payload(eval_dict, expected_name, gf.name)
             bound_evals.append(eval_dict)
 
@@ -811,13 +961,21 @@ def print_failure_diagnostics(
     )
 
 
-def resolve_evaluations_by_prefix(app_resource: str, prefix: str) -> list[str]:
-    """Lists resource names of golden evaluations whose display name starts with prefix."""
+def resolve_evaluations_by_prefix(
+    app_resource: str,
+    prefix: str,
+    *,
+    excluded_names: set[str] | None = None,
+) -> list[str]:
+    """Lists resource names of active golden evaluations whose display name starts with prefix."""
     eval_client = evaluations_client(app_resource)
+    skip = excluded_names or set()
     return [
         ev.name
         for ev in eval_client.list_evaluations(app_name=app_resource)
-        if is_golden_evaluation(ev) and ev.display_name.startswith(prefix)
+        if is_golden_evaluation(ev)
+        and ev.display_name.startswith(prefix)
+        and ev.display_name not in skip
     ]
 
 
@@ -1225,6 +1383,7 @@ def evaluate_prefix(
     app_version: str | None = None,
     *,
     retry_failed: bool = False,
+    excluded_names: set[str] | None = None,
 ) -> PrefixOutcome:
     """Execute live evaluation for a single prefix, reporting first-pass results honestly."""
     if tool_call_behaviour not in TOOL_CALL_BEHAVIOURS:
@@ -1240,7 +1399,13 @@ def evaluate_prefix(
     )
     started = time.monotonic()
     try:
-        evaluation_names = resolve_evaluations_by_prefix(app_resource, prefix)
+        evaluation_names = (
+            resolve_evaluations_by_prefix(
+                app_resource, prefix, excluded_names=excluded_names
+            )
+            if excluded_names
+            else resolve_evaluations_by_prefix(app_resource, prefix)
+        )
     except Exception as e:
         logger.error(
             "   ❌ Could not list evaluations on %s: %s", app_resource, e
@@ -1346,15 +1511,18 @@ def _run_pass(
     app_version: str | None = None,
     *,
     retry_failed: bool = False,
+    excluded_names: set[str] | None = None,
 ) -> list[PrefixOutcome]:
     """Runs every prefix once; with `stop_on_failure` the first red prefix ends the pass."""
     outcomes = []
     for prefix in prefixes:
+        extra = {"excluded_names": excluded_names} if excluded_names else {}
         outcome = evaluate_prefix(
             app_resource,
             prefix,
             tool_call_behaviour,
             retry_failed=retry_failed,
+            **extra,
             **_version_kw(app_version),
         )
         outcomes.append(outcome)
@@ -1404,6 +1572,7 @@ def run_live_evaluations(
     app_version: str | None = None,
     *,
     retry_failed: bool = False,
+    excluded_names: set[str] | None = None,
 ) -> None:
     """Coordinates running live evaluations across journey prefixes without cancelling other runs."""
     passes: list[list[PrefixOutcome]] = []
@@ -1412,6 +1581,7 @@ def run_live_evaluations(
             logger.info(
                 "==> Evaluation pass %d/%d on %s...", run_idx, runs, app_resource
             )
+        extra = {"excluded_names": excluded_names} if excluded_names else {}
         passes.append(
             _run_pass(
                 app_resource,
@@ -1419,6 +1589,7 @@ def run_live_evaluations(
                 tool_call_behaviour,
                 stop_on_failure=runs == 1,
                 retry_failed=retry_failed,
+                **extra,
                 **_version_kw(app_version),
             )
         )
@@ -1436,9 +1607,10 @@ def run_live_evaluations(
 
 USAGE_LINE = (
     "Usage: python run_golden_evals.py [--config <gecx-config.json>] "
-    "preflight | sync <target> [--yes] [--replace-all] [--force-active-runs] | "
+    "preflight [--include-sample-demo] | "
+    "sync <target> [--yes] [--replace-all] [--force-active-runs] [--include-sample-demo] | "
     "run [target] [FAKE|REAL] [--runs N] [--delay S] [--prefix P ...] "
-    "[--app-version V] [--retry-failed] | cleanup-runs <target> [--yes]"
+    "[--app-version V] [--retry-failed] [--include-sample-demo] | cleanup-runs <target> [--yes]"
 )
 
 
@@ -1464,7 +1636,13 @@ def build_parser() -> argparse.ArgumentParser:
     add_config_argument(parser)
     sub = parser.add_subparsers(dest="action")
 
-    sub.add_parser("preflight", add_help=False, allow_abbrev=False)
+    p_pre = sub.add_parser("preflight", add_help=False, allow_abbrev=False)
+    p_pre.add_argument(
+        "--include-sample-demo",
+        dest="include_sample_demo",
+        action="store_true",
+        default=False,
+    )
 
     for cmd in ("sync", "sync-evals"):
         p_sync = sub.add_parser(cmd, add_help=False, allow_abbrev=False)
@@ -1478,6 +1656,12 @@ def build_parser() -> argparse.ArgumentParser:
         p_sync.add_argument(
             "--force-active-runs",
             dest="force_active_runs",
+            action="store_true",
+            default=False,
+        )
+        p_sync.add_argument(
+            "--include-sample-demo",
+            dest="include_sample_demo",
             action="store_true",
             default=False,
         )
@@ -1503,6 +1687,12 @@ def build_parser() -> argparse.ArgumentParser:
         p_run.add_argument(
             "--retry-failed", dest="retry_failed", action="store_true", default=False
         )
+        p_run.add_argument(
+            "--include-sample-demo",
+            dest="include_sample_demo",
+            action="store_true",
+            default=False,
+        )
 
     p_cleanup = sub.add_parser("cleanup-runs", add_help=False, allow_abbrev=False)
     p_cleanup.add_argument("target")
@@ -1526,7 +1716,12 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(1)
     ws = load_workspace(args.config)
     if args.action == "preflight":
-        preflight_goldens(ws.goldens_dir, app_dir=ws.app_dir)
+        preflight_goldens(
+            ws.goldens_dir,
+            app_dir=ws.app_dir,
+            workspace_root=ws.root,
+            include_sample_demo=bool(args.include_sample_demo),
+        )
         return
 
     app_resource = resolve_app_resource(ws, args.target)
@@ -1535,21 +1730,35 @@ def main(argv: list[str] | None = None) -> None:
             app_resource,
             ws.goldens_dir,
             app_dir=ws.app_dir,
+            workspace_root=ws.root,
             assume_yes=bool(args.assume_yes),
             replace_all=bool(args.replace_all),
             force_active_runs=bool(args.force_active_runs),
             prod_app_resource=ws.prod_app_resource,
+            include_sample_demo=bool(args.include_sample_demo),
         )
     elif args.action == "cleanup-runs":
         cleanup_active_runs(app_resource, assume_yes=bool(args.assume_yes))
     else:
+        include_sample = bool(args.include_sample_demo)
+        excluded = excluded_sample_demo_golden_names(
+            ws.goldens_dir,
+            app_dir=ws.app_dir,
+            workspace_root=ws.root,
+            include_sample_demo=include_sample,
+        )
+        prefixes = args.prefixes or active_golden_prefixes(
+            ws, include_sample_demo=include_sample
+        )
+        extra = {"excluded_names": excluded} if excluded else {}
         run_live_evaluations(
             app_resource,
-            args.prefixes or golden_prefixes(ws),
+            prefixes,
             tool_call_behaviour=args.behaviour,
             runs=args.runs,
             delay_seconds=args.delay,
             retry_failed=bool(args.retry_failed),
+            **extra,
             **_version_kw(args.app_version),
         )
 

@@ -4,15 +4,15 @@ This directory contains the CX Agent Studio (GECX) (`CXAS`) bundle, canonical sh
 
 ## 1. Hub-and-Spoke Agent Topology
 
-`root_agent` is the entry concierge and sole parent in an acyclic 5-agent tree (`S007`). Sub-agents declare `"childAgents": []`, keep `toolsets` detached behind Python controller facades, and omit `modelSettings` so every agent inherits `gemini-composite-v2` (`temperature: 1.0`) and `en-GB-Ces-Podcaster-George` (`instruction: ""`) from `cxas_app/Cloudbank/app.json`, together with voice/text modality-split formatting, content-aware `<prosody rate>` pacing (`105%` / `90%` / `100%`), and `Scope:`-guarded spoken normalization from `global_instruction.txt`.
+`root_agent` is the entry concierge and sole parent in an acyclic 5-agent tree (`S007`). Sub-agents declare `"childAgents": []`, keep `search_help` and `google_maps` detached behind Python controller facades, and omit `modelSettings` so every agent inherits `gemini-composite-v2` (`temperature: 1.0`), `en-GB-Ces-Podcaster-George` (`instruction: ""`), native `errorHandlingSettings` (`FALLBACK_RESPONSE`), and `evaluationSettings` (`NAIVE` / `FAKE` / `FAKE`) from `cxas_app/Cloudbank/app.json`, together with voice/text modality-split formatting, content-aware `<prosody rate>` pacing (`105%` / `90%` / `100%`), and `Scope:`-guarded spoken normalization from `global_instruction.txt`.
 
 ```mermaid
 flowchart LR
     Caller(["Customer (Voice / Text)"]) --> Root["root_agent<br/>(route_banking_intent)"]
-    Root -->|"target_agent = everyday_banking_agent"| Everyday["everyday_banking_agent<br/>(assist_everyday_banking + search_help)"]
+    Root -->|"target_agent = everyday_banking_agent"| Everyday["everyday_banking_agent<br/>(assist_everyday_banking + detached search_help)"]
     Root -->|"target_agent = savings_agent"| Savings["savings_agent<br/>(assist_savings)"]
     Root -->|"target_agent = mortgage_agent"| Mortgage["mortgage_agent<br/>(assist_mortgages)"]
-    Root -->|"target_agent = rewards_agent"| Rewards["rewards_agent<br/>(assist_rewards + google_maps MCP)"]
+    Root -->|"target_agent = rewards_agent"| Rewards["rewards_agent<br/>(assist_rewards + detached google_maps MCP)"]
     Everyday <-->|"switch_intent + handoff_context"| Savings
     Savings <-->|"switch_intent"| Mortgage
     Everyday <-->|"switch_intent"| Mortgage
@@ -23,29 +23,29 @@ flowchart LR
 
 ### Micro-Agent Anatomy
 
-Every agent pairs a concise slot-extraction `instruction.txt` with a single exposed Python controller (sharing pure helpers spliced from `cxas_shared/controller_common.py`) and two byte-identical model callbacks (`10` synced callback files across the `5` agents):
+Every agent pairs a concise slot-extraction `instruction.txt` with a single exposed Python controller (receiving only its declared helper groups from `cxas_shared/controller_common.py`, with `assist_rewards` assembled deterministically from `cxas_shared/rewards/*.py`) and two byte-identical model callbacks (`10` synced callback files across the `5` agents):
 
 ```mermaid
 flowchart TD
-    In["Caller Turn"] --> Pre["before_model_callback: capture_utterance<br/>(hide internal tools, track pass_count, silent transfer, Tier 1 UI)"]
+    In["Caller Turn"] --> Pre["before_model_callback: before_model_guard<br/>(hide internal tools, track pass_count, silent transfer, Tier 1 UI)"]
     Pre --> LLM["gemini-composite-v2<br/>(instruction.txt + global_instruction.txt)"]
     LLM --> Ctrl["Single Exposed Python Controller<br/>(exact integer math + state + ui_view_state)"]
-    Ctrl --> PrePost["Post-Tool capture_utterance<br/>(hide returned controller; emit farewell, transfer, OR Tier 1 partial JSON)"]
+    Ctrl --> PrePost["Post-Tool before_model_guard<br/>(hide returned controller; emit farewell, transfer, OR Tier 1 partial JSON)"]
     PrePost -->|"call_complete == true"| EndOut["Terminal Output<br/>(closing agent_action + optional UI JSON + Part.from_end_session)"]
     PrePost -->|"target_agent != ''"| Dest["Destination Agent<br/>(Part.from_agent_transfer)"]
     PrePost -->|"Same-agent reply"| Speech["Post-Tool Spoken Synthesis"]
-    Speech --> Post["after_model_callback: release_line<br/>(target_agent & call_complete defense-in-depth, strip forbidden calls & Diagnosis/snippets, Tier 2 UI JSON)"]
+    Speech --> Post["after_model_callback: after_model_guard<br/>(strip forbidden calls & Diagnosis/snippets, zero-speech fallback, call_complete defense-in-depth)"]
 ```
 
 ## 2. Agents & Tools Inventory
 
-| Agent Directory | Exposed Controller | Wrapped / Hidden Tools | Responsibility | Silent Route Targets |
+| Agent Directory | Exposed Controller | Detached / Hidden Tools | Responsibility | Silent Route Targets |
 | :--- | :--- | :--- | :--- | :--- |
 | `agents/root_agent/` | `route_banking_intent` | `end_session` | Greeting, `Home`/`Profile` navigation, capability summary, 2-strike unclear recovery, domain classification, farewell. | `everyday_banking_agent`, `savings_agent`, `mortgage_agent`, `rewards_agent` |
-| `agents/everyday_banking_agent/` | `assist_everyday_banking` | `search_help`, `end_session` | Current account balance, 3-month spending, category/vendor drilldown, subscriptions, anomaly check (`yes`/`no`), UK cancellation search + savings redirect offer. | `savings_agent`, `mortgage_agent`, `rewards_agent` |
+| `agents/everyday_banking_agent/` | `assist_everyday_banking` | `search_help` (detached), `end_session` | Current account balance, 3-month spending, category/vendor drilldown, subscriptions, anomaly check (`yes`/`no`), UK cancellation search + savings redirect offer. | `savings_agent`, `mortgage_agent`, `rewards_agent` |
 | `agents/savings_agent/` | `assist_savings` | `end_session` | Savings pot balance, AER vs gross rate, monthly contribution, compound goal projections (consuming `handoff_context.freed_monthly_pence`). | `everyday_banking_agent`, `mortgage_agent`, `rewards_agent` |
 | `agents/mortgage_agent/` | `assist_mortgages` | `end_session` | Mortgage summary, next payment, 10% ERC-free allowance, overpayment amortisation savings, integer-bisection fixed-rate renewals, renter readiness (`accounts.mortgage` omitted). | `everyday_banking_agent`, `savings_agent`, `rewards_agent` |
-| `agents/rewards_agent/` | `assist_rewards` | `google_maps` (`McpToolset`), `end_session` | Conversational 4-stage local rewards discovery (location confirmation, city category selection, multi-category overview, venue details, and full walking-path itineraries with arrival and inter-stop polylines and wall-clock weather), delivering brief spoken summaries with spoken UK hours in voice mode and scannable 12-hour bullet lists verbatim in text mode. | `everyday_banking_agent`, `savings_agent`, `mortgage_agent` |
+| `agents/rewards_agent/` | `assist_rewards` | `google_maps` (detached `McpToolset`), `end_session` | Conversational 4-stage local rewards discovery (location confirmation, city category selection, multi-category overview, venue details, and full walking-path itineraries with arrival and inter-stop polylines and wall-clock weather), emitting concise British English prose directly with optional validated `pronunciation_hint` notes for voice delivery. | `everyday_banking_agent`, `savings_agent`, `mortgage_agent` |
 
 See [`docs/tools/README.md`](../docs/tools/README.md) for function-symbol specifications of all five Python controllers.
 
@@ -55,14 +55,14 @@ See [`docs/tools/README.md`](../docs/tools/README.md) for function-symbol specif
 sequenceDiagram
     participant U as Browser (ConciergePanel)
     participant P as FastAPI Bidi Proxy
-    participant B as capture_utterance (before_model)
+    participant B as before_model_guard (before_model)
     participant M as gemini-composite-v2
     participant T as Python Controller
-    participant A as release_line (after_model)
+    participant A as after_model_guard (after_model)
 
     U->>P: Audio (16 kHz PCM) or ClientText
     P->>B: BidiRunSession input
-    B->>M: Hide end_session / transfer_to_agent / search_help
+    B->>M: Hide end_session / transfer_to_agent
     M->>T: Call controller(slot_args)
     T-->>B: Update state (+ optional ui_view_state seq+1), return {"agent_action": "..."}
     alt Farewell latched (call_complete == "true")
@@ -76,15 +76,15 @@ sequenceDiagram
         P-->>U: ServerUiState (left-hand tab updates immediately)
         B->>M: Continue to post-tool speech pass (controller hidden)
         M->>A: Final spoken response
-        A-->>P: Strip [Diagnosis context], stamp Tier 2 ui_emitted_seq, defense-in-depth end_session
+        A-->>P: Strip forbidden calls & [Diagnosis context], defense-in-depth end_session
         P-->>U: TTS Audio + Sanitized Text + TurnComplete (Tier 3 fallback)
     end
 ```
 
 | Order | Hook | Callback Path (synced from `cxas_shared/callbacks/` across all 5 agents) | Purpose |
 | :--- | :--- | :--- | :--- |
-| **1** | `before_model_callbacks` | `before_model_callbacks/capture_utterance/python_code.py` | Isolates `hide_tool` calls (`end_session`, `transfer_to_agent`, `search_help` + post-tool `returned_tool`), short-circuits after `call_complete == "released"`, completes latched post-tool farewells (`call_complete == "true"`) directly with closing text + optional live UI JSON + `Part.from_end_session` without a Pass 2 LLM call, checks `pass_count <= 8` before Tier 1 return, validates `target_agent` against `_ALLOWED_AGENTS` for silent `Part.from_agent_transfer`, serializes `json.dumps(view)` before stamping `ui_emitted_seq` on Tier 1 `partial=True` `Part.from_json`, and fails closed on unexpected errors. |
-| **2** | `after_model_callbacks[0]` | `after_model_callbacks/release_line/python_code.py` | Unified post-model guard: strips forbidden `transfer_to_agent`, `end_session`, and `search_help` calls even in mixed multi-call responses, handles state-only `target_agent` defense-in-depth transfers, guards against `llm_response.partial`, strips case-insensitive `[Diagnosis context: ...]` notes and closed/unclosed `<untrusted_web_snippet>` blocks, ensures spoken fallback text before appending Tier 2 `Part.from_json` or `Part.from_end_session`, and latches `call_complete == "released"`. |
+| **1** | `before_model_callbacks` | `before_model_callbacks/before_model_guard/python_code.py` | Isolates `hide_tool` calls (`end_session`, `transfer_to_agent`, plus post-tool `returned_tool`), short-circuits after `call_complete == "released"`, completes latched post-tool farewells (`call_complete == "true"`) directly with closing text + optional live UI JSON + `Part.from_end_session` without a Pass 2 LLM call, checks `pass_count <= 8` before Tier 1 return, validates `target_agent` against `_ALLOWED_AGENTS` for silent `Part.from_agent_transfer`, serializes `json.dumps(view)` before stamping `ui_emitted_seq` on Tier 1 `partial=True` `Part.from_json`, and fails closed on unexpected errors. |
+| **2** | `after_model_callbacks[0]` | `after_model_callbacks/after_model_guard/python_code.py` | Unified post-model guard: skips `llm_response.partial` streaming chunks and already-released farewells, strips forbidden `transfer_to_agent`, `end_session`, and `search_help` calls even in mixed multi-call responses, strips case-insensitive `[Diagnosis context: ...]` notes (including voice pronunciation hints) and closed/unclosed `<untrusted_web_snippet>` blocks, inserts a safe spoken fallback when all visible text is removed, and provides defense-in-depth `Part.from_end_session` attachment when `call_complete == "true"`. |
 
 ## 4. Session State Contract (`app.json` `variableDeclarations`)
 
@@ -98,17 +98,17 @@ All `OBJECT` variables declare `{"type": "OBJECT", "required": []}` with no `pro
 | `time_of_day` | `STRING` | `cloudbank/proxy` (`ClientStart.timeOfDay`) | `route_banking_intent` | `morning`, `afternoon` (default), or `evening`. |
 | `customer_snapshot` | `OBJECT` | `cloudbank/proxy` (`shared/personas/*.json`) | Spoke controllers | Server-loaded persona fixture in integer `*_pence` and `*_bps` (skipped only on verified active session resumes). |
 | `customer_location` | `OBJECT` | `cloudbank/proxy` (`ClientLocation`) | `assist_rewards` | Optional session-scoped browser coordinates `{lat, lng, source: "browser", grant_id, clear_override_id?}` quantized to 3 decimal places (~110 m), or `{}` when revoked. |
-| `target_agent` | `STRING` | All 5 controllers | `capture_utterance`, `release_line` | Next agent ID for silent callback transfer (`""` once consumed). |
+| `target_agent` | `STRING` | All 5 controllers | `before_model_guard` | Next agent ID for silent callback transfer (`""` once consumed). |
 | `handoff_context` | `OBJECT` | `assist_everyday_banking` | `assist_savings`, `assist_mortgages` | One-shot `{from_agent, vendor, freed_monthly_pence}` preserved across Everyday Banking / Savings / Mortgages hops; explicitly cleared to `{}` on `REWARDS` pivots (alongside spoke pending flags), `Home`/`Profile` navigation, or local consumption. |
-| `ui_view_state` | `OBJECT` | All 5 controllers | `capture_utterance`, `release_line`, `relay.py` | Monotonic `{seq, page, ...}` screen state (including per-merchant `anomaly_by_vendor` and rewards map/itinerary fields) synchronised to React. |
-| `ui_emitted_seq` | `STRING` | `capture_utterance`, `release_line` | `capture_utterance`, `release_line` | Highest `ui_view_state.seq` emitted on the session (`"0"` initial). |
+| `ui_view_state` | `OBJECT` | All 5 controllers | `before_model_guard`, `relay.py` | Monotonic `{seq, page, ...}` screen state (including per-merchant `anomaly_by_vendor` and rewards map/itinerary fields) synchronised to React. |
+| `ui_emitted_seq` | `STRING` | `before_model_guard` | `before_model_guard` | Highest `ui_view_state.seq` emitted by Tier 1 (`"0"` initial). |
 | `unclear_count` | `STRING` | All 5 controllers | All 5 controllers | Shared 2-strike counter (`"0"` / `"1"`, resets to `"0"` and clears pending flags on Strike 2 without hanging up). |
 | `everyday_state` | `OBJECT` | `assist_everyday_banking` | `assist_everyday_banking` | Tracks `pending_anomaly_vendor`, `anomaly_by_vendor`, `pending_redirect_offer` (`{vendor, monthly_pence}` or `{}`), `last_discussed_subscription`. |
 | `mortgage_state` | `OBJECT` | `assist_mortgages` | `assist_mortgages` | Tracks `pending_savings_pivot` for renter deposit-timeline follow-up turns. |
 | `rewards_state` | `OBJECT` | `assist_rewards` | `assist_rewards` | Tracks the 4-stage conversational discovery state (`stage`, `confirmed_origin_key`, `selected_categories`, `last_overview_ids`, pending intent/day/mode/categories/extend/retry slots, sticky `override_location`, and `last_cleared_override_id`). |
-| `pass_turn_id` / `pass_count` | `STRING` | `capture_utterance` | `capture_utterance`, Controllers | Per-invocation loop guard (`_MAX_PASSES = 8`). |
-| `call_complete` | `STRING` | All 5 controllers, callbacks | `capture_utterance`, `release_line` | `""` -> `"true"` (farewell staged) -> `"released"` (`end_session` emitted). |
-| `escalation_reason` | `STRING` | Controllers, callbacks | `capture_utterance`, `release_line` | Reason attached to `Part.from_end_session` (e.g. `CALL_COMPLETED`). |
+| `pass_turn_id` / `pass_count` | `STRING` | `before_model_guard` | `before_model_guard`, Controllers | Per-invocation loop guard (`_MAX_PASSES = 8`). |
+| `call_complete` | `STRING` | All 5 controllers, callbacks | `before_model_guard`, `after_model_guard` | `""` -> `"true"` (farewell staged) -> `"released"` (`end_session` emitted). |
+| `escalation_reason` | `STRING` | Controllers, callbacks | `before_model_guard`, `after_model_guard` | Reason attached to `Part.from_end_session` (e.g. `CALL_COMPLETED`). |
 
 ## 5. Frozen Cross-Runtime Contracts (`shared/`)
 
@@ -129,8 +129,8 @@ flowchart LR
     Rewards["shared/rewards_merchants.json"] --> SyncShared
     Rewards --> ProxyMaps["proxy/src/proxy/maps_static_url.py"]
     Rewards --> WebRewards["web/src/data/rewardsCatalog.ts"]
-    PolyUtils["cxas_shared/polyline_utils.py"] --> SyncShared
-    SyncShared --> ProxyMaps
+    PolyUtils["proxy/src/proxy/polyline_utils.py"] --> SyncShared
+    PolyUtils --> ProxyMaps
     Tags["shared/composite_v2_tags.json"] --> Audit["scripts/audit_agent.py"]
     Tags --> ProxyRelay
     Parity["shared/parity_vectors.json"] --> PyParity["tests/test_parity_vectors.py"]
@@ -145,12 +145,12 @@ flowchart LR
 | **2. Offline Python & Proxy Suites** | `uv run --locked pytest -v` (`cloudbank/` & `proxy/`) | Byte-identical callbacks, AST helper parity, `protobuf.Struct` coercion, controller state matrix, server-owned personas, `ws_protocol.schema.json`, loopback/host/semaphore guards, mutual `iam`/`gcip` IAP JWT isolation, and offline `manage_gcip_users.py` / `deploy_gcip_iap.py` / `deploy_cloud_run.sh` pipelines. |
 | **3. Web & Auth UI Unit, Parity & Build Suites** | `npm test && npm run typecheck && npm run lint && npm run build` (`web/`) and `npm run build:ci` (`auth_ui/`) | Bundled TypeScript `AudioWorklet` resampling, `sessionMachine.ts` (`ptt` & `continuous`), `/api/auth/ping` & `IapSignOutLink`, exact parity vectors, React 19 + Tailwind v4 6-tab UI sync, `gcip-iap` tenant/provider validation, and zero-warning ESLint. |
 | **4. Live Proxy & Auth UI Playwright + axe-core E2E** | `make e2e` (`web/` & `auth_ui/`) | Real Chromium over Vite preview + direct `PROXY_STATIC_DIR` single-origin `proxy.main` (local, token, and hosted `gcip` modes) + loopback `BidiRunSession` test server, plus built `auth_ui` Firebase Hosting CSP/login/signout E2E: Tier 1 UI sync, strict HTTP CSP (`0` violations), `AudioWorklet` voice capture, `GoAway` resume, viewport `<Toast>`, keyboard/voice floor modes, and `0` WCAG 2.1 AA violations. |
-| **5. Platform NAIVE Goldens & Simulations** | `python scripts/run_golden_evals.py sync <target>` / `run <target>` (goldens); CXAS evaluation tools (`SimulationEvals`) | Multi-segment NAIVE golden turn ordering (`toolCall -> agentResponse -> agentTransfer`) validated offline via `preflight`, scoped-synced by exact managed golden names, and executed by `run_golden_evals.py` from `evals/goldens/`; goal-oriented `SimulationEvals` scenarios live in `evals/simulations/` for CXAS simulation evaluation runs (not executed by `run_golden_evals.py`). |
+| **5. Platform NAIVE Goldens & Client-Side Simulations** | `python scripts/run_golden_evals.py sync <target>` / `run <target>`; `python scripts/run_simulations.py preflight` / `run <target> [FAKE\|REAL]` | Multi-segment NAIVE golden turn ordering (`toolCall -> agentResponse -> agentTransfer`) validated offline via `preflight`, scoped-synced by exact active managed golden names (filtering `sample_demo_only` in non-`sample_demo` mode), and executed by `run_golden_evals.py` from `evals/goldens/`; goal-oriented `SimulationEvals` scenarios in `evals/simulations/` validated offline via `run_simulations.py preflight` (zero RPCs) and executed client-side via `run_simulations.py run` (creating live CES sessions even in `FAKE` mode and sending traces to Vertex AI Gemini `global` for judging, without mutating remote CES evaluation resources). |
 
 ### DO / DO NOT Cheatsheet
 
 - **DO** store all money in integer `*_pence` and rates in integer `*_bps`, using integer `half_up(n, d)` and integer bisection.
-- **DO** stage agent transfers exclusively via `context.state["target_agent"]`, edit shared callbacks in `cxas_shared/callbacks/`, shared controller helpers in `cxas_shared/controller_common.py`, canonical polyline helpers in `cxas_shared/polyline_utils.py`, official help hosts in `shared/official_help_hosts.json`, and personas in `shared/personas/*.json`, then run `uv run --locked python scripts/sync_shared.py --write`.
-- **DO** deploy via `./push.sh --yes` (`OVERWRITE` import via `scripts/manage_app.py` + orphan tool check + `run_golden_evals.py sync`) using gitignored `gecx-config.json` (copied from `gecx-config.example.json`) or `CLOUDBANK_*` environment variables.
+- **DO** stage agent transfers exclusively via `context.state["target_agent"]`, edit shared callbacks in `cxas_shared/callbacks/`, modular rewards helpers in `cxas_shared/rewards/`, static rewards prompt examples in `cxas_shared/prompts/`, shared controller helpers in `cxas_shared/controller_common.py`, canonical polyline helpers in `proxy/src/proxy/polyline_utils.py`, official help hosts in `shared/official_help_hosts.json`, and personas in `shared/personas/*.json`, then run `uv run --locked python scripts/sync_shared.py --write`.
+- **DO** deploy via `./push.sh --yes` (local gates including golden and simulation preflights + `OVERWRITE` import via `scripts/manage_app.py` + orphan tool check + `run_golden_evals.py sync`) using gitignored `gecx-config.json` (copied from `gecx-config.example.json`) or `CLOUDBANK_*` environment variables.
 - **DO NOT** reference `{customer_snapshot}` or `{ui_view_state}` in any prompt, use `{@AGENT: ...}` tokens, or expose `transfer_to_agent`, `end_session`, or `search_help` to the model.
 - **DO NOT** run `cxas push-eval` (it mis-orders multi-agent transfer steps) or bind `cloudbank/proxy` to `0.0.0.0` outside single-origin Cloud Run Direct IAP (`scripts/deploy_cloud_run.sh` with `PROXY_IAP_AUDIENCE` and a dedicated least-privilege `--service-account`).

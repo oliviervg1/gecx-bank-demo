@@ -66,7 +66,7 @@ def route_banking_intent(
 - `_build_greeting()`: composes a `time_of_day` (`morning`, `afternoon`, `evening`) and `first_name`-aware greeting introducing all four banking areas.
 - `_capabilities_message`: summarises support across everyday spending, savings goal projections, mortgages, and local rewards.
 - `_handle_unclear()`, `_increment_unclear()`, and `_unclear_reset_home_response()`: implement the non-terminating 2-strike unclear ladder.
-- `_farewell_response()`: sets `call_complete = "true"` and `escalation_reason = "CALL_COMPLETED"` so `capture_utterance` emits the closing line and `Part.from_end_session` on the post-tool pass (with `release_line` defense-in-depth).
+- `_farewell_response()`: sets `call_complete = "true"` and `escalation_reason = "CALL_COMPLETED"` so `before_model_guard` emits the closing line and `Part.from_end_session` on the post-tool pass (with `after_model_guard` defense-in-depth).
 
 ### Session State Reads & Writes
 
@@ -74,7 +74,7 @@ def route_banking_intent(
 | :--- | :--- | :--- |
 | `first_name` | Read | Personalises greeting and farewell copy when present (derived server-side by `cloudbank/proxy`). |
 | `time_of_day` | Read | Selects `"Good morning"`, `"Good afternoon"`, or `"Good evening"`. |
-| `target_agent` | Write | Stages silent specialist handoff for `capture_utterance` (and defense-in-depth `release_line`). |
+| `target_agent` | Write | Stages silent specialist handoff for `before_model_guard`. |
 | `ui_view_state` | Read / Write | Increments `seq` when opening `home` or `profile` (and on Strike 2 reset). |
 | `unclear_count` | Read / Write | Tracks `"0"` / `"1"` across hub and spokes without terminating on Strike 2. |
 | `call_complete` | Write | Set to `"true"` on `FAREWELL`. |

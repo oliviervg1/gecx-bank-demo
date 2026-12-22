@@ -1,6 +1,4 @@
 import logging
-import math
-from datetime import date
 from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
@@ -59,52 +57,7 @@ def route_banking_intent(
 
 
 # BEGIN SYNCED_CONTROLLER_COMMON
-_PLATFORM_CURRENT_DATE_KEY = "current_date"
-_DEFAULT_DEMO_DATE = "2026-11-24"
-_DEFAULT_DEMO_YMD = (2026, 11, 24)
-_MONTH_NAMES = (
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-)
-
-
-def _parse_demo_date() -> tuple[int, int, int]:
-    """Parse and validate YYYY-MM-DD as a real calendar date in 2000..2100."""
-    raw = (
-        str(context.state.get("demo_date") or "").strip()
-        or str(context.state.get(_PLATFORM_CURRENT_DATE_KEY) or "").strip()
-        or _DEFAULT_DEMO_DATE
-    )
-    parts = raw.split("-")
-    if (
-        len(parts) == 3
-        and len(parts[0]) == 4
-        and len(parts[1]) == 2
-        and len(parts[2]) == 2
-        and all(p.isdigit() for p in parts)
-    ):
-        year = int(parts[0])
-        month = int(parts[1])
-        day = int(parts[2])
-        if 2000 <= year <= 2100:
-            try:
-                date(year, month, day)
-                return year, month, day
-            except ValueError:
-                pass
-    return _DEFAULT_DEMO_YMD
-
-
+# BEGIN GROUP: core
 def _emit_ui_view(payload: dict[str, Any]) -> None:
     """Increment ui_view_state.seq monotonically and attach per-vendor anomaly state on spending views."""
     current = dict(context.state.get("ui_view_state") or {})
@@ -125,35 +78,6 @@ def _emit_ui_view(payload: dict[str, Any]) -> None:
             }
     updated["seq"] = next_seq
     context.state["ui_view_state"] = updated
-
-
-def _format_gbp(amount_pence: int) -> str:
-    """Format integer pence as £X,XXX when whole pounds else £X,XXX.XX."""
-    sign = "-" if amount_pence < 0 else ""
-    pounds, pence = divmod(abs(amount_pence), 100)
-    if pence == 0:
-        return f"{sign}£{pounds:,}"
-    return f"{sign}£{pounds:,}.{pence:02d}"
-
-
-def _format_bps(rate_bps: int) -> str:
-    """Format integer basis points as X.XX%."""
-    whole, frac = divmod(abs(rate_bps), 100)
-    return f"{whole}.{frac:02d}%"
-
-
-def _half_up(n: int, d: int) -> int:
-    """Exact integer half-up division for n >= 0 and d > 0."""
-    return (n * 2 + d) // (2 * d)
-
-
-def _to_pence(raw: float | int) -> int:
-    """Clamp model-supplied pound float to [0, £10M] and convert to integer pence."""
-    fx = float(raw or 0.0)
-    if not math.isfinite(fx):
-        return 0
-    clamped = max(0.0, min(fx, 10_000_000.0))
-    return int(math.floor(clamped * 100.0 + 0.5))
 
 
 def _capabilities_message() -> str:
@@ -213,6 +137,7 @@ def _unclear_reset_home_response() -> dict[str, str]:
     return {
         "agent_action": f"I've opened your Home summary on screen. {_capabilities_message()}"
     }
+# END GROUP: core
 # END SYNCED_CONTROLLER_COMMON
 
 

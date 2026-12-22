@@ -36,6 +36,14 @@
     "conversationLoggingSettings": {}
   },
   "toolExecutionMode": "SEQUENTIAL",
+  "errorHandlingSettings": {
+    "errorHandlingStrategy": "FALLBACK_RESPONSE"
+  },
+  "evaluationSettings": {
+    "goldenRunMethod": "NAIVE",
+    "goldenEvaluationToolCallBehaviour": "FAKE",
+    "scenarioEvaluationToolCallBehaviour": "FAKE"
+  },
   "evaluationMetricsThresholds": {
     "goldenEvaluationMetricsThresholds": {
       "turnLevelMetricsThresholds": {
@@ -57,22 +65,22 @@
     {
       "name": "persona_id",
       "description": "Active demo persona identifier seeded by the proxy.",
-      "schema": { "type": "STRING", "required": [], "default": "" }
+      "schema": { "type": "STRING", "default": "" }
     },
     {
       "name": "first_name",
       "description": "Customer first name seeded from the active persona snapshot.",
-      "schema": { "type": "STRING", "required": [], "default": "" }
+      "schema": { "type": "STRING", "default": "" }
     },
     {
       "name": "demo_date",
       "description": "Anchored statement date (YYYY-MM-DD) treated as today for all customer transactions and projections.",
-      "schema": { "type": "STRING", "required": [], "default": "" }
+      "schema": { "type": "STRING", "default": "" }
     },
     {
       "name": "time_of_day",
       "description": "Greeting period seeded by the proxy (morning, afternoon, or evening).",
-      "schema": { "type": "STRING", "required": [], "default": "" }
+      "schema": { "type": "STRING", "default": "" }
     },
     {
       "name": "customer_snapshot",
@@ -82,7 +90,7 @@
     {
       "name": "target_agent",
       "description": "Next agent staged by Python controllers for silent callback routing.",
-      "schema": { "type": "STRING", "required": [], "default": "" }
+      "schema": { "type": "STRING", "default": "" }
     },
     {
       "name": "handoff_context",
@@ -96,13 +104,13 @@
     },
     {
       "name": "ui_emitted_seq",
-      "description": "Last ui_view_state sequence number emitted to the live session.",
-      "schema": { "type": "STRING", "required": [], "default": "0" }
+      "description": "Last ui_view_state sequence number emitted by before_model_guard on a live session.",
+      "schema": { "type": "STRING", "default": "0" }
     },
     {
       "name": "unclear_count",
       "description": "Shared two-strike unclear-input counter across hub and spokes.",
-      "schema": { "type": "STRING", "required": [], "default": "0" }
+      "schema": { "type": "STRING", "default": "0" }
     },
     {
       "name": "everyday_state",
@@ -126,23 +134,23 @@
     },
     {
       "name": "pass_turn_id",
-      "description": "Invocation ID tracked by capture_utterance to bound per-turn reasoning passes.",
-      "schema": { "type": "STRING", "required": [], "default": "" }
+      "description": "Invocation ID tracked by before_model_guard to bound per-turn reasoning passes.",
+      "schema": { "type": "STRING", "default": "" }
     },
     {
       "name": "pass_count",
       "description": "Model pass count within the active invocation.",
-      "schema": { "type": "STRING", "required": [], "default": "0" }
+      "schema": { "type": "STRING", "default": "0" }
     },
     {
       "name": "call_complete",
       "description": "Session completion latch ('true' staged by controller, 'released' once end_session is emitted).",
-      "schema": { "type": "STRING", "required": [], "default": "" }
+      "schema": { "type": "STRING", "default": "" }
     },
     {
       "name": "escalation_reason",
       "description": "Session close or escalation code attached to end_session.",
-      "schema": { "type": "STRING", "required": [], "default": "" }
+      "schema": { "type": "STRING", "default": "" }
     }
   ]
 }

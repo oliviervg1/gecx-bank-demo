@@ -2454,6 +2454,10 @@ async def test_streaming_sanitizer_repeated_short_prefix_and_deep_diagnosis_resu
             "Hi <untrusted_web_snippet_extra>keep</untrusted_web_snippet_extra> ok",
         ),
         ("Before [Diagnosis context: outer [nested]] after", "Before after"),
+        (
+            "Near Northern Quarter: UNITOM for 15% off design books. [Diagnosis context: Pronunciation: UNITOM as Unitom; Siop Shop as Shop Shop.]",
+            "Near Northern Quarter: UNITOM for 15% off design books.",
+        ),
     ]
     for sample, expected in samples:
         assert sanitize_server_text(sample) == expected

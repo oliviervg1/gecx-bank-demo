@@ -6,7 +6,7 @@ import math
 from typing import Any
 
 from conftest import (
-    CONTROLLER_NAMES,
+    CLOUDBANK_DIR,
     load_controller_namespace,
     make_seeded_state,
 )
@@ -295,9 +295,17 @@ def test_vendor_matching_and_calendar_date_parity_vectors(
         assert canonical == case["expected_canonical"], case["id"]
         assert len(matched) == case["expected_match_count"], case["id"]
 
+    demo_date_controllers = (
+        "assist_everyday_banking",
+        "assist_savings",
+        "assist_mortgages",
+    )
+    common_src = (CLOUDBANK_DIR / "cxas_shared" / "controller_common.py").read_text(
+        encoding="utf-8"
+    )
     for date_case in parity_vectors["calendar_date_cases"]:
         expected_tuple = tuple(date_case["resolved"])
-        for ctrl_name in CONTROLLER_NAMES:
+        for ctrl_name in demo_date_controllers:
             d_state = make_seeded_state(
                 "chloe", struct_fixtures, demo_date=date_case["raw"]
             )
@@ -305,13 +313,26 @@ def test_vendor_matching_and_calendar_date_parity_vectors(
             assert d_ns["_parse_demo_date"]() == expected_tuple, (
                 f"{ctrl_name}:{date_case['id']}"
             )
+        # Also verify canonical cxas_shared/controller_common.py directly.
+        c_state = make_seeded_state(
+            "chloe", struct_fixtures, demo_date=date_case["raw"]
+        )
+        import cxas_scrapi.utils.callback_libs as cbl
+
+        c_ctx = cbl.ToolContext()
+        c_ctx.state = c_state
+        c_ns: dict[str, Any] = {"context": c_ctx}
+        exec(compile(common_src, "controller_common.py", "exec"), c_ns)
+        assert c_ns["_parse_demo_date"]() == expected_tuple, (
+            f"controller_common:{date_case['id']}"
+        )
 
 
 def test_rewards_offer_summary_and_itinerary_parity_vectors(
     parity_vectors: dict[str, Any],
     struct_fixtures: dict[str, dict[str, Any]],
 ) -> None:
-    """Assert multi-reward savings, badges, separated cashback/discount summaries, and itinerary selection."""
+    """Assert multi-reward savings, 3dp quantization, and itinerary selection parity vectors."""
     state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
     ns = load_controller_namespace("assist_rewards", state)
     rv = parity_vectors["rewards_offer_vectors"]
@@ -319,13 +340,6 @@ def test_rewards_offer_summary_and_itinerary_parity_vectors(
     for case in rv["saving_and_badge_cases"]:
         merchant = case["merchant"]
         assert ns["_merchant_saving_pence"](merchant) == case["expected_saving_pence"], case["id"]
-        assert ns["_merchant_badge"](merchant) == case["expected_badge"], case["id"]
-
-    for case in rv["catalogue_summary_cases"]:
-        assert (
-            ns["_catalogue_header_summary"](case["merchants"], case["catalog_mode"])
-            == case["expected_header"]
-        ), case["id"]
 
     for case in rv["coord_3dp_vectors"]:
         raw_val = float(case["raw"])

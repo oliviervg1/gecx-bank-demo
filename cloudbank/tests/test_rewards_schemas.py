@@ -192,11 +192,23 @@ def test_sparse_partner_pilot_catalog_passes_push_validator() -> None:
         ("postcode", "EH1 2HG\n"),
         ("name", "Pilot Blooms\n"),
         ("category", "food_and_drink"),
+        ("pronunciation_hint", ""),
+        ("pronunciation_hint", "UNITOM as Unitom\n"),
+        ("pronunciation_hint", "UNITOM as Unitom\r"),
+        ("pronunciation_hint", "UNITOM as [Unitom]"),
+        ("pronunciation_hint", "UNITOM as <Unitom>"),
+        ("pronunciation_hint", "UNITOM as {Unitom}"),
+        ("pronunciation_hint", "UNITOM; Siop Shop"),
+        ("pronunciation_hint", "A" * 81),
     ):
         mutated = copy.deepcopy(sparse_pilot)
         mutated["merchants"][0][field_name] = bad_val
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.Draft7Validator(schema).validate(mutated)
+
+    valid_hint_pilot = copy.deepcopy(sparse_pilot)
+    valid_hint_pilot["merchants"][0]["pronunciation_hint"] = "Pilot Blooms as Pilot Blooms"
+    validate_rewards_catalog(valid_hint_pilot, schema)
 
     # Disjoint oneOf reward variant conflicts must be rejected by JSON Schema
     base_merchant = {
