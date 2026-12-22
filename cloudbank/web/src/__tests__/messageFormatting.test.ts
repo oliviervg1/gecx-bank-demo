@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest'
-import { parseAssistantMessageBlocks } from '../workbench/messageFormatting'
+import {
+  parseAssistantMessageBlocks,
+  parseInlineTextSegments,
+  stripInlineBoldMarkers,
+} from '../workbench/messageFormatting'
 
 describe('parseAssistantMessageBlocks', () => {
   it('parses explicit multi-line bullet lists and paragraphs cleanly', () => {
@@ -263,6 +267,354 @@ describe('parseAssistantMessageBlocks', () => {
         kind: 'paragraph',
         text: 'This uses Google Maps data; source links are in the Rewards panel.',
       },
+    ])
+  })
+
+  it('bolds every venue consistently in Composite v2 voice nearby-offer transcripts with mixed comma and "for" items', () => {
+    const transcript =
+      "Let me check the latest food offers and opening times for you. Near Northern Quarter, Manchester today: Evelyn's Cafe Bar, open ten till ten, for 15% off brunch and lunch dishes; Foundation Coffee House for 12% cashback on artisan coffee and breakfast bowls, with typical unconfirmed hours half seven till six; Bundobust Manchester for £5 off Indian street food and craft beer when you spend £25 or more; and Siop Shop for a free doughnut with any speciality coffee. This uses Google Maps data, with full hours and source links in the Rewards panel. Would you like more details on any of these offers, or shall I turn them into a walking itinerary?"
+
+    expect(parseAssistantMessageBlocks(transcript)).toEqual([
+      {
+        kind: 'paragraph',
+        text: 'Let me check the latest food offers and opening times for you. Near Northern Quarter, Manchester today:',
+      },
+      {
+        kind: 'list',
+        items: [
+          {
+            lead: "Evelyn's Cafe Bar",
+            body: 'open ten till ten, for 15% off brunch and lunch dishes',
+          },
+          {
+            lead: 'Foundation Coffee House',
+            body: '12% cashback on artisan coffee and breakfast bowls, with typical unconfirmed hours half seven till six',
+          },
+          {
+            lead: 'Bundobust Manchester',
+            body: '£5 off Indian street food and craft beer when you spend £25 or more',
+          },
+          {
+            lead: 'Siop Shop',
+            body: 'a free doughnut with any speciality coffee',
+          },
+        ],
+      },
+      {
+        kind: 'paragraph',
+        text: 'This uses Google Maps data, with full hours and source links in the Rewards panel. Would you like more details on any of these offers, or shall I turn them into a walking itinerary?',
+      },
+    ])
+  })
+
+  it('handles venue names with numbers, connectors, single words, alternative offer connectors, and late commas after "for"', () => {
+    const transcript =
+      'Near Harbourside, Bristol today: No. 1 Harbourside, open eleven till eleven, for £5 off seasonal harbourside lunch when you spend £25 or more; Yoga Hero for a free intro class for waterfront yoga and pilates; Unitom for 15% off design books, open ten till six; Siop Shop for a free doughnut, with typical unconfirmed hours half eight till four; and George & Joseph Cheesemongers offering 10% off Yorkshire farmhouse cheeses.'
+
+    expect(parseAssistantMessageBlocks(transcript)).toEqual([
+      {
+        kind: 'paragraph',
+        text: 'Near Harbourside, Bristol today:',
+      },
+      {
+        kind: 'list',
+        items: [
+          {
+            lead: 'No. 1 Harbourside',
+            body: 'open eleven till eleven, for £5 off seasonal harbourside lunch when you spend £25 or more',
+          },
+          {
+            lead: 'Yoga Hero',
+            body: 'a free intro class for waterfront yoga and pilates',
+          },
+          {
+            lead: 'Unitom',
+            body: '15% off design books, open ten till six',
+          },
+          {
+            lead: 'Siop Shop',
+            body: 'a free doughnut, with typical unconfirmed hours half eight till four',
+          },
+          {
+            lead: 'George & Joseph Cheesemongers',
+            body: '10% off Yorkshire farmhouse cheeses',
+          },
+        ],
+      },
+    ])
+  })
+
+  it('formats Composite v2 voice walking itineraries and expands grouped same-day-part stops cleanly', () => {
+    const fourStopWalk =
+      'Your 4-stop Manchester walk today: morning at Foundation Coffee House, open half seven till six, for 12% cashback on artisan coffee and breakfast bowls; late morning at Unitom for 15% off design books and prints; and afternoon at Siop Shop for a free doughnut with any speciality coffee and Piccadilly Records for £5 off vinyl records and independent releases when you spend £30 or more. On typical spend, you could save around £13.96, with 8 minutes of walking between stops. Light showers, a high of 11 degrees and a 65% chance of rain, and all stops are indoors. This uses Google Maps data, with full hours and source links in the Rewards panel.'
+
+    expect(parseAssistantMessageBlocks(fourStopWalk)).toEqual([
+      {
+        kind: 'paragraph',
+        text: 'Your 4-stop Manchester walk today:',
+      },
+      {
+        kind: 'list',
+        items: [
+          {
+            lead: 'Morning: Foundation Coffee House',
+            body: 'open half seven till six, for 12% cashback on artisan coffee and breakfast bowls',
+          },
+          {
+            lead: 'Late morning: Unitom',
+            body: '15% off design books and prints',
+          },
+          {
+            lead: 'Afternoon: Siop Shop',
+            body: 'a free doughnut with any speciality coffee',
+          },
+          {
+            lead: 'Afternoon: Piccadilly Records',
+            body: '£5 off vinyl records and independent releases when you spend £30 or more',
+          },
+        ],
+      },
+      {
+        kind: 'paragraph',
+        text: 'On typical spend, you could save around £13.96, with 8 minutes of walking between stops. Light showers, a high of 11 degrees and a 65% chance of rain, and all stops are indoors. This uses Google Maps data, with full hours and source links in the Rewards panel.',
+      },
+    ])
+
+    // Same-day-part 2-stop walk without semicolons, including "and" inside venue names and commas inside offers
+    const groupedNoSemicolon =
+      'Your 2-stop Leeds walk today: afternoon at Village, open ten till half five, for 15% off books, zines, and prints and Manchester Craft and Design Centre for 2-for-1 on weekend maker studio workshops.'
+    expect(parseAssistantMessageBlocks(groupedNoSemicolon)).toEqual([
+      {
+        kind: 'paragraph',
+        text: 'Your 2-stop Leeds walk today:',
+      },
+      {
+        kind: 'list',
+        items: [
+          {
+            lead: 'Afternoon: Village',
+            body: 'open ten till half five, for 15% off books, zines, and prints',
+          },
+          {
+            lead: 'Afternoon: Manchester Craft and Design Centre',
+            body: '2-for-1 on weekend maker studio workshops',
+          },
+        ],
+      },
+    ])
+  })
+
+  it('bolds full role-labelled Stop N (Role): Venue leads in both multi-line and flattened itineraries', () => {
+    const multiLine = [
+      "Here's your local high street walking plan for today in Manchester:",
+      '- Stop 1 (Morning): Foundation Coffee House (12% cashback on artisan coffee and breakfast bowls, open 7:30am to 6pm), a 2-minute walk from Northern Quarter, Manchester.',
+      '- Stop 2 (Late morning): UNITOM (15% off design books and prints, open 10am to 6pm), a 1-minute walk from Foundation Coffee House.',
+    ].join('\n')
+
+    expect(parseAssistantMessageBlocks(multiLine)).toEqual([
+      {
+        kind: 'paragraph',
+        text: "Here's your local high street walking plan for today in Manchester:",
+      },
+      {
+        kind: 'list',
+        items: [
+          {
+            lead: 'Stop 1 (Morning): Foundation Coffee House',
+            body: '(12% cashback on artisan coffee and breakfast bowls, open 7:30am to 6pm), a 2-minute walk from Northern Quarter, Manchester.',
+          },
+          {
+            lead: 'Stop 2 (Late morning): UNITOM',
+            body: '(15% off design books and prints, open 10am to 6pm), a 1-minute walk from Foundation Coffee House.',
+          },
+        ],
+      },
+    ])
+
+    const flattenedRoleStops =
+      "Here's your local high street walking plan for today in London: Stop 1 (Lunch): Koya Soho (£5 off handmade udon, open 12pm to 10:30pm). Stop 2 (Dinner): Barrafina Dean Street (10% cashback on tapas, open 5pm to 10:30pm)."
+    expect(parseAssistantMessageBlocks(flattenedRoleStops)).toEqual([
+      {
+        kind: 'paragraph',
+        text: "Here's your local high street walking plan for today in London:",
+      },
+      {
+        kind: 'list',
+        items: [
+          {
+            lead: 'Stop 1 (Lunch): Koya Soho',
+            body: '(£5 off handmade udon, open 12pm to 10:30pm)',
+          },
+          {
+            lead: 'Stop 2 (Dinner): Barrafina Dean Street',
+            body: '(10% cashback on tapas, open 5pm to 10:30pm)',
+          },
+        ],
+      },
+    ])
+  })
+
+  it('strips explicit Markdown bold leads, preserves signed amounts and inline prose, and avoids false bolding on mixed or prose lists', () => {
+    const markdownList = [
+      'Local offers:',
+      "- **Evelyn's Cafe Bar**: 15% off brunch and lunch dishes",
+      '- **Foundation Coffee House** for 12% cashback on artisan coffee',
+      '- **Siop Shop** (Free doughnut with any speciality coffee)',
+      '- **UNITOM** (Northern Quarter): 15% off design books',
+      '- Bundobust Manchester — £5 off Indian street food',
+    ].join('\n')
+
+    expect(parseAssistantMessageBlocks(markdownList)).toEqual([
+      { kind: 'paragraph', text: 'Local offers:' },
+      {
+        kind: 'list',
+        items: [
+          { lead: "Evelyn's Cafe Bar", body: '15% off brunch and lunch dishes' },
+          { lead: 'Foundation Coffee House', body: '12% cashback on artisan coffee' },
+          { lead: 'Siop Shop', body: '(Free doughnut with any speciality coffee)' },
+          { lead: 'UNITOM (Northern Quarter)', body: '15% off design books' },
+          { lead: 'Bundobust Manchester', body: '£5 off Indian street food' },
+        ],
+      },
+    ])
+
+    // Negative amounts, colons inside intact bold spans, and ordinary leading emphasis stay inline
+    // without splitting inside bold spans or stripping minus signs / "for"
+    const signedAndProseBold = [
+      'Balances:',
+      '- **Current account** -£50.00',
+      '- **Current account: £50** available',
+      '- **Current account** for everyday bills',
+      '- **Note** transfers take up to two hours',
+    ].join('\n')
+
+    expect(parseAssistantMessageBlocks(signedAndProseBold)).toEqual([
+      { kind: 'paragraph', text: 'Balances:' },
+      {
+        kind: 'list',
+        items: [
+          { body: '**Current account** -£50.00' },
+          { body: '**Current account: £50** available' },
+          { body: '**Current account** for everyday bills' },
+          { body: '**Note** transfers take up to two hours' },
+        ],
+      },
+    ])
+
+    // Inline bold inside an offer lookahead still recognizes the venue lead, and an earlier valid
+    // offer connector beats a later colon ("hours: ten till six")
+    const boldOfferAndLateColon = [
+      'Offers:',
+      '- Unitom for **15% off** books',
+      '- Unitom for 15% off books, hours: ten till six',
+    ].join('\n')
+    expect(parseAssistantMessageBlocks(boldOfferAndLateColon)).toEqual([
+      { kind: 'paragraph', text: 'Offers:' },
+      {
+        kind: 'list',
+        items: [
+          { lead: 'Unitom', body: '**15% off** books' },
+          { lead: 'Unitom', body: '15% off books, hours: ten till six' },
+        ],
+      },
+    ])
+
+    // Combined Markdown markers inside Stop N (Role) and flattened no-dash lists are normalized cleanly
+    const combinedRoleAndMd = [
+      'Walking plan:',
+      '- Stop 1 (Morning): **Siop Shop** (Free doughnut with any speciality coffee)',
+      '- Stop 2 (Late morning): **UNITOM** (15% off design books)',
+    ].join('\n')
+    expect(parseAssistantMessageBlocks(combinedRoleAndMd)).toEqual([
+      { kind: 'paragraph', text: 'Walking plan:' },
+      {
+        kind: 'list',
+        items: [
+          { lead: 'Stop 1 (Morning): Siop Shop', body: '(Free doughnut with any speciality coffee)' },
+          { lead: 'Stop 2 (Late morning): UNITOM', body: '(15% off design books)' },
+        ],
+      },
+    ])
+
+    const flattenedNoDashMd =
+      'Here are your local rewards near Northern Quarter: **UNITOM**: 15% off design books. **Siop Shop**: Free doughnut.'
+    expect(parseAssistantMessageBlocks(flattenedNoDashMd)).toEqual([
+      { kind: 'paragraph', text: 'Here are your local rewards near Northern Quarter:' },
+      {
+        kind: 'list',
+        items: [
+          { lead: 'UNITOM', body: '15% off design books.' },
+          { lead: 'Siop Shop', body: 'Free doughnut.' },
+        ],
+      },
+    ])
+
+    // Mixed list containing a formatted colon sibling must NOT falsely split non-offer "for" bullets
+    // (including bare £ amounts and bare percentages used in ordinary budgeting advice)
+    const mixedProseBullets = [
+      'Next steps:',
+      '- Balance: £100',
+      '- Budget for £100 a week.',
+      '- Aim for 10% of your income.',
+      '- Options for tomorrow',
+      '- Call Netflix for help.',
+      '- Ask me for a breakdown of your spending.',
+      '- Save extra money for your deposit.',
+      '- Set aside £200 for your emergency fund.',
+      '- Open on Sunday for brunch',
+    ].join('\n')
+
+    expect(parseAssistantMessageBlocks(mixedProseBullets)).toEqual([
+      { kind: 'paragraph', text: 'Next steps:' },
+      {
+        kind: 'list',
+        items: [
+          { lead: 'Balance', body: '£100' },
+          { body: 'Budget for £100 a week.' },
+          { body: 'Aim for 10% of your income.' },
+          { body: 'Options for tomorrow' },
+          { body: 'Call Netflix for help.' },
+          { body: 'Ask me for a breakdown of your spending.' },
+          { body: 'Save extra money for your deposit.' },
+          { body: 'Set aside £200 for your emergency fund.' },
+          { body: 'Open on Sunday for brunch' },
+        ],
+      },
+    ])
+  })
+
+  it('parses inline **bold** segments safely while leaving unclosed or empty markers literal', () => {
+    expect(parseInlineTextSegments('Your balance is **£4,250.75** and **£4,850**.')).toEqual([
+      { text: 'Your balance is ' },
+      { text: '£4,250.75', bold: true },
+      { text: ' and ' },
+      { text: '£4,850', bold: true },
+      { text: '.' },
+    ])
+    expect(stripInlineBoldMarkers('Your balance is **£4,250.75** and **£4,850**.')).toBe(
+      'Your balance is £4,250.75 and £4,850.',
+    )
+    expect(parseInlineTextSegments('Plain text without markers')).toEqual([
+      { text: 'Plain text without markers' },
+    ])
+    expect(parseInlineTextSegments('Unclosed **bold and ** ** markers')).toEqual([
+      { text: 'Unclosed **bold and ** ** markers' },
+    ])
+    expect(parseInlineTextSegments('Unclosed **bold text')).toEqual([
+      { text: 'Unclosed **bold text' },
+    ])
+    expect(parseInlineTextSegments('Empty ** ** markers')).toEqual([
+      { text: 'Empty ** ** markers' },
+    ])
+    expect(parseInlineTextSegments('Line one **unclosed\nline two **valid** text')).toEqual([
+      { text: 'Line one **unclosed\nline two ' },
+      { text: 'valid', bold: true },
+      { text: ' text' },
+    ])
+    expect(parseInlineTextSegments('Trailing **bad **good** end')).toEqual([
+      { text: 'Trailing **bad ' },
+      { text: 'good', bold: true },
+      { text: ' end' },
     ])
   })
 })

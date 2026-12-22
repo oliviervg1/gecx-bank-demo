@@ -19,7 +19,11 @@ import type { SessionPhase } from '../agent/sessionMachine'
 import type { CustomerSnapshot } from '../data/fixture'
 import { useFixture } from '../data/useFixture'
 import { prefersReducedMotion } from '../util/motion'
-import { parseAssistantMessageBlocks } from './messageFormatting'
+import {
+  parseAssistantMessageBlocks,
+  parseInlineTextSegments,
+  stripInlineBoldMarkers,
+} from './messageFormatting'
 
 export function buildStarterPrompts(fixture: CustomerSnapshot): string[] {
   const { mortgage, savings } = fixture.accounts
@@ -240,6 +244,22 @@ function SearchSuggestionsBlock({
   )
 }
 
+function renderInlineFormattedText(text: string, keyPrefix: string) {
+  const segments = parseInlineTextSegments(text)
+  if (segments.length === 1 && !segments[0]!.bold) {
+    return segments[0]!.text
+  }
+  return segments.map((seg, idx) =>
+    seg.bold ? (
+      <strong key={`${keyPrefix}-b-${idx}`} className="font-semibold text-brand-text">
+        {seg.text}
+      </strong>
+    ) : (
+      <span key={`${keyPrefix}-t-${idx}`}>{seg.text}</span>
+    ),
+  )
+}
+
 function FormattedAssistantMessage({ text }: { text: string }) {
   const blocks = useMemo(() => parseAssistantMessageBlocks(text), [text])
   if (blocks.length === 0) return null
@@ -249,7 +269,7 @@ function FormattedAssistantMessage({ text }: { text: string }) {
       {blocks.map((block, blockIdx) =>
         block.kind === 'paragraph' ? (
           <p key={`p-${blockIdx}`} className="m-0">
-            {block.text}
+            {renderInlineFormattedText(block.text, `p-${blockIdx}`)}
           </p>
         ) : (
           <ul key={`ul-${blockIdx}`} className="m-0 p-0 list-none space-y-2">
@@ -263,10 +283,15 @@ function FormattedAssistantMessage({ text }: { text: string }) {
                   {item.lead ? (
                     <>
                       <strong className="font-semibold text-brand-text">{item.lead}</strong>
-                      {item.body ? (item.body.startsWith('(') ? ` ${item.body}` : ` · ${item.body}`) : ''}
+                      {item.body ? (
+                        <>
+                          {item.body.startsWith('(') ? ' ' : ' · '}
+                          {renderInlineFormattedText(item.body, `li-${blockIdx}-${itemIdx}`)}
+                        </>
+                      ) : null}
                     </>
                   ) : (
-                    item.body
+                    renderInlineFormattedText(item.body, `li-${blockIdx}-${itemIdx}`)
                   )}
                 </span>
               </li>
@@ -336,7 +361,7 @@ export function ConciergePanel({ headingLevel = 'h2' }: ConciergePanelProps = {}
       }
     }
     const repeatParitySuffix = textOnlyOrdinal > 1 && textOnlyOrdinal % 2 === 0 ? '\u200B' : ''
-    return `Cloudbank Concierge: ${latestTurn.text}${repeatParitySuffix}`
+    return `Cloudbank Concierge: ${stripInlineBoldMarkers(latestTurn.text)}${repeatParitySuffix}`
   }, [agent.turns])
 
   useEffect(() => {

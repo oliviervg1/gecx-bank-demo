@@ -625,4 +625,98 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
       within(rewardsSources).getByRole('link', { name: /Manchester weather on Google Search/i }),
     ).toHaveAttribute('href', 'https://www.google.com/search?q=weather+Manchester')
   })
+
+  it('bolds every venue consistently in voice nearby-offer lists and renders inline **bold** without raw asterisks', async () => {
+    render(<App />)
+    const ws = sockets[sockets.length - 1]!
+    await act(async () => {
+      ws.open()
+      ws.deliver({ type: 'ready', sessionId: 'sess-voice-bolding' })
+    })
+
+    await act(async () => {
+      ws.deliver({ type: 'transcript', text: 'food', isFinal: true })
+      ws.deliver({
+        type: 'text',
+        partial: false,
+        text: "Let me check the latest food offers and opening times for you. Near Northern Quarter, Manchester today: Evelyn's Cafe Bar, open ten till ten, for 15% off brunch and lunch dishes; Foundation Coffee House for 12% cashback on artisan coffee and breakfast bowls, with typical unconfirmed hours half seven till six; Bundobust Manchester for £5 off Indian street food and craft beer when you spend £25 or more; and Siop Shop for a free doughnut with any speciality coffee. This uses Google Maps data, with full hours and source links in the Rewards panel.",
+      })
+      ws.deliver({ type: 'turn_complete', turnIndex: 1 })
+    })
+
+    const formatted = screen.getByTestId('assistant-formatted-content')
+    const items = within(formatted).getAllByRole('listitem')
+    expect(items).toHaveLength(4)
+    expect(items.map((li) => li.querySelector('strong')?.textContent)).toEqual([
+      "Evelyn's Cafe Bar",
+      'Foundation Coffee House',
+      'Bundobust Manchester',
+      'Siop Shop',
+    ])
+
+    await act(async () => {
+      ws.deliver({ type: 'transcript', text: 'balance', isFinal: true })
+      ws.deliver({
+        type: 'text',
+        partial: false,
+        text: 'Your balance is **£4,250.75** today.',
+      })
+      ws.deliver({ type: 'turn_complete', turnIndex: 2 })
+    })
+
+    let allFormatted = screen.getAllByTestId('assistant-formatted-content')
+    let latest = allFormatted[allFormatted.length - 1]!
+    expect(latest.querySelector('strong')?.textContent).toBe('£4,250.75')
+    expect(latest.textContent).not.toContain('**')
+    expect(screen.getByTestId('concierge-turn-announcer').textContent).toBe(
+      'Cloudbank Concierge: Your balance is £4,250.75 today.\u200B',
+    )
+
+    // Signed negative amounts and colons inside intact bold spans stay inline without breaking
+    // markers, bold offer lookaheads still bold the venue lead, and Markdown markers inside
+    // Stop N (Role) and flattened no-dash leads normalize cleanly without nested <strong> tags.
+    await act(async () => {
+      ws.deliver({ type: 'transcript', text: 'summary', isFinal: true })
+      ws.deliver({
+        type: 'text',
+        partial: false,
+        text: 'Balances:\n- **Current account** -£50.00\n- **Current account: £50** available\n- Unitom for **15% off** books\n- Stop 1 (Morning): **Siop Shop** (Free doughnut)',
+      })
+      ws.deliver({ type: 'turn_complete', turnIndex: 3 })
+    })
+
+    allFormatted = screen.getAllByTestId('assistant-formatted-content')
+    latest = allFormatted[allFormatted.length - 1]!
+    const summaryItems = within(latest).getAllByRole('listitem')
+    expect(summaryItems).toHaveLength(4)
+    expect(summaryItems[0]!.textContent).toContain('Current account -£50.00')
+    expect(summaryItems[0]!.querySelector('strong')?.textContent).toBe('Current account')
+    expect(summaryItems[1]!.textContent).toContain('Current account: £50 available')
+    expect(summaryItems[1]!.querySelector('strong')?.textContent).toBe('Current account: £50')
+    expect(
+      Array.from(summaryItems[2]!.querySelectorAll('strong')).map((el) => el.textContent),
+    ).toEqual(['Unitom', '15% off'])
+    expect(summaryItems[3]!.querySelector('strong')?.textContent).toBe('Stop 1 (Morning): Siop Shop')
+    expect(summaryItems[3]!.querySelector('strong strong')).toBeNull()
+    expect(latest.textContent).not.toContain('**')
+
+    await act(async () => {
+      ws.deliver({ type: 'transcript', text: 'flattened', isFinal: true })
+      ws.deliver({
+        type: 'text',
+        partial: false,
+        text: 'Here are your local rewards near Northern Quarter: **UNITOM**: 15% off design books. **Siop Shop**: Free doughnut.',
+      })
+      ws.deliver({ type: 'turn_complete', turnIndex: 4 })
+    })
+
+    allFormatted = screen.getAllByTestId('assistant-formatted-content')
+    latest = allFormatted[allFormatted.length - 1]!
+    const flatItems = within(latest).getAllByRole('listitem')
+    expect(flatItems.map((li) => li.querySelector('strong')?.textContent)).toEqual([
+      'UNITOM',
+      'Siop Shop',
+    ])
+    expect(latest.textContent).not.toContain('**')
+  })
 })
