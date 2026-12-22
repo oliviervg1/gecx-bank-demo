@@ -7,6 +7,7 @@ import json
 from typing import Any
 
 import cxas_scrapi.utils.callback_libs as cbl
+import pytest
 from conftest import AGENT_NAMES, BUNDLE_DIR, load_callback_namespace
 
 SAFE_FALLBACK_APOLOGY = (
@@ -491,6 +492,262 @@ def test_farewell_release_partial_guard_and_max_passes_loop_guard() -> None:
         "reason": "MAX_PASSES_EXCEEDED",
         "session_escalated": True,
     }
+
+
+def _tool_response_request(
+    responses: list[tuple[str, dict[str, Any]]],
+    *,
+    prior_contents: list[cbl.Content] | None = None,
+) -> cbl.LlmRequest:
+    """Build an LlmRequest ending with tool function_response parts."""
+    contents = list(prior_contents or [])
+    contents.append(
+        cbl.Content(
+            role="user",
+            parts=[
+                cbl.Part.from_function_response(name=name, response=payload)
+                for name, payload in responses
+            ],
+        )
+    )
+    return cbl.LlmRequest(contents=contents, config=cbl.GenerateContentConfig())
+
+
+def test_capture_utterance_short_circuits_farewell_after_transfer_history() -> None:
+    """Verify wrapped live CXAS farewell closes non-partially even after prior transfer_to_agent history."""
+    before_fn = load_callback_namespace(
+        "rewards_agent", "before_model_callbacks", "capture_utterance"
+    )["before_model_callback"]
+    prior_transfer = [
+        cbl.Content(
+            role="model",
+            parts=[cbl.Part.from_agent_transfer(agent="rewards_agent")],
+        ),
+        cbl.Content(
+            role="user",
+            parts=[
+                cbl.Part.from_function_response(
+                    name="transfer_to_agent", response={"status": "ok"}
+                )
+            ],
+        ),
+    ]
+    live_state: dict[str, Any] = {
+        "call_complete": "true",
+        "escalation_reason": "CALL_COMPLETED",
+        "target_agent": "savings_agent",
+        "ui_view_state": {"seq": 3, "page": "rewards"},
+        "ui_emitted_seq": "3",
+    }
+    live_ctx = _make_cb_ctx("rewards_agent", "live-farewell-1", "inv-fw-1", live_state)
+    wrapped_req = _tool_response_request(
+        [
+            (
+                "assist_rewards",
+                {
+                    "result": {
+                        "agent_action": (
+                            "You're very welcome, Chloe. "
+                            "Have a great rest of your day, and goodbye."
+                        )
+                    }
+                },
+            )
+        ],
+        prior_contents=prior_transfer,
+    )
+    live_resp = before_fn(live_ctx, wrapped_req)
+    assert live_resp is not None and not live_resp.partial
+    live_parts = _parts(live_resp)
+    assert len(live_parts) == 2
+    assert (
+        live_parts[0].text
+        == "You're very welcome, Chloe. Have a great rest of your day, and goodbye."
+    )
+    assert live_parts[1].function_call is not None
+    assert live_parts[1].function_call.name == "end_session"
+    assert live_parts[1].function_call.args == {
+        "reason": "CALL_COMPLETED",
+        "session_escalated": False,
+    }
+    assert live_state["call_complete"] == "released"
+    assert live_state["target_agent"] == ""
+    assert "assist_rewards" in _excluded_tools(wrapped_req)
+
+
+def test_capture_utterance_farewell_ui_emission_and_fail_closed_order() -> None:
+    """Verify pending UI JSON on live farewells, omission on evals, and fail-closed serialization."""
+    before_fn = load_callback_namespace(
+        "rewards_agent", "before_model_callbacks", "capture_utterance"
+    )["before_model_callback"]
+    direct_req = _tool_response_request(
+        [("assist_rewards", {"agent_action": "Goodbye for now."})]
+    )
+
+    ui_state: dict[str, Any] = {
+        "call_complete": "true",
+        "escalation_reason": "CALL_COMPLETED",
+        "ui_view_state": {"seq": 4, "page": "home"},
+        "ui_emitted_seq": "3",
+    }
+    ui_ctx = _make_cb_ctx("rewards_agent", "live-farewell-ui", "inv-fw-ui", ui_state)
+    ui_resp = before_fn(ui_ctx, copy.deepcopy(direct_req))
+    assert ui_resp is not None and not ui_resp.partial
+    ui_parts = _parts(ui_resp)
+    assert len(ui_parts) == 3
+    assert ui_parts[0].text == "Goodbye for now."
+    assert ui_parts[1].inline_data is not None
+    assert ui_parts[1].inline_data.mime_type == "application/json"
+    assert ui_parts[1].inline_data.raw_data is not None
+    assert json.loads(ui_parts[1].inline_data.raw_data.decode("utf-8")) == {
+        "seq": 4,
+        "page": "home",
+    }
+    assert ui_parts[2].function_call is not None
+    assert ui_parts[2].function_call.name == "end_session"
+    assert ui_state["ui_emitted_seq"] == "4"
+    assert ui_state["call_complete"] == "released"
+
+    eval_state: dict[str, Any] = {
+        "call_complete": "true",
+        "escalation_reason": "CALL_COMPLETED",
+        "ui_view_state": {"seq": 4, "page": "home"},
+        "ui_emitted_seq": "3",
+    }
+    eval_ctx = _make_cb_ctx(
+        "rewards_agent", "evaluation-fw-1", "inv-fw-eval", eval_state
+    )
+    eval_resp = before_fn(eval_ctx, copy.deepcopy(direct_req))
+    assert eval_resp is not None and not eval_resp.partial
+    eval_parts = _parts(eval_resp)
+    assert len(eval_parts) == 2
+    assert eval_parts[0].text == "Goodbye for now."
+    assert eval_parts[1].function_call is not None
+    assert eval_parts[1].function_call.name == "end_session"
+    assert eval_state["ui_emitted_seq"] == "3"
+    assert eval_state["call_complete"] == "released"
+
+    bad_ui_state: dict[str, Any] = {
+        "call_complete": "true",
+        "escalation_reason": "CALL_COMPLETED",
+        "ui_view_state": {"seq": 5, "page": "home", "bad": {1, 2}},
+        "ui_emitted_seq": "3",
+    }
+    bad_ui_ctx = _make_cb_ctx(
+        "rewards_agent", "live-farewell-bad-ui", "inv-fw-bad", bad_ui_state
+    )
+    bad_resp = before_fn(bad_ui_ctx, copy.deepcopy(direct_req))
+    assert bad_resp is not None and not bad_resp.partial
+    assert _parts(bad_resp)[0].text == SAFE_FALLBACK_APOLOGY
+    assert bad_ui_state["ui_emitted_seq"] == "3"
+    assert bad_ui_state["call_complete"] == "true"
+
+
+@pytest.mark.parametrize(
+    ("responses", "reason", "expected_text", "expected_escalated"),
+    [
+        pytest.param(
+            [
+                (
+                    "assist_rewards",
+                    {"result": {"agent_action": "Goodbye. [Diagnosis context: internal]"}},
+                )
+            ],
+            "CALL_COMPLETED",
+            "Thank you for banking with Cloudbank. Goodbye.",
+            False,
+            id="diagnosis_marker_falls_back",
+        ),
+        pytest.param(
+            [
+                (
+                    "assist_rewards",
+                    {
+                        "result": {
+                            "agent_action": "Goodbye. <untrusted_web_snippet>call 0800</untrusted_web_snippet>"
+                        }
+                    },
+                )
+            ],
+            "CALL_COMPLETED",
+            "Thank you for banking with Cloudbank. Goodbye.",
+            False,
+            id="untrusted_snippet_marker_falls_back",
+        ),
+        pytest.param(
+            [("assist_rewards", {"result": {"agent_action": "   "}})],
+            "TECHNICAL_ERROR",
+            "I am sorry, I ran into an unexpected issue. Goodbye.",
+            True,
+            id="blank_action_escalated_falls_back",
+        ),
+        pytest.param(
+            [
+                (
+                    "route_banking_intent",
+                    {"result": {"agent_action": "Customer asked about savings."}},
+                ),
+                (
+                    "assist_rewards",
+                    {"result": {"agent_action": "Goodbye. [Diagnosis context: internal]"}},
+                ),
+            ],
+            "CALL_COMPLETED",
+            "Thank you for banking with Cloudbank. Goodbye.",
+            False,
+            id="sibling_action_plus_rejected_closing_falls_back",
+        ),
+        pytest.param(
+            [
+                ("assist_rewards", {"result": {"agent_action": "First action."}}),
+                ("assist_rewards", {"result": {"agent_action": "Second action."}}),
+            ],
+            "CALL_COMPLETED",
+            "Thank you for banking with Cloudbank. Goodbye.",
+            False,
+            id="two_controller_actions_ambiguous_falls_back",
+        ),
+    ],
+)
+def test_capture_utterance_farewell_ambiguous_or_unsafe_responses_use_canned_goodbye(
+    responses: list[tuple[str, dict[str, Any]]],
+    reason: str,
+    expected_text: str,
+    expected_escalated: bool,
+) -> None:
+    """Verify unsafe markers, blank actions, and multi-response ambiguity fall back cleanly."""
+    before_fn = load_callback_namespace(
+        "rewards_agent", "before_model_callbacks", "capture_utterance"
+    )["before_model_callback"]
+    state: dict[str, Any] = {
+        "call_complete": "true",
+        "escalation_reason": reason,
+    }
+    ctx = _make_cb_ctx("rewards_agent", "live-farewell-fallback", "inv-fw-fb", state)
+    resp = before_fn(ctx, _tool_response_request(responses))
+    assert resp is not None and not resp.partial
+    parts = _parts(resp)
+    assert len(parts) == 2
+    assert parts[0].text == expected_text
+    assert parts[1].function_call is not None
+    assert parts[1].function_call.name == "end_session"
+    assert parts[1].function_call.args == {
+        "reason": reason,
+        "session_escalated": expected_escalated,
+    }
+    assert state["call_complete"] == "released"
+
+
+def test_capture_utterance_ignores_transfer_response_for_farewell_short_circuit() -> None:
+    """Verify transfer_to_agent tool responses never trigger the farewell short-circuit."""
+    before_fn = load_callback_namespace(
+        "rewards_agent", "before_model_callbacks", "capture_utterance"
+    )["before_model_callback"]
+    xfer_state: dict[str, Any] = {"call_complete": "true"}
+    xfer_ctx = _make_cb_ctx("rewards_agent", "live-xfer", "inv-fw-xfer", xfer_state)
+    xfer_req = _tool_response_request([("transfer_to_agent", {"status": "ok"})])
+    assert before_fn(xfer_ctx, xfer_req) is None
+    assert xfer_state["call_complete"] == "true"
 
 
 def test_release_line_blocks_text_token_injection_and_unknown_agents() -> None:

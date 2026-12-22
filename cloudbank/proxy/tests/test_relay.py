@@ -2031,3 +2031,89 @@ async def test_relay_atomic_grant_id_throttling_and_v2_ui_state_privacy_normaliz
     finally:
         await browser.push(ClientStop(type="stop").model_dump_json())
         await task
+
+
+@pytest.mark.asyncio
+async def test_relay_strips_prosody_and_composite_tags_across_streamed_frame_boundaries(
+    fake_upstream: FakeUpstream,
+) -> None:
+    """Verify stateless per-frame sanitization strips complete prosody/emotion tags across successive streamed frames."""
+    # Direct sanitize_server_text checks for every prosody rate and Composite v2 tag in our prompt contract.
+    assert (
+        sanitize_server_text(
+            '<prosody rate="105%"><warm><positive> Your savings pot is growing nicely. <short pause> Ready to look closer?'
+        )
+        == "Your savings pot is growing nicely. Ready to look closer?"
+    )
+    assert (
+        sanitize_server_text(
+            '<prosody rate="90%"><clear><calm> Overpaying £200 a month saves £17,849.18. '
+            '<prosody rate="100%"><breath> These figures are indicative only.'
+        )
+        == "Overpaying £200 a month saves £17,849.18. These figures are indicative only."
+    )
+    assert sanitize_server_text('<prosody rate="90%"><warm><breath>') == ""
+
+    # End-to-end Relay streaming across successive sessionOutput.text frames.
+    browser = FakeBrowser()
+    relay = Relay(
+        browser=browser,
+        upstream=fake_upstream,
+        app_resource="apps/x",
+        session_id="s-stream-prosody",
+    )
+    task = asyncio.create_task(
+        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=2))
+    )
+    try:
+        await fake_upstream.recv_from_proxy()
+
+        await fake_upstream.inject(
+            {
+                "sessionOutput": {
+                    "text": '<prosody rate="90%"><warm> Starting from November, overpaying £200 a month totals £2,400.',
+                    "turnCompleted": False,
+                }
+            }
+        )
+        # Tag-only frame between streamed sentences is dropped without emitting empty ServerText.
+        await fake_upstream.inject(
+            {
+                "sessionOutput": {
+                    "text": '<prosody rate="100%"><breath><clear>',
+                    "turnCompleted": False,
+                }
+            }
+        )
+        await fake_upstream.inject(
+            {
+                "sessionOutput": {
+                    "text": '<prosody rate="100%"><positive> That saves £17,849.18, <short pause> an indicative illustration only.',
+                    "turnCompleted": True,
+                    "turnIndex": 1,
+                }
+            }
+        )
+        await browser.wait_for_message("turn_complete")
+
+        await fake_upstream.inject(
+            {
+                "sessionOutput": {
+                    "text": '<prosody rate="105%"><warm> Your current balance is £4,250.75.',
+                    "turnCompleted": True,
+                    "turnIndex": 2,
+                }
+            }
+        )
+        await browser.wait_for_message("turn_complete")
+
+        text_msgs = [m for m in browser.parsed_messages() if m["type"] == "text"]
+        assert [(m["text"], m["partial"]) for m in text_msgs] == [
+            ("Starting from November, overpaying £200 a month totals £2,400.", True),
+            ("That saves £17,849.18, an indicative illustration only.", False),
+            ("Your current balance is £4,250.75.", False),
+        ]
+    finally:
+        await browser.close()
+        await fake_upstream.close()
+        await task

@@ -56,7 +56,7 @@ def assist_savings(
         snapshot = _normalize_snapshot(context.state.get("customer_snapshot") or {})
         if not snapshot:
             return {
-                "agent_action": "I could not load your savings details right now. Please try your question again in a moment."
+                "agent_action": "I couldn't load your savings details right now. Please try your question again in a moment."
             }
         return _dispatch_savings(
             snapshot["savings"],
@@ -68,7 +68,7 @@ def assist_savings(
     except Exception:
         logger.exception("assist_savings failed")
         return {
-            "agent_action": "I am sorry, I ran into a temporary issue checking your savings pot. Please ask again in a moment."
+            "agent_action": "I'm sorry, I ran into a temporary issue checking your savings pot. Please ask again in a moment."
         }
 
 
@@ -174,9 +174,8 @@ def _capabilities_message() -> str:
     """Return the shared four-product capabilities summary."""
     return (
         "I can help with everyday banking and spending, your savings pot and goal "
-        "projections, your mortgage payments, overpayments, and fixed-rate renewal "
-        "options, or local partner rewards and weekend high street plans. "
-        "Which area would you like to explore?"
+        "projections, your mortgage payments and renewal options, or local partner "
+        "rewards and walking plans. Which area would you like to explore?"
     )
 
 
@@ -189,7 +188,7 @@ def _farewell_response() -> dict[str, str]:
     context.state["call_complete"] = "true"
     suffix = f", {first_name}" if first_name else ""
     return {
-        "agent_action": f"You are very welcome{suffix}. Have a great rest of your day, and goodbye."
+        "agent_action": f"You're very welcome{suffix}. Have a great rest of your day, and goodbye."
     }
 
 
@@ -200,13 +199,13 @@ def _shared_navigation_response(intent: str) -> dict[str, str]:
         context.state["handoff_context"] = {}
         _emit_ui_view({"page": "home"})
         return {
-            "agent_action": "I have opened your Home summary on screen. What would you like to check next?"
+            "agent_action": "I've opened your Home summary on screen. What would you like to check next?"
         }
     if intent == "NAVIGATE_PROFILE":
         context.state["handoff_context"] = {}
         _emit_ui_view({"page": "profile"})
         return {
-            "agent_action": "I have opened your Profile page, where your personal details and card controls live. Let me know what else you would like to look at."
+            "agent_action": "I've opened your Profile page, where your personal details and card controls live. Let me know what else you'd like to look at."
         }
     return {"agent_action": _capabilities_message()}
 
@@ -226,7 +225,7 @@ def _unclear_reset_home_response() -> dict[str, str]:
     """Navigate to Home and restate capabilities on Strike 2 without ending the session."""
     _emit_ui_view({"page": "home"})
     return {
-        "agent_action": f"I have opened your Home summary on screen. {_capabilities_message()}"
+        "agent_action": f"I've opened your Home summary on screen. {_capabilities_message()}"
     }
 # END SYNCED_CONTROLLER_COMMON
 
@@ -387,8 +386,8 @@ def _handle_summary(
         "agent_action": (
             f"As of {statement_month}, your {sav['goal_name']} in {sav['name']} holds "
             f"{_format_gbp(sav['balance_pence'])} toward your {_format_gbp(sav['goal_target_pence'])} target "
-            f"at {_format_bps(sav['aer_bps'])} AER, with {_format_gbp(sav['monthly_contribution_pence'])} "
-            f"going in each month, putting you on track to reach your goal in {months} months ({target_label})."
+            f"at {_format_bps(sav['aer_bps'])} AER. With {_format_gbp(sav['monthly_contribution_pence'])} "
+            f"going in each month, you're on track to reach your goal in {months} months, by {target_label}."
         )
     }
 
@@ -401,8 +400,8 @@ def _handle_interest_rate(sav: dict[str, Any], statement_month: str) -> dict:
     _emit_ui_view({"page": "savings", "extra_monthly_pence": 0})
     return {
         "agent_action": (
-            f"In {statement_month}, your {sav['name']} earns {_format_bps(sav['aer_bps'])} AER "
-            f"({_format_bps(sav['gross_rate_bps'])} gross compounded monthly). On your current "
+            f"In {statement_month}, your {sav['name']} earns {_format_bps(sav['aer_bps'])} AER, "
+            f"which is {_format_bps(sav['gross_rate_bps'])} gross compounded monthly. On your current "
             f"{_format_gbp(sav['balance_pence'])} balance alone, that adds {_format_gbp(annual_int)} in interest over 12 months."
         )
     }
@@ -447,14 +446,14 @@ def _format_projection_reply(
             f"Your {sav['goal_name']} currently holds {_format_gbp(sav['balance_pence'])} at "
             f"{_format_bps(sav['aer_bps'])} AER as of {statement_month}. Adding {_format_gbp(extra_pence)} a month{source_note} "
             f"lifts your monthly saving to {_format_gbp(total_monthly)}, {saved_clause}"
-            f"reaching your {_format_gbp(target_pence)} target in {proj_months} months ({proj_date})."
+            f"reaching your {_format_gbp(target_pence)} target in {proj_months} months, by {proj_date}."
         )
 
     return (
         f"As of {statement_month}, your {sav['goal_name']} in {sav['name']} holds "
-        f"{_format_gbp(sav['balance_pence'])} at {_format_bps(sav['aer_bps'])} AER, and saving "
+        f"{_format_gbp(sav['balance_pence'])} at {_format_bps(sav['aer_bps'])} AER. Saving "
         f"{_format_gbp(total_monthly)} a month puts you on track to reach {_format_gbp(target_pence)} "
-        f"in {proj_months} months ({proj_date})."
+        f"in {proj_months} months, by {proj_date}."
     )
 
 
@@ -529,7 +528,7 @@ def _handle_switch_intent(switch_intent: str) -> dict:
         target, label = targets[switch_intent]
         if int(context.state.get("pass_count") or "0") > 4:
             return {
-                "agent_action": f"Sure, tell me what you would like to check on your {label}."
+                "agent_action": f"Sure, tell me what you'd like to check on your {label}."
             }
         context.state["unclear_count"] = "0"
         if switch_intent == "REWARDS":
@@ -543,7 +542,7 @@ def _handle_switch_intent(switch_intent: str) -> dict:
 def _handle_unclear() -> dict:
     """Two-strike non-terminating unclear input ladder."""
     strike_one = _increment_unclear(
-        "Sorry, I did not quite catch that. Would you like help with your savings pot, everyday banking, your mortgage, or local rewards?"
+        "Sorry, I didn't quite catch that. Would you like help with your savings pot, everyday banking, your mortgage, or local rewards?"
     )
     if strike_one is not None:
         return strike_one

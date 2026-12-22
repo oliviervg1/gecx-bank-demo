@@ -77,7 +77,7 @@ def assist_mortgages(
         snapshot = _normalize_snapshot(context.state.get("customer_snapshot") or {})
         if not snapshot:
             return {
-                "agent_action": "I could not load your mortgage details right now. Please try your question again in a moment."
+                "agent_action": "I couldn't load your mortgage details right now. Please try your question again in a moment."
             }
         return _dispatch_mortgage(
             snapshot,
@@ -89,7 +89,7 @@ def assist_mortgages(
     except Exception:
         logger.exception("assist_mortgages failed")
         return {
-            "agent_action": "I am sorry, I ran into a temporary issue checking your mortgage details. Please ask again in a moment."
+            "agent_action": "I'm sorry, I ran into a temporary issue checking your mortgage details. Please ask again in a moment."
         }
 
 
@@ -195,9 +195,8 @@ def _capabilities_message() -> str:
     """Return the shared four-product capabilities summary."""
     return (
         "I can help with everyday banking and spending, your savings pot and goal "
-        "projections, your mortgage payments, overpayments, and fixed-rate renewal "
-        "options, or local partner rewards and weekend high street plans. "
-        "Which area would you like to explore?"
+        "projections, your mortgage payments and renewal options, or local partner "
+        "rewards and walking plans. Which area would you like to explore?"
     )
 
 
@@ -210,7 +209,7 @@ def _farewell_response() -> dict[str, str]:
     context.state["call_complete"] = "true"
     suffix = f", {first_name}" if first_name else ""
     return {
-        "agent_action": f"You are very welcome{suffix}. Have a great rest of your day, and goodbye."
+        "agent_action": f"You're very welcome{suffix}. Have a great rest of your day, and goodbye."
     }
 
 
@@ -221,13 +220,13 @@ def _shared_navigation_response(intent: str) -> dict[str, str]:
         context.state["handoff_context"] = {}
         _emit_ui_view({"page": "home"})
         return {
-            "agent_action": "I have opened your Home summary on screen. What would you like to check next?"
+            "agent_action": "I've opened your Home summary on screen. What would you like to check next?"
         }
     if intent == "NAVIGATE_PROFILE":
         context.state["handoff_context"] = {}
         _emit_ui_view({"page": "profile"})
         return {
-            "agent_action": "I have opened your Profile page, where your personal details and card controls live. Let me know what else you would like to look at."
+            "agent_action": "I've opened your Profile page, where your personal details and card controls live. Let me know what else you'd like to look at."
         }
     return {"agent_action": _capabilities_message()}
 
@@ -247,7 +246,7 @@ def _unclear_reset_home_response() -> dict[str, str]:
     """Navigate to Home and restate capabilities on Strike 2 without ending the session."""
     _emit_ui_view({"page": "home"})
     return {
-        "agent_action": f"I have opened your Home summary on screen. {_capabilities_message()}"
+        "agent_action": f"I've opened your Home summary on screen. {_capabilities_message()}"
     }
 # END SYNCED_CONTROLLER_COMMON
 
@@ -553,7 +552,7 @@ def _handle_summary(
             f"balance of {_format_gbp(mg['balance_pence'])} at {_format_bps(mg['interest_rate_bps'])} "
             f"fixed until {_format_iso_month_year(mg['fixed_until'])}, with "
             f"{_format_months_duration(mg['term_remaining_months'])} remaining. Your next payment of "
-            f"{_format_gbp(mg['next_payment']['amount_pence'])} is due on {next_due}, and you have "
+            f"{_format_gbp(mg['next_payment']['amount_pence'])} is due on {next_due}, and you've got "
             f"{_format_gbp(rem_allow)} left in your 10% fee-free overpayment allowance this year."
         )
     }
@@ -587,7 +586,7 @@ def _handle_allowance(mg: dict[str, Any], statement_month: str) -> dict:
     return {
         "agent_action": (
             f"As of {statement_month}, your annual 10% fee-free overpayment allowance is "
-            f"{_format_gbp(mg['annual_overpayment_allowance_pence'])}; you have overpaid "
+            f"{_format_gbp(mg['annual_overpayment_allowance_pence'])}. You've overpaid "
             f"{_format_gbp(mg['overpaid_this_year_pence'])} so far this year, leaving "
             f"{_format_gbp(rem_allow)} before any early repayment charge applies."
         )
@@ -619,11 +618,11 @@ def _format_overpayment_reply(
 
     if not res["paid_off"]:
         outcome_clause = (
-            "However, the combined monthly payment still does not cover enough principal to clear the balance within 50 years."
+            "However, the combined monthly payment still doesn't cover enough principal to clear the balance within 50 years."
         )
     elif not res.get("baseline_paid_off", True):
         outcome_clause = (
-            f"Because your scheduled payment alone does not amortise the balance within 50 years, "
+            f"Because your scheduled payment alone doesn't amortise the balance within 50 years, "
             f"this overpayment brings payoff down to {_format_months_duration(res['projected_months'])}."
         )
     elif res["projected_months"] == 0:
@@ -632,8 +631,8 @@ def _format_overpayment_reply(
         )
     else:
         outcome_clause = (
-            f"It would shave {_format_months_duration(res['months_saved'])} off your remaining term "
-            f"(down to {_format_months_duration(res['projected_months'])}) and save {_format_gbp(res['interest_saved_pence'])} in total interest."
+            f"That'd shave {_format_months_duration(res['months_saved'])} off your remaining term, "
+            f"bringing it down to {_format_months_duration(res['projected_months'])}, and save {_format_gbp(res['interest_saved_pence'])} in total interest."
         )
     return (
         f"Starting from {statement_month}, overpaying {proposal_text} {cap_clause}. "
@@ -661,9 +660,9 @@ def _handle_overpayment_projection(
         )
         return {
             "agent_action": (
-                f"I have opened the overpayment calculator for {statement_month}. You have "
-                f"{_format_gbp(rem_allow)} remaining in your 10% fee-free allowance this year; "
-                "what monthly or lump-sum overpayment amount would you like to test?"
+                f"I've opened the overpayment calculator for {statement_month}. You've got "
+                f"{_format_gbp(rem_allow)} remaining in your 10% fee-free allowance this year. "
+                "What monthly or lump-sum overpayment amount would you like to test?"
             )
         }
 
@@ -691,7 +690,7 @@ def _handle_rate_options(mg: dict[str, Any], statement_month: str) -> dict:
         else:
             delta_str = "unchanged"
         comparisons.append(
-            f"the {opt['label']} at {_format_bps(opt['rate_bps'])} would be {_format_gbp(new_pmt)} a month ({delta_str})"
+            f"the {opt['label']} at {_format_bps(opt['rate_bps'])} would be {_format_gbp(new_pmt)} a month, {delta_str}"
         )
 
     context.state["mortgage_state"] = {}
@@ -717,11 +716,11 @@ def _handle_renter_guidance(snapshot: dict[str, Any], statement_month: str) -> d
     _emit_ui_view({"page": "mortgage", "subview": "overview"})
     return {
         "agent_action": (
-            f"You do not hold a Cloudbank mortgage right now, though as of {statement_month} an "
+            f"You don't hold a Cloudbank mortgage right now, though as of {statement_month} an "
             f"indicative 4.5 times income multiple on {_format_gbp(income_pence)} suggests borrowing "
-            f"up to {_format_gbp(max_borrow_pence)}, or a property budget around "
-            f"{_format_gbp(budget_with_goal_pence)} once your {_format_gbp(sav['goal_target_pence'])} "
-            f"{sav['goal_name']} is complete ({_format_gbp(remaining_deposit_pence)} left to go). "
+            f"up to {_format_gbp(max_borrow_pence)}. Once your {_format_gbp(sav['goal_target_pence'])} "
+            f"{sav['goal_name']} is complete, with {_format_gbp(remaining_deposit_pence)} left to go, "
+            f"that would put your property budget around {_format_gbp(budget_with_goal_pence)}. "
             f"{_ILLUSTRATION_NOTE} Would you like to look at your {sav['goal_name']} projection?"
         )
     }
@@ -752,7 +751,7 @@ def _handle_switch_intent(switch_intent: str) -> dict:
         target, label = targets[switch_intent]
         if int(context.state.get("pass_count") or "0") > 4:
             return {
-                "agent_action": f"Sure, tell me what you would like to check on your {label}."
+                "agent_action": f"Sure, tell me what you'd like to check on your {label}."
             }
         context.state["unclear_count"] = "0"
         context.state["mortgage_state"] = {}
@@ -770,7 +769,7 @@ def _handle_unclear() -> dict:
     prompt = (
         "Would you like to look at your savings deposit pot projection, or check something else on your accounts?"
         if mortgage_st.get("pending_savings_pivot")
-        else "Sorry, I did not quite catch that. Would you like help with your mortgage, your savings pot, everyday banking, or local rewards?"
+        else "Sorry, I didn't quite catch that. Would you like help with your mortgage, your savings pot, everyday banking, or local rewards?"
     )
     strike_one = _increment_unclear(prompt)
     if strike_one is not None:

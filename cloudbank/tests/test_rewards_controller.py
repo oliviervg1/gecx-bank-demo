@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -11,10 +13,14 @@ import jsonschema
 import pytest
 from conftest import (
     BUNDLE_DIR,
+    CLOUDBANK_DIR,
     SHARED_DIR,
     load_controller_namespace,
     make_seeded_state,
 )
+
+sys.path.insert(0, str(CLOUDBANK_DIR / "scripts"))
+import sync_shared as _sync_shared  # noqa: E402
 
 # Isolated synthetic catalogue used by deterministic edge-case tests so swapping
 # cloudbank/shared/rewards_merchants.json to a partner_pilot list never breaks push.sh pytest.
@@ -889,7 +895,7 @@ def test_weather_parser_daily_high_and_live_precip_enum_types(
         day_preference="saturday",
     )
     snow_txt = _assert_rewards_envelope(snow_res, snow_state, ui_view_state_schema)
-    assert "with a high around 1 degree Celsius (80% snow chance)" in snow_txt
+    assert "with a high around 1 degree Celsius, with an 80% chance of snow" in snow_txt
     assert "wintry weather" in snow_txt
     assert "rain chance" not in snow_txt.lower()
     assert "showers" not in snow_txt.lower()
@@ -1276,7 +1282,7 @@ def test_distant_merchant_details_never_exceeds_schema_route_bounds(
         location_override="M3 3JE",
     )
     unk_txt = _assert_rewards_envelope(unk_geo, state, ui_view_state_schema)
-    assert "do not have a participating Cloudbank local offer listed" in unk_txt
+    assert "don't have a participating Cloudbank local offer listed" in unk_txt
     assert "Google Maps data" in unk_txt
     assert state["ui_view_state"]["seq"] == prev_seq + 1
     assert state["ui_view_state"]["rewards_city"] == "Manchester"
@@ -1391,7 +1397,7 @@ def test_distinct_same_city_postcodes_browser_revocation_and_non_uk_rejection(
 
     edinburgh = ns["assist_rewards"](query_type="nearby_offers", location_override="Edinburgh")
     ed_txt = _assert_rewards_envelope(edinburgh, state, ui_view_state_schema)
-    assert "no participating Cloudbank local partner offers near Edinburgh" in ed_txt
+    assert "aren't any participating Cloudbank local partner offers near Edinburgh" in ed_txt
 
     def _belfast_geo(op: str, inp: dict[str, Any]) -> Any:
         return {
@@ -1417,7 +1423,7 @@ def test_distinct_same_city_postcodes_browser_revocation_and_non_uk_rejection(
     ns_ni = _load_synthetic_rewards_ns(st_ni, maps_handler=_belfast_geo)
     ni_res = ns_ni["assist_rewards"](query_type="nearby_offers", location_override="Belfast")
     ni_txt = _assert_rewards_envelope(ni_res, st_ni, ui_view_state_schema)
-    assert "no participating Cloudbank local partner offers near Belfast" in ni_txt
+    assert "aren't any participating Cloudbank local partner offers near Belfast" in ni_txt
 
     # Non-UK places inside the lat/lng bounding rectangle (Dublin & Calais) are rejected!
     def _non_uk_geo(op: str, inp: dict[str, Any]) -> Any:
@@ -1520,8 +1526,8 @@ def test_mixed_failures_timeout_privacy_safe_logs_and_explicit_today_itinerary(
     assert "local high street walking plan for today in " in txt
     assert "your today" not in txt.lower()
     assert (
-        "Some live Google Maps details could not be loaded" in txt
-        or "Part of the street walking path could not be loaded" in txt
+        "Some live Google Maps details couldn't be loaded" in txt
+        or "Part of the street walking path couldn't be loaded" in txt
     )
     assert "typical hours" in txt
     assert "53.4801" not in caplog.text
@@ -1783,7 +1789,7 @@ def test_bidirectional_spoke_pivots_and_wall_clock_weekend_weather(
     state["pass_count"] = "5"
     blocked = rew_ns["assist_rewards"](switch_intent="SAVINGS")
     assert state["target_agent"] == ""
-    assert "Sure, tell me what you would like to check" in blocked["agent_action"]
+    assert "Sure, tell me what you'd like to check" in blocked["agent_action"]
 
     fw = rew_ns["assist_rewards"](switch_intent="FAREWELL")
     _assert_rewards_envelope(fw, state, ui_view_state_schema)
@@ -1816,7 +1822,7 @@ def test_conversational_four_stage_journey_state_carryover_and_day_inheritance(
     # Turn 2: bare 'yes' confirms Stage 1, persists confirmed_origin_key IMMEDIATELY, prompts Stage 2 categories
     t2 = ns["assist_rewards"](location_confirmed="yes")
     t2_txt = _assert_rewards_envelope(t2, state, ui_view_state_schema)
-    assert "Great, I have set your area to Northern Quarter, Manchester." in t2_txt
+    assert "Great, I've set your area to Northern Quarter, Manchester." in t2_txt
     assert "Cafes & Bakeries" in t2_txt and "Independent Shops" in t2_txt
     assert state["rewards_state"]["stage"] == "awaiting_categories"
     assert state["rewards_state"]["confirmed_origin_key"].startswith("persona|Northern Quarter, Manchester|")
@@ -1873,7 +1879,7 @@ def test_conversational_four_stage_journey_state_carryover_and_day_inheritance(
     ns_stray = _load_synthetic_rewards_ns(st_stray)
     s1 = ns_stray["assist_rewards"](location_confirmed="yes")
     assert st_stray["unclear_count"] == "1"
-    assert "did not quite catch that" in s1["agent_action"]
+    assert "didn't quite catch that" in s1["agent_action"]
     s2 = ns_stray["assist_rewards"](location_confirmed="no")
     assert st_stray["unclear_count"] == "0"
     assert st_stray["ui_view_state"]["page"] == "home"
@@ -2042,7 +2048,7 @@ def test_itinerary_hop2b_middle_stop_bridging_drive_mode_and_incomplete_route_no
         day_preference="saturday",
     )
     inc_txt = _assert_rewards_envelope(inc_res, st_inc, ui_view_state_schema)
-    assert "Part of the street walking path could not be loaded" in inc_txt
+    assert "Part of the street walking path couldn't be loaded" in inc_txt
     last_leg = st_inc["ui_view_state"]["rewards_itinerary_legs"][-1]
     assert last_leg["distance_status"] == "live"
     assert "encoded_polyline" not in last_leg
@@ -2197,7 +2203,7 @@ def test_zero_merchant_default_city_reports_immediately_without_empty_category_p
     ns = _load_synthetic_rewards_ns(st, catalog=zero_city_catalog)
     out = ns["assist_rewards"](query_type="nearby_offers")
     txt = _assert_rewards_envelope(out, st, ui_view_state_schema)
-    assert "no participating Cloudbank local offers listed in Cardiff" in txt
+    assert "aren't any participating Cloudbank local offers listed in Cardiff" in txt
     assert "Bristol" in txt
     assert "Which categories" not in txt
     assert st["rewards_state"]["stage"] == "awaiting_proposed_city"
@@ -2444,7 +2450,7 @@ def test_itinerary_followup_extend_retry_and_mixed_location_decline(
         day_preference="today",
     )
     first_txt = _assert_rewards_envelope(first_try, st_retry, ui_view_state_schema)
-    assert "Part of the street walking path could not be loaded" in first_txt
+    assert "Part of the street walking path couldn't be loaded" in first_txt
     assert "for today in Manchester:" in first_txt
     assert st_retry["rewards_state"]["pending_itinerary_retry"] is True
 
@@ -2453,7 +2459,7 @@ def test_itinerary_followup_extend_retry_and_mixed_location_decline(
     second_txt = _assert_rewards_envelope(second_try, st_retry, ui_view_state_schema)
     assert "for today in Manchester:" in second_txt
     assert "drive from Northern Quarter, Manchester" in second_txt
-    assert "Part of the street walking path could not be loaded" not in second_txt
+    assert "Part of the street walking path couldn't be loaded" not in second_txt
     assert st_retry["ui_view_state"]["rewards_arrival_leg"].get("encoded_polyline")
     assert st_retry["rewards_state"]["pending_itinerary_retry"] is False
 
@@ -4383,3 +4389,665 @@ def test_browse_preserves_itinerary_add_stop_locks_existing_and_caps_walkable_di
     )
     assert verified["hours_status"] == "verified"
     assert verified["maps_uri"] == "https://maps.google.com/?cid=123456"
+
+
+# ---------------------------------------------------------------------------
+# Voice-mode rewards renderer tests (reusing _load_synthetic_rewards_ns)
+# ---------------------------------------------------------------------------
+
+_VOICE_RAW_24H_RE = re.compile(r"\b\d{2}:\d{2}\b")
+_VOICE_TAG_RE = re.compile(r"<(?:prosody\b[^>]*|[a-z][a-z -]{1,25})>", re.IGNORECASE)
+_VOICE_OPENING_RE = re.compile(r'^<prosody rate="\d+%"><warm>\s*')
+
+
+def _voice_mid_turn_tags(voice_text: str) -> list[str]:
+    """Return every audio/prosody tag appearing after the opening prosody+emotion stack."""
+    return _VOICE_TAG_RE.findall(_VOICE_OPENING_RE.sub("", voice_text, count=1))
+
+
+def _spoken_word_count(text: str) -> int:
+    """Count spoken words after stripping all inline angle-bracket voice tags."""
+    return len(_VOICE_TAG_RE.sub(" ", text).split())
+
+
+def _run_rendered_voice_turn(
+    ns: dict[str, Any],
+    state: dict[str, Any],
+    **kwargs: Any,
+) -> tuple[str, str]:
+    """Invoke assist_rewards once and render the matching voice-mode reply from fresh state."""
+    prev_ui = state.get("ui_view_state")
+    prev_seq = int(prev_ui.get("seq") or 0) if isinstance(prev_ui, dict) else 0
+    action = ns["assist_rewards"](**kwargs)["agent_action"]
+    cur_ui = state.get("ui_view_state")
+    cur_seq = int(cur_ui.get("seq") or 0) if isinstance(cur_ui, dict) else 0
+    voice = _sync_shared._render_rewards_voice_reply(
+        action,
+        ui_view_state=cur_ui if isinstance(cur_ui, dict) else None,
+        ui_updated=(cur_seq > prev_seq),
+        rewards_state=state.get("rewards_state")
+        if isinstance(state.get("rewards_state"), dict)
+        else None,
+        ctrl_ns=ns,
+    )
+    return action, voice
+
+
+def _build_single_city_catalog(
+    city_slug: str,
+    display_name: str,
+    area_label: str,
+    lat: float,
+    lng: float,
+    merchants: list[dict[str, Any]],
+    *,
+    catalog_mode: str = "partner_pilot",
+) -> dict[str, Any]:
+    """Build a compact synthetic single-city rewards catalogue for isolated voice renderer tests."""
+    return {
+        "catalog_mode": catalog_mode,
+        "cities": {
+            city_slug: {
+                "display_name": display_name,
+                "area_label": area_label,
+                "center_lat": lat,
+                "center_lng": lng,
+                "default_for_personas": ["chloe"],
+            }
+        },
+        "merchants": merchants,
+    }
+
+
+def _build_manchester_four_catalog() -> dict[str, Any]:
+    """Return a 4-venue Manchester catalogue covering spend thresholds, cashback, free perks, and ALL-CAPS names."""
+    return _build_single_city_catalog(
+        "manchester",
+        "Manchester",
+        "Northern Quarter, Manchester",
+        53.4824,
+        -2.2356,
+        [
+            {
+                "id": "manchester-piccadilly-records",
+                "name": "Piccadilly Records",
+                "city": "manchester",
+                "neighbourhood": "Northern Quarter",
+                "address": "53 Oldham Street, Manchester",
+                "postcode": "M1 1JR",
+                "lat": 53.4822,
+                "lng": -2.2348,
+                "category": "shops",
+                "reward_type": "fixed_off",
+                "discount_pence": 500,
+                "min_spend_pence": 3000,
+                "offer_title": "vinyl records and independent releases",
+                "typical_spend_pence": 3400,
+                "fallback_hours_by_day": {
+                    "weekday": "10:00-18:00",
+                    "saturday": "10:00-18:00",
+                    "sunday": "11:00-17:00",
+                },
+                "indoor": True,
+                "short_blurb": "Independent record shop.",
+                "itinerary_slot": "afternoon",
+            },
+            {
+                "id": "manchester-foundation-coffee",
+                "name": "Foundation Coffee House",
+                "city": "manchester",
+                "neighbourhood": "Northern Quarter",
+                "address": "11 Lever Street, Manchester",
+                "postcode": "M1 1BY",
+                "lat": 53.4819,
+                "lng": -2.2345,
+                "category": "coffee_and_bakery",
+                "reward_type": "cashback",
+                "discount_pct": 12,
+                "offer_title": "artisan coffee and breakfast bowls",
+                "typical_spend_pence": 1300,
+                "fallback_hours_by_day": {
+                    "weekday": "07:30-18:00",
+                    "saturday": "08:00-18:00",
+                    "sunday": "09:00-17:00",
+                },
+                "indoor": True,
+                "short_blurb": "Northern Quarter coffee house.",
+                "itinerary_slot": "morning",
+            },
+            {
+                "id": "manchester-unitom",
+                "name": "UNITOM",
+                "city": "manchester",
+                "neighbourhood": "Northern Quarter",
+                "address": "1a Stevenson Square, Manchester",
+                "postcode": "M1 1DN",
+                "lat": 53.4820,
+                "lng": -2.2347,
+                "category": "shops",
+                "reward_type": "percentage_off",
+                "discount_pct": 15,
+                "offer_title": "design books and prints",
+                "typical_spend_pence": 2600,
+                "fallback_hours_by_day": {
+                    "weekday": "10:00-18:00",
+                    "saturday": "10:00-18:00",
+                    "sunday": "11:00-17:00",
+                },
+                "indoor": True,
+                "short_blurb": "Independent design shop.",
+                "itinerary_slot": "late_morning",
+            },
+            {
+                "id": "manchester-siop-shop",
+                "name": "Siop Shop",
+                "city": "manchester",
+                "neighbourhood": "Northern Quarter",
+                "address": "53 Tib Street, Manchester",
+                "postcode": "M4 1LS",
+                "lat": 53.4833,
+                "lng": -2.2359,
+                "category": "coffee_and_bakery",
+                "reward_type": "free_perk",
+                "reward_badge": "Free doughnut",
+                "estimated_saving_pence": 350,
+                "offer_title": "with any speciality coffee",
+                "typical_spend_pence": 900,
+                "fallback_hours_by_day": {
+                    "weekday": "08:30-16:00",
+                    "saturday": "09:00-16:00",
+                    "sunday": "09:30-15:30",
+                },
+                "indoor": True,
+                "short_blurb": "Independent doughnut and coffee shop.",
+                "itinerary_slot": "afternoon",
+            },
+        ],
+        catalog_mode="sample_demo",
+    )
+
+
+def _build_punctuation_catalog() -> dict[str, Any]:
+    """Return a 2-venue catalogue with punctuation and parentheticals in merchant names."""
+    return _build_single_city_catalog(
+        "manchester",
+        "Manchester",
+        "Northern Quarter, Manchester",
+        53.4824,
+        -2.2356,
+        [
+            {
+                "id": "manchester-st-marks-east",
+                "name": "St. Mark's (East)",
+                "city": "manchester",
+                "neighbourhood": "Northern Quarter",
+                "address": "12 Oak Street, Manchester",
+                "postcode": "M4 5JD",
+                "lat": 53.4821,
+                "lng": -2.2345,
+                "category": "coffee_and_bakery",
+                "reward_type": "fixed_off",
+                "discount_pence": 500,
+                "min_spend_pence": 3000,
+                "offer_title": "espresso and sourdough",
+                "typical_spend_pence": 3400,
+                "fallback_hours_by_day": {
+                    "weekday": "08:30-16:30",
+                    "saturday": "08:30-16:30",
+                    "sunday": "09:00-16:00",
+                },
+                "indoor": True,
+                "short_blurb": "Bakery and espresso bar.",
+                "itinerary_slot": "morning",
+            },
+            {
+                "id": "manchester-la-books",
+                "name": "L.A. Books & Print (Soho)",
+                "city": "manchester",
+                "neighbourhood": "Northern Quarter",
+                "address": "24 Tib Street, Manchester",
+                "postcode": "M4 1SH",
+                "lat": 53.4828,
+                "lng": -2.2360,
+                "category": "shops",
+                "reward_type": "percentage_off",
+                "discount_pct": 15,
+                "offer_title": "art monographs",
+                "typical_spend_pence": 2800,
+                "fallback_hours_by_day": {
+                    "weekday": "10:00-18:00",
+                    "saturday": "10:00-18:00",
+                    "sunday": "11:00-17:00",
+                },
+                "indoor": True,
+                "short_blurb": "Art bookshop.",
+                "itinerary_slot": "afternoon",
+            },
+        ],
+    )
+
+
+def test_rewards_voice_reply_manchester_nearby_and_grouped_itinerary(
+    struct_fixtures: dict[str, dict[str, Any]],
+) -> None:
+    """Verify meaningful word reduction, venue-1 hours binding, grouped day parts, and full offer terms."""
+    catalog = _build_manchester_four_catalog()
+    state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns = _load_synthetic_rewards_ns(state, catalog=catalog)
+    ns["assist_rewards"](query_type="nearby_offers")
+    ns["assist_rewards"](location_confirmed="yes")
+
+    nearby_action, nearby_voice = _run_rendered_voice_turn(
+        ns, state, categories="shops,coffee_and_bakery"
+    )
+    assert nearby_voice.startswith('<prosody rate="105%"><warm> ')
+    assert "\n- " not in nearby_voice and not _VOICE_RAW_24H_RE.search(nearby_voice)
+    assert len(_voice_mid_turn_tags(nearby_voice)) <= 1
+    assert _spoken_word_count(nearby_voice) <= int(_spoken_word_count(nearby_action) * 0.85)
+    assert (
+        "Piccadilly Records, open ten till six, for £5 off vinyl records "
+        "and independent releases when you spend £30 or more"
+    ) in nearby_voice
+    assert (
+        "Foundation Coffee House for 12% cashback on artisan coffee and breakfast bowls"
+    ) in nearby_voice
+    assert "Unitom for 15% off design books and prints" in nearby_voice
+    assert "UNITOM" not in nearby_voice
+    assert "Siop Shop for a free doughnut with any speciality coffee" in nearby_voice
+    assert (
+        "This uses Google Maps data, with full hours and source links in the Rewards panel."
+        in nearby_voice
+    )
+
+    itin_action, itin_voice = _run_rendered_voice_turn(
+        ns, state, query_type="weekend_itinerary"
+    )
+    assert itin_voice.startswith('<prosody rate="90%"><warm> ')
+    assert _voice_mid_turn_tags(itin_voice) == ['<prosody rate="100%">']
+    assert "\n- " not in itin_voice and not _VOICE_RAW_24H_RE.search(itin_voice)
+    assert _spoken_word_count(itin_voice) <= int(_spoken_word_count(itin_action) * 0.80)
+    # Consecutive afternoon stops are grouped under one day-part label rather than repeated.
+    assert itin_voice.count("afternoon at") == 1
+    assert "On typical spend, you could save around £13.96" in itin_voice
+    assert "Light showers, a high of 11 degrees and a 65% chance of rain, and all stops are indoors." in itin_voice
+    assert (
+        "This uses Google Maps data, with full hours and source links in the Rewards panel."
+        in itin_voice
+    )
+    assert "when you spend £30 or more" in itin_voice
+    assert "a free doughnut with any speciality coffee" in itin_voice
+    assert "Unitom" in itin_voice and "UNITOM" not in itin_voice
+
+
+def test_rewards_voice_reply_punctuation_names_and_driving_mode(
+    struct_fixtures: dict[str, dict[str, Any]],
+) -> None:
+    """Verify punctuation-bearing names and driving mode never drop or corrupt stops."""
+    catalog = _build_punctuation_catalog()
+    state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns = _load_synthetic_rewards_ns(state, catalog=catalog)
+
+    nearby_action, nearby_voice = _run_rendered_voice_turn(
+        ns,
+        state,
+        query_type="nearby_offers",
+        categories="all",
+        location_override="Manchester",
+        travel_mode="driving",
+        day_preference="saturday",
+    )
+    assert _spoken_word_count(nearby_voice) < _spoken_word_count(nearby_action)
+    assert (
+        "L.A. Books & Print (Soho), open ten till six, for 15% off art monographs"
+        in nearby_voice
+    )
+    assert (
+        "St. Mark's (East) for £5 off espresso and sourdough when you spend £30 or more"
+        in nearby_voice
+    )
+    assert len(_voice_mid_turn_tags(nearby_voice)) <= 1
+
+    itin_action, itin_voice = _run_rendered_voice_turn(
+        ns,
+        state,
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="Manchester",
+        travel_mode="driving",
+        day_preference="saturday",
+    )
+    assert "drive from" in itin_action
+    assert itin_voice.startswith('<prosody rate="90%"><warm> ')
+    assert _voice_mid_turn_tags(itin_voice) == ['<prosody rate="100%">']
+    assert _spoken_word_count(itin_voice) <= int(_spoken_word_count(itin_action) * 0.80)
+    assert (
+        "morning at St. Mark's (East), open half eight till half four, "
+        "for £5 off espresso and sourdough when you spend £30 or more"
+    ) in itin_voice
+    assert "late morning at L.A. Books & Print (Soho) for 15% off art monographs" in itin_voice
+
+
+def test_rewards_voice_reply_single_venue_sparse_no_weather_and_current_temp(
+    struct_fixtures: dict[str, dict[str, Any]],
+) -> None:
+    """Verify 1-venue nearby/itinerary, sparse 2-stop no-weather itinerary, and current vs daily-high temp."""
+    one_catalog = _build_single_city_catalog(
+        "bristol",
+        "Bristol",
+        "Clifton Village, Bristol",
+        51.4557,
+        -2.6164,
+        [
+            {
+                "id": "bristol-avon-roasters",
+                "name": "Avon Roasters",
+                "city": "bristol",
+                "neighbourhood": "Clifton Village",
+                "address": "12 Regent Street, Bristol",
+                "postcode": "BS8 4HG",
+                "lat": 51.4561,
+                "lng": -2.6170,
+                "category": "coffee_and_bakery",
+                "offer_title": "single-origin coffee and bakes",
+                "discount_pct": 12,
+                "typical_spend_pence": 1500,
+                "fallback_hours_by_day": {
+                    "weekday": "08:00-17:00",
+                    "saturday": "09:00-17:00",
+                    "sunday": "10:00-16:00",
+                },
+                "indoor": True,
+                "short_blurb": "Independent roastery.",
+                "itinerary_slot": "morning",
+            }
+        ],
+    )
+    b_state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    b_ns = _load_synthetic_rewards_ns(b_state, catalog=one_catalog)
+    _, one_nearby = _run_rendered_voice_turn(
+        b_ns,
+        b_state,
+        query_type="nearby_offers",
+        categories="all",
+        location_override="Bristol",
+        day_preference="saturday",
+    )
+    assert one_nearby.startswith('<prosody rate="105%"><warm> ')
+    assert (
+        "Avon Roasters, open nine till five, for 12% off single-origin coffee and bakes"
+        in one_nearby
+    )
+
+    _, one_stop = _run_rendered_voice_turn(
+        b_ns,
+        b_state,
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="Bristol",
+        day_preference="saturday",
+    )
+    assert one_stop.startswith('<prosody rate="105%"><warm> ')
+    assert len(_voice_mid_turn_tags(one_stop)) <= 1
+    assert "On typical spend, you could save around £1.80." in one_stop
+    assert "add another category" in one_stop
+
+    # Sparse 2-stop Edinburgh itinerary with no weather + check current-temp (is_daily_high=False) formatting.
+    ed_catalog = _build_single_city_catalog(
+        "edinburgh",
+        "Edinburgh",
+        "Old Town, Edinburgh",
+        55.9502,
+        -3.1883,
+        [
+            {
+                "id": "edinburgh-cairn-roasters",
+                "name": "Cairn Roasters",
+                "city": "edinburgh",
+                "neighbourhood": "Old Town",
+                "address": "14 Victoria Street, Edinburgh",
+                "postcode": "EH1 2HG",
+                "lat": 55.9486,
+                "lng": -3.1932,
+                "category": "coffee_and_bakery",
+                "offer_title": "speciality coffee",
+                "discount_pct": 15,
+                "typical_spend_pence": 1200,
+                "fallback_hours_by_day": {
+                    "weekday": "08:00-17:00",
+                    "saturday": "08:30-17:00",
+                    "sunday": "09:30-16:00",
+                },
+                "indoor": True,
+                "short_blurb": "Old Town coffee roastery.",
+                "itinerary_slot": "morning",
+            },
+            {
+                "id": "edinburgh-old-town-books",
+                "name": "Old Town Books",
+                "city": "edinburgh",
+                "neighbourhood": "Grassmarket",
+                "address": "8 West Bow, Edinburgh",
+                "postcode": "EH1 2HH",
+                "lat": 55.9481,
+                "lng": -3.1945,
+                "category": "shops",
+                "offer_title": "independent books",
+                "discount_pct": 20,
+                "typical_spend_pence": 2000,
+                "fallback_hours_by_day": {
+                    "weekday": "10:00-18:00",
+                    "saturday": "10:00-18:00",
+                    "sunday": "11:00-17:00",
+                },
+                "indoor": True,
+                "short_blurb": "Scottish bookshop.",
+                "itinerary_slot": "afternoon",
+            },
+        ],
+    )
+    ed_fake = _load_fake_maps_with_catalog(ed_catalog)
+    ed_state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ed_ns = _load_synthetic_rewards_ns(
+        ed_state,
+        catalog=ed_catalog,
+        maps_handler=lambda op, inp: {"text_output": [{}]} if op == "lookup_weather" else ed_fake(op, inp),
+    )
+    sparse_action, sparse_voice = _run_rendered_voice_turn(
+        ed_ns,
+        ed_state,
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="Edinburgh",
+        day_preference="saturday",
+    )
+    assert ed_state["ui_view_state"].get("rewards_weather") is None
+    assert sparse_voice.startswith('<prosody rate="90%"><warm> ')
+    assert _voice_mid_turn_tags(sparse_voice) == ['<prosody rate="100%">']
+    assert _spoken_word_count(sparse_voice) <= int(_spoken_word_count(sparse_action) * 0.80)
+    assert (
+        "morning at Cairn Roasters, open half eight till five, for 15% off speciality coffee"
+        in sparse_voice
+    )
+    assert "late morning at Old Town Books for 20% off independent books" in sparse_voice
+    assert "On typical spend, you could save around £5.80" in sparse_voice
+    assert "Only 2 participating stops are listed in Edinburgh right now." in sparse_voice
+    assert "degrees" not in sparse_voice
+
+    # Verify is_daily_high=False uses "around N degrees" (not "a high of").
+    cur_temp_line = _sync_shared._format_voice_weather_summary(
+        {
+            "summary": "Partly cloudy",
+            "temp_c": 14,
+            "rain_chance_pct": 20,
+            "precip_type": "rain",
+            "is_daily_high": False,
+            "indoor_hint": "Conditions look comfortable for walking between stops.",
+        }
+    )
+    assert cur_temp_line == "Partly cloudy, around 14 degrees and a 20% chance of rain, comfortable for walking."
+
+
+def test_rewards_voice_reply_full_outage_and_empty_fallback(
+    struct_fixtures: dict[str, dict[str, Any]],
+) -> None:
+    """Verify full Maps outage never invents Maps links and Cardiff 0-merchant fallback stays truthful."""
+    punct_catalog = _build_punctuation_catalog()
+    out_state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    out_ns = _load_synthetic_rewards_ns(
+        out_state,
+        catalog=punct_catalog,
+        maps_handler=lambda _op, _inp: {"status": "error"},
+    )
+    _, out_nearby = _run_rendered_voice_turn(
+        out_ns,
+        out_state,
+        query_type="nearby_offers",
+        categories="all",
+        location_override="Manchester",
+        day_preference="saturday",
+    )
+    assert not out_state["ui_view_state"].get("maps_sources")
+    assert "L.A. Books & Print (Soho), typical hours ten till six, unconfirmed" in out_nearby
+    assert "Live Google Maps times and hours are unavailable right now" in out_nearby
+    assert "Full hours are in the Rewards panel." in out_nearby
+    assert "Google Maps links" not in out_nearby and "This uses Google Maps data" not in out_nearby
+
+    _, out_itin = _run_rendered_voice_turn(
+        out_ns,
+        out_state,
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="Manchester",
+        day_preference="saturday",
+    )
+    assert not out_state["ui_view_state"].get("maps_sources")
+    assert out_itin.startswith('<prosody rate="90%"><warm> ')
+    assert _voice_mid_turn_tags(out_itin) == ['<prosody rate="100%">']
+    assert "typical hours half eight till half four, unconfirmed" in out_itin
+    assert "Live Google Maps routes, hours, and weather are unavailable right now" in out_itin
+    assert "Full hours are in the Rewards panel." in out_itin
+    assert "Google Maps links" not in out_itin and "This uses Google Maps data" not in out_itin
+
+    # Cardiff 0-merchant fallback with Bristol alternative.
+    cardiff_catalog: dict[str, Any] = {
+        "catalog_mode": "partner_pilot",
+        "cities": {
+            "cardiff": {
+                "display_name": "Cardiff",
+                "area_label": "City Centre, Cardiff",
+                "center_lat": 51.4816,
+                "center_lng": -3.1791,
+                "default_for_personas": ["chloe"],
+            },
+            "bristol": {
+                "display_name": "Bristol",
+                "area_label": "Clifton Village, Bristol",
+                "center_lat": 51.4557,
+                "center_lng": -2.6164,
+                "default_for_personas": [],
+            },
+        },
+        "merchants": [
+            {
+                "id": "bristol-avon-roasters",
+                "name": "Avon Roasters",
+                "city": "bristol",
+                "neighbourhood": "Clifton Village",
+                "address": "12 Regent Street, Bristol",
+                "postcode": "BS8 4HG",
+                "lat": 51.4561,
+                "lng": -2.6170,
+                "category": "coffee_and_bakery",
+                "offer_title": "single-origin coffee and bakes",
+                "discount_pct": 12,
+                "typical_spend_pence": 1500,
+                "fallback_hours_by_day": {
+                    "weekday": "08:00-17:00",
+                    "saturday": "09:00-17:00",
+                    "sunday": "10:00-16:00",
+                },
+                "indoor": True,
+                "short_blurb": "Independent roastery.",
+                "itinerary_slot": "morning",
+            }
+        ],
+    }
+    c_state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    c_ns = _load_synthetic_rewards_ns(c_state, catalog=cardiff_catalog)
+    _, empty_voice = _run_rendered_voice_turn(
+        c_ns,
+        c_state,
+        query_type="nearby_offers",
+        categories="all",
+        location_override="Cardiff",
+        day_preference="saturday",
+    )
+    assert empty_voice.startswith('<prosody rate="105%"><warm> ')
+    assert "\n- " not in empty_voice
+    assert "Cardiff" in empty_voice and "Bristol" in empty_voice
+    assert "Google Maps links" not in empty_voice
+
+
+def test_rewards_voice_reply_fails_loudly_on_stale_ui_count_mismatch_or_drifted_clause(
+    struct_fixtures: dict[str, dict[str, Any]],
+) -> None:
+    """Verify fail-loud guards on stale UI state, merchant/bullet count mismatch, and missing mandatory clauses."""
+    catalog = _build_punctuation_catalog()
+    state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns = _load_synthetic_rewards_ns(state, catalog=catalog)
+    itin_action, _ = _run_rendered_voice_turn(
+        ns,
+        state,
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="Manchester",
+        day_preference="saturday",
+    )
+
+    with pytest.raises(RuntimeError, match="fresh rewards ui_view_state"):
+        _sync_shared._render_rewards_voice_reply(
+            itin_action,
+            ui_view_state=state["ui_view_state"],
+            ui_updated=False,
+            rewards_state=state.get("rewards_state"),
+            ctrl_ns=ns,
+        )
+
+    corrupted_ui = dict(state["ui_view_state"])
+    corrupted_ui["rewards_merchant_ids"] = list(corrupted_ui["rewards_merchant_ids"])[:1]
+    with pytest.raises(RuntimeError, match="list/count mismatch"):
+        _sync_shared._render_rewards_voice_reply(
+            itin_action,
+            ui_view_state=corrupted_ui,
+            ui_updated=True,
+            rewards_state=state.get("rewards_state"),
+            ctrl_ns=ns,
+        )
+
+    drifted_action = itin_action.replace("Across typical spend", "Over typical spend")
+    with pytest.raises(RuntimeError, match="expected controller itinerary savings clause"):
+        _sync_shared._render_rewards_voice_reply(
+            drifted_action,
+            ui_view_state=state["ui_view_state"],
+            ui_updated=True,
+            rewards_state=state.get("rewards_state"),
+            ctrl_ns=ns,
+        )
+
+
+def test_rewards_voice_reply_active_bundle_smoke(
+    struct_fixtures: dict[str, dict[str, Any]],
+) -> None:
+    """Catalogue-independent smoke check against the currently active bundle."""
+    state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    catalog = json.loads((SHARED_DIR / "rewards_merchants.json").read_text(encoding="utf-8"))
+    ns = load_controller_namespace(
+        "assist_rewards", state, maps_handler=_load_fake_maps_with_catalog(catalog)
+    )
+    ns["assist_rewards"](query_type="nearby_offers")
+    ns["assist_rewards"](location_confirmed="yes")
+    active_action, active_voice = _run_rendered_voice_turn(ns, state, categories="all")
+    assert "\n- " not in active_voice and not _VOICE_RAW_24H_RE.search(active_voice)
+    assert len(_voice_mid_turn_tags(active_voice)) <= 1
+    if state.get("ui_view_state", {}).get("maps_sources") and "\n- " in active_action:
+        assert "This uses Google Maps data" in active_voice and "Rewards panel" in active_voice

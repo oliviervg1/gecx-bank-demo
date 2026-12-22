@@ -145,7 +145,7 @@ conversations:
           - action: assist_rewards
             args:
               location_confirmed: "yes"
-        agent: "Great, I have set your area to Northern Quarter, Manchester. Which categories are you interested in? Locally we have Cafes & Bakeries, Restaurants & Pubs, Delis & Grocers, Independent Shops, Florists & Plants, Wellness & Fitness, and Arts & Activities. You can pick one, combine a few, or say all."
+        agent: "Great, I've set your area to Northern Quarter, Manchester. Which categories are you interested in? Locally we have Cafes & Bakeries, Restaurants & Pubs, Delis & Grocers, Independent Shops, Florists & Plants, Wellness & Fitness, and Arts & Activities. You can pick one, combine a few, or say all."
 
       - user: "Independent shops and cafes, please."
         tool_calls:
@@ -159,7 +159,7 @@ conversations:
           - action: assist_rewards
             args:
               query_type: "weekend_itinerary"
-        agent: "Here is your local high street walking plan for today in Manchester:\n- Stop 1 (Morning): Foundation Coffee House (12% cashback on artisan coffee and breakfast bowls, open 7:30am to 6pm), a 2-minute walk from Northern Quarter, Manchester.\n- Stop 2 (Late morning): UNITOM (15% off design books and prints, open 10am to 6pm), a 1-minute walk from Foundation Coffee House.\n- Stop 3 (Afternoon): Siop Shop (Free doughnut with any speciality coffee, open 8:30am to 4pm), a 3-minute walk from UNITOM.\n- Stop 4 (Afternoon): Piccadilly Records (£5 off vinyl records and independent releases when you spend £30 or more, open 10am to 6pm), a 4-minute walk from Siop Shop.\n\nAcross typical spend, you can save around £13.96 in total. Walking between stops takes 8 minutes in total, separate from getting to Stop 1. Today's weather is forecast as light showers with a high around 11 degrees Celsius (65% rain chance). All stops on this route are indoors if showers arrive. This uses Google Maps data; source links are in the Rewards panel."
+        agent: "Here's your local high street walking plan for today in Manchester:\n- Stop 1 (Morning): Foundation Coffee House (12% cashback on artisan coffee and breakfast bowls, open 7:30am to 6pm), a 2-minute walk from Northern Quarter, Manchester.\n- Stop 2 (Late morning): UNITOM (15% off design books and prints, open 10am to 6pm), a 1-minute walk from Foundation Coffee House.\n- Stop 3 (Afternoon): Siop Shop (Free doughnut with any speciality coffee, open 8:30am to 4pm), a 3-minute walk from UNITOM.\n- Stop 4 (Afternoon): Piccadilly Records (£5 off vinyl records and independent releases when you spend £30 or more, open 10am to 6pm), a 4-minute walk from Siop Shop.\n\nAcross typical spend, you can save around £13.96 in total. Walking between stops takes 8 minutes in total, separate from getting to Stop 1. Today's weather is forecast as light showers with a high around 11 degrees Celsius, with a 65% chance of rain. All stops on this route are indoors if showers arrive. This uses Google Maps data; source links are in the Rewards panel."
 
       - user: "Where do those offers and opening hours come from?"
         tool_calls:
@@ -177,7 +177,7 @@ conversations:
             args:
               session_escalated: false
               reason: "CALL_COMPLETED"
-        agent: "You are very welcome, Chloe. Have a great rest of your day, and goodbye."
+        agent: "You're very welcome, Chloe. Have a great rest of your day, and goodbye."
 
   - conversation: "rewards_weekend_itinerary_override_and_everyday_pivot_journey"
     tags:
@@ -204,7 +204,7 @@ conversations:
               day_preference: "saturday"
         agent:
           - "# silent"
-          - "Here is your local high street walking plan for Saturday in Manchester:\n- Stop 1 (Morning): Foundation Coffee House (12% cashback on artisan coffee and breakfast bowls, open 8:30am to 6pm), a 2-minute walk from Northern Quarter, Manchester.\n- Stop 2 (Late morning): Piccadilly Records (£5 off vinyl records and independent releases when you spend £30 or more, open 10am to 6pm), a 2-minute walk from Foundation Coffee House.\n- Stop 3 (Lunch): Evelyn's Cafe Bar (15% off brunch and lunch dishes, open 9am to 10:30pm), a 1-minute walk from Piccadilly Records.\n- Stop 4 (Afternoon): Frog Flowers (15% off seasonal bouquets and plants, open 10am to 5pm), a 2-minute walk from Evelyn's Cafe Bar.\n\nAcross typical spend, you can save around £15.26 in total. Walking between stops takes 5 minutes in total, separate from getting to Stop 1. Saturday weather is forecast as light showers with a high around 11 degrees Celsius (65% rain chance). All stops on this route are indoors if showers arrive. This uses Google Maps data; source links are in the Rewards panel."
+          - "Here's your local high street walking plan for Saturday in Manchester:\n- Stop 1 (Morning): Foundation Coffee House (12% cashback on artisan coffee and breakfast bowls, open 8:30am to 6pm), a 2-minute walk from Northern Quarter, Manchester.\n- Stop 2 (Late morning): Piccadilly Records (£5 off vinyl records and independent releases when you spend £30 or more, open 10am to 6pm), a 2-minute walk from Foundation Coffee House.\n- Stop 3 (Lunch): Evelyn's Cafe Bar (15% off brunch and lunch dishes, open 9am to 10:30pm), a 1-minute walk from Piccadilly Records.\n- Stop 4 (Afternoon): Frog Flowers (15% off seasonal bouquets and plants, open 10am to 5pm), a 2-minute walk from Evelyn's Cafe Bar.\n\nAcross typical spend, you can save around £15.26 in total. Walking between stops takes 5 minutes in total, separate from getting to Stop 1. Saturday weather is forecast as light showers with a high around 11 degrees Celsius, with a 65% chance of rain. All stops on this route are indoors if showers arrive. This uses Google Maps data; source links are in the Rewards panel."
 
       - user: "What local offers do you have for cafes and florists near BS8 4AA this Saturday?"
         tool_calls:
@@ -230,7 +230,7 @@ conversations:
               period: "this_month"
         agent:
           - "# silent"
-          - "In November you have spent £2,018.64 so far, which is £77.15 higher than October. One charge is flagged on your screen: £45 at Netflix on 21 November (up from £17.99 in October). Do you recognise that charge?"
+          - "In November you've spent £2,018.64 so far, which is £77.15 higher than October. One charge is flagged on your screen: £45 at Netflix on 21 November, up from £17.99 in October. Do you recognise that charge?"
 
       - user: "Actually, show me dining and cafes near LS1 5DL this Saturday instead."
         tool_calls:
@@ -259,7 +259,7 @@ conversations:
             args:
               session_escalated: false
               reason: "CALL_COMPLETED"
-        agent: "You are very welcome, Chloe. Have a great rest of your day, and goodbye."
+        agent: "You're very welcome, Chloe. Have a great rest of your day, and goodbye."
 
   - conversation: "rewards_browser_location_out_of_area_and_spoke_pivots_journey"
     tags:
@@ -291,7 +291,7 @@ conversations:
               day_preference: "saturday"
         agent:
           - "# silent"
-          - "There are no participating Cloudbank local partner offers near Your current location just yet. Current participating cities are Manchester, Leeds, Bristol, and London, with Bristol the closest. Would you like to explore local offers in Bristol instead?"
+          - "There aren't any participating Cloudbank local partner offers near Your current location just yet. Current participating cities are Manchester, Leeds, Bristol, and London, with Bristol the closest. Would you like to explore local offers in Bristol instead?"
 
       - user: "Try W1D 4UB instead, all categories this Saturday."
         tool_calls:
@@ -316,7 +316,7 @@ conversations:
               query_type: "summary"
         agent:
           - "# silent"
-          - "As of November, your Home Emergency Pot in Cloudbank Easy Access Saver holds £4,850 toward your £10,000 target at 4.50% AER, with £200 going in each month, putting you on track to reach your goal in 23 months (October 2028)."
+          - "As of November, your Home Emergency Pot in Cloudbank Easy Access Saver holds £4,850 toward your £10,000 target at 4.50% AER. With £200 going in each month, you're on track to reach your goal in 23 months, by October 2028."
 
       - user: "Take me back to local rewards, just independent shops this Saturday."
         tool_calls:
@@ -348,7 +348,7 @@ conversations:
               query_type: "summary"
         agent:
           - "# silent"
-          - "As of November, your Cloudbank mortgage on 123 Forest Avenue, Manchester has a remaining balance of £214,500 at 4.20% fixed until 30 September 2027, with 18 years and 4 months remaining. Your next payment of £1,399.71 is due on 1 December 2026, and you have £21,450 left in your 10% fee-free overpayment allowance this year."
+          - "As of November, your Cloudbank mortgage on 123 Forest Avenue, Manchester has a remaining balance of £214,500 at 4.20% fixed until 30 September 2027, with 18 years and 4 months remaining. Your next payment of £1,399.71 is due on 1 December 2026, and you've got £21,450 left in your 10% fee-free overpayment allowance this year."
 
       - user: "Take me back to local rewards near M1 1AE, cafes and bakeries this Saturday."
         tool_calls:
@@ -377,7 +377,7 @@ conversations:
             args:
               session_escalated: false
               reason: "CALL_COMPLETED"
-        agent: "You are very welcome, Chloe. Have a great rest of your day, and goodbye."
+        agent: "You're very welcome, Chloe. Have a great rest of your day, and goodbye."
 
   - conversation: "rewards_lunch_dinner_briefing_and_afternoon_upsell_journey"
     tags:
@@ -411,14 +411,14 @@ conversations:
             args:
               query_type: "weekend_itinerary"
               day_parts: "lunch,dinner"
-        agent: "Here is your local high street walking plan for today in London:\n- Stop 1 (Lunch): Koya Soho (£5 off handmade udon and small plates when you spend £25 or more, open 12pm to 10:30pm), a 1-minute walk from Soho, London.\n- Stop 2 (Dinner): Barrafina Dean Street (10% cashback on counter tapas and lunch specials, open 12pm to 3pm and 5pm to 10:30pm), a 1-minute walk from Koya Soho.\n\nAcross typical spend, you can save around £9.50 in total. Walking between stops takes 1 minute in total, separate from getting to Stop 1. Today's weather is forecast as mostly cloudy with a high around 12 degrees Celsius (30% rain chance). Conditions look comfortable for walking between stops. This uses Google Maps data; source links are in the Rewards panel. Would you like to add a stop between lunch and dinner, such as Arts & Activities, Independent Shops, or Cafes & Bakeries?"
+        agent: "Here's your local high street walking plan for today in London:\n- Stop 1 (Lunch): Koya Soho (£5 off handmade udon and small plates when you spend £25 or more, open 12pm to 10:30pm), a 1-minute walk from Soho, London.\n- Stop 2 (Dinner): Barrafina Dean Street (10% cashback on counter tapas and lunch specials, open 12pm to 3pm and 5pm to 10:30pm), a 1-minute walk from Koya Soho.\n\nAcross typical spend, you can save around £9.50 in total. Walking between stops takes 1 minute in total, separate from getting to Stop 1. Today's weather is forecast as mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; source links are in the Rewards panel. Would you like to add a stop between lunch and dinner, such as Arts & Activities, Independent Shops, or Cafes & Bakeries?"
 
       - user: "Yes, add arts and activities between them."
         tool_calls:
           - action: assist_rewards
             args:
               categories: "activities"
-        agent: "Here is your local high street walking plan for today in London:\n- Stop 1 (Lunch): Koya Soho (£5 off handmade udon and small plates when you spend £25 or more, open 12pm to 10:30pm), a 1-minute walk from Soho, London.\n- Stop 2 (Afternoon): Prince Charles Cinema (2-for-1 on repertory film screenings, open 12pm to 11pm), a 4-minute walk from Koya Soho.\n- Stop 3 (Dinner): Barrafina Dean Street (10% cashback on counter tapas and lunch specials, open 12pm to 3pm and 5pm to 10:30pm), a 6-minute walk from Prince Charles Cinema.\n\nAcross typical spend, you can save around £23.50 in total. Walking between stops takes 10 minutes in total, separate from getting to Stop 1. Today's weather is forecast as mostly cloudy with a high around 12 degrees Celsius (30% rain chance). Conditions look comfortable for walking between stops. This uses Google Maps data; source links are in the Rewards panel."
+        agent: "Here's your local high street walking plan for today in London:\n- Stop 1 (Lunch): Koya Soho (£5 off handmade udon and small plates when you spend £25 or more, open 12pm to 10:30pm), a 1-minute walk from Soho, London.\n- Stop 2 (Afternoon): Prince Charles Cinema (2-for-1 on repertory film screenings, open 12pm to 11pm), a 4-minute walk from Koya Soho.\n- Stop 3 (Dinner): Barrafina Dean Street (10% cashback on counter tapas and lunch specials, open 12pm to 3pm and 5pm to 10:30pm), a 6-minute walk from Prince Charles Cinema.\n\nAcross typical spend, you can save around £23.50 in total. Walking between stops takes 10 minutes in total, separate from getting to Stop 1. Today's weather is forecast as mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; source links are in the Rewards panel."
 
       - user: "Thanks, goodbye!"
         tool_calls:
@@ -429,4 +429,4 @@ conversations:
             args:
               session_escalated: false
               reason: "CALL_COMPLETED"
-        agent: "You are very welcome, Chloe. Have a great rest of your day, and goodbye."
+        agent: "You're very welcome, Chloe. Have a great rest of your day, and goodbye."

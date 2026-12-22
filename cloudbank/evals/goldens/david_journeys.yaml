@@ -133,7 +133,7 @@ conversations:
               query_type: "rate_options"
         agent:
           - "# silent"
-          - "Compared with your November payment of £1,493.42 a month at 3.90%, the 2-year Fixed at 4.15% would be £1,511.05 a month (£17.63 more a month), while the 5-year Fixed at 3.75% would be £1,482.91 a month (£10.51 less a month). These figures are an indicative illustration only and not personalised mortgage advice."
+          - "Compared with your November payment of £1,493.42 a month at 3.90%, the 2-year Fixed at 4.15% would be £1,511.05 a month, £17.63 more a month, while the 5-year Fixed at 3.75% would be £1,482.91 a month, £10.51 less a month. These figures are an indicative illustration only and not personalised mortgage advice."
 
       - user: "How much did I spend at EE this month?"
         tool_calls:
@@ -161,4 +161,4 @@ conversations:
             args:
               session_escalated: false
               reason: "CALL_COMPLETED"
-        agent: "You are very welcome, David. Have a great rest of your day, and goodbye."
+        agent: "You're very welcome, David. Have a great rest of your day, and goodbye."

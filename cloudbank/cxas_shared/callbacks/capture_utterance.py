@@ -18,6 +18,9 @@ _ALLOWED_AGENTS = frozenset(
 _SAFE_FALLBACK_TEXT = (
     "Sorry, something went wrong on my side. Could you try asking that again?"
 )
+_DEFAULT_FAREWELL_TEXT = "Thank you for banking with Cloudbank. Goodbye."
+_ESCALATED_FAREWELL_TEXT = "I am sorry, I ran into an unexpected issue. Goodbye."
+_UNSAFE_CLOSING_MARKERS = ("[diagnosis context:", "untrusted_web_snippet")
 
 
 def _safe_fallback_response() -> LlmResponse:
@@ -58,10 +61,77 @@ def _last_returned_tool_name(llm_request: LlmRequest) -> str:
     return names[-1] if names else ""
 
 
+def _single_safe_tool_agent_action(llm_request: LlmRequest) -> str:
+    """Return agent_action only when the latest content holds one unambiguous safe tool response."""
+    contents = llm_request.contents or []
+    if not contents or not contents[-1].parts:
+        return ""
+    responses = [
+        part.function_response
+        for part in contents[-1].parts
+        if part.function_response is not None
+    ]
+    if len(responses) != 1:
+        return ""
+    fr = responses[0]
+    if fr.name == "transfer_to_agent" or not isinstance(fr.response, dict):
+        return ""
+    # Live CXAS wraps Python tool dicts under {"result": {...}}; local callback_libs passes them directly.
+    inner = fr.response.get("result")
+    source = inner if isinstance(inner, dict) else fr.response
+    action = source.get("agent_action")
+    if not isinstance(action, str):
+        return ""
+    text = action.strip()
+    low = text.lower()
+    if not text or any(marker in low for marker in _UNSAFE_CLOSING_MARKERS):
+        return ""
+    return text
+
+
+def _build_farewell_response(
+    callback_context: CallbackContext, llm_request: LlmRequest
+) -> LlmResponse:
+    """Emit the controller's closing line, any pending UI state, and end_session."""
+    state = callback_context.state
+    reason = str(state.get("escalation_reason") or "").strip() or "CALL_COMPLETED"
+    closing_text = _single_safe_tool_agent_action(llm_request) or (
+        _DEFAULT_FAREWELL_TEXT
+        if reason == "CALL_COMPLETED"
+        else _ESCALATED_FAREWELL_TEXT
+    )
+    parts: list[Part] = [Part.from_text(text=closing_text)]
+
+    session_id = callback_context.session_id or ""
+    pending_seq = ""
+    if not session_id.startswith("evaluation"):
+        view = dict(state.get("ui_view_state") or {})
+        seq = int(view.get("seq") or 0)
+        prev_seq = int(state.get("ui_emitted_seq") or "0")
+        if seq >= 1 and seq > prev_seq:
+            # Serialize before mutating ui_emitted_seq or call_complete so failures fail closed.
+            parts.append(Part.from_json(data=json.dumps(view)))
+            pending_seq = str(seq)
+
+    if pending_seq:
+        state["ui_emitted_seq"] = pending_seq
+    if state.get("target_agent"):
+        state["target_agent"] = ""
+    state["call_complete"] = "released"
+    state["escalation_reason"] = reason
+    parts.append(
+        Part.from_end_session(
+            reason=reason,
+            escalated=(reason != "CALL_COMPLETED"),
+        )
+    )
+    return LlmResponse.from_parts(parts=parts)
+
+
 def before_model_callback(
     callback_context: CallbackContext, llm_request: LlmRequest
 ) -> LlmResponse | None:
-    """Guard pass limits, hide internal tools, route silently, and emit Tier 1 UI state."""
+    """Guard pass limits, hide internal tools, route silently, close farewells, and emit Tier 1 UI state."""
     if not _hide_restricted_tools(llm_request):
         return _safe_fallback_response()
 
@@ -90,6 +160,11 @@ def before_model_callback(
                     logger.exception(
                         "capture_utterance failed to hide returned tool %s", returned_tool
                     )
+
+            # Complete latched farewells directly without a Pass 2 LLM call so
+            # prior transfer_to_agent history cannot trigger unexpected_function_call.
+            if state.get("call_complete") == "true" and returned_tool != "transfer_to_agent":
+                return _build_farewell_response(callback_context, llm_request)
 
             target = str(state.get("target_agent") or "").strip()
             if target:

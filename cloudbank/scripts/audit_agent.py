@@ -18,9 +18,14 @@
 Checks CX Agent Studio (GECX) / CXAS bundles against Composite v2 voice rules:
 - ``CV201``: ``modelSettings.model == "gemini-composite-v2"`` in ``app.json`` and
   sub-agents inherit without overriding to a legacy model.
-- ``CV203``: Zero Director's Notes in ``app.json`` or prompts, and prebuilt
-  ``synthesizeSpeechConfigs.<locale>.instruction`` is ``<= 25`` words.
-- ``CV204``: Chirp 3 HD voice parity across declared locales and multilingual support.
+- ``CV203``: Zero Director's Notes in ``app.json`` or prompts; prebuilt Chirp 3 HD
+  ``synthesizeSpeechConfigs.<locale>.instruction`` is ``<= 25`` words, while
+  synthetic catalog (``<locale>-Ces-<name>``) and custom cloned voices must
+  explicitly set ``instruction`` to ``""``.
+- ``CV204``: Voice naming-format parity across declared locales
+  (``<locale>-Chirp3-HD-<persona>``, ``<locale>-Ces-<name>``, or a bound
+  ``customVoiceSamples[]`` name; format only; verify availability with a live
+  synthesis check in the target region) and multilingual support.
 - ``CV205``: Custom cloned voice ``gs://`` URI and ``NO_INSTRUCTION`` hygiene.
 - ``CV210`` / ``CV212`` / ``CV213``: Zero ``[bracket]`` audio tags, zero closing
   audio tags, and every inline ``<tag>`` matches ``shared/composite_v2_tags.json``.
@@ -181,9 +186,15 @@ def _audit_app_and_agents_json(
     for sample in custom_samples:
         if not isinstance(sample, dict):
             continue
-        cname = str(sample.get("name") or "").strip()
+        raw_cname = sample.get("name")
+        cname = (
+            raw_cname
+            if isinstance(raw_cname, str) and raw_cname and raw_cname == raw_cname.strip()
+            else ""
+        )
         if cname:
             custom_names.add(cname)
+        label_cname = cname or raw_cname
         voice_uri = str(sample.get("voiceSampleGcsUri") or "")
         consent_uri = str(sample.get("consentAudioGcsUri") or "")
         if not voice_uri.startswith("gs://") or not consent_uri.startswith("gs://"):
@@ -193,7 +204,7 @@ def _audit_app_and_agents_json(
                     "CV205",
                     "app.json",
                     1,
-                    f"Custom voice {cname!r} must specify gs:// URIs for both voiceSampleGcsUri and consentAudioGcsUri.",
+                    f"Custom voice {label_cname!r} must specify gs:// URIs for both voiceSampleGcsUri and consentAudioGcsUri.",
                 )
             )
         if sample.get("voiceInstructionMode") != "NO_INSTRUCTION":
@@ -203,7 +214,7 @@ def _audit_app_and_agents_json(
                     "CV205",
                     "app.json",
                     1,
-                    f"Custom voice {cname!r} must set voiceInstructionMode to 'NO_INSTRUCTION'.",
+                    f"Custom voice {label_cname!r} must set voiceInstructionMode to 'NO_INSTRUCTION'.",
                 )
             )
         if sample.get("voiceInstruction"):
@@ -213,7 +224,7 @@ def _audit_app_and_agents_json(
                     "CV203",
                     "app.json",
                     1,
-                    f"Custom voice {cname!r} voiceInstruction must be empty.",
+                    f"Custom voice {label_cname!r} voiceInstruction must be empty.",
                 )
             )
         if "previewAudioContent" in sample:
@@ -223,7 +234,7 @@ def _audit_app_and_agents_json(
                     "CV205",
                     "app.json",
                     1,
-                    f"Strip transient previewAudioContent blob from custom voice {cname!r}.",
+                    f"Strip transient previewAudioContent blob from custom voice {label_cname!r}.",
                 )
             )
 
@@ -240,52 +251,76 @@ def _audit_app_and_agents_json(
                 )
             )
             continue
-        voice = str(scfg.get("voice") or "").strip()
-        is_custom = voice in custom_names
-        if not is_custom and f"{locale}-Chirp3-HD-" not in voice:
+        voice_raw = scfg.get("voice")
+        voice = voice_raw if isinstance(voice_raw, str) else ""
+        is_custom = bool(voice) and voice in custom_names
+        escaped_locale = re.escape(locale)
+        is_chirp = bool(re.fullmatch(rf"{escaped_locale}-Chirp3-HD-\S+", voice))
+        is_catalog = bool(re.fullmatch(rf"{escaped_locale}-Ces-\S+", voice))
+        if not (is_custom or is_chirp or is_catalog):
             findings.append(
                 AuditFinding(
                     "P0",
                     "CV204",
                     "app.json",
                     1,
-                    f"Locale {locale!r} voice {voice!r} must use '{locale}-Chirp3-HD-*' or a bound customVoiceSamples name.",
+                    (
+                        f"Locale {locale!r} voice {voice!r} fails naming-format check "
+                        f"(expected '{locale}-Chirp3-HD-<persona>', '{locale}-Ces-<name>', "
+                        "or a bound customVoiceSamples name; format only; verify availability "
+                        "with a live synthesis check in the target region)."
+                    ),
                 )
             )
-        style_inst = str(scfg.get("instruction") or "").strip()
-        if is_custom and style_inst:
+        has_instruction_key = "instruction" in scfg
+        raw_inst = scfg.get("instruction")
+        if is_custom or is_catalog:
+            if not has_instruction_key or not isinstance(raw_inst, str) or raw_inst != "":
+                voice_kind = "custom" if is_custom else "catalog"
+                findings.append(
+                    AuditFinding(
+                        "P0",
+                        "CV203",
+                        "app.json",
+                        1,
+                        f'Locale {locale!r} bound to {voice_kind} voice {voice!r} must explicitly set instruction to "".',
+                    )
+                )
+        elif raw_inst is not None and not isinstance(raw_inst, str):
             findings.append(
                 AuditFinding(
                     "P0",
                     "CV203",
                     "app.json",
                     1,
-                    f"Locale {locale!r} bound to custom voice {voice!r} must keep instruction empty.",
+                    f"Locale {locale!r} synthesizeSpeechConfigs.instruction must be a string.",
                 )
             )
-        elif style_inst:
-            low_inst = style_inst.lower()
-            if any(marker in low_inst for marker in DIRECTORS_NOTE_MARKERS):
-                findings.append(
-                    AuditFinding(
-                        "P0",
-                        "CV203",
-                        "app.json",
-                        1,
-                        f"Locale {locale!r} synthesizeSpeechConfigs.instruction contains a Director's Note.",
+        else:
+            style_inst = raw_inst.strip() if isinstance(raw_inst, str) else ""
+            if style_inst:
+                low_inst = style_inst.lower()
+                if any(marker in low_inst for marker in DIRECTORS_NOTE_MARKERS):
+                    findings.append(
+                        AuditFinding(
+                            "P0",
+                            "CV203",
+                            "app.json",
+                            1,
+                            f"Locale {locale!r} synthesizeSpeechConfigs.instruction contains a Director's Note.",
+                        )
                     )
-                )
-            word_count = len(style_inst.split())
-            if word_count > SPEAKING_STYLE_WORD_LIMIT:
-                findings.append(
-                    AuditFinding(
-                        "P0",
-                        "CV203",
-                        "app.json",
-                        1,
-                        f"Locale {locale!r} speaking style has {word_count} words (max {SPEAKING_STYLE_WORD_LIMIT}).",
+                word_count = len(style_inst.split())
+                if word_count > SPEAKING_STYLE_WORD_LIMIT:
+                    findings.append(
+                        AuditFinding(
+                            "P0",
+                            "CV203",
+                            "app.json",
+                            1,
+                            f"Locale {locale!r} speaking style has {word_count} words (max {SPEAKING_STYLE_WORD_LIMIT}).",
+                        )
                     )
-                )
 
     agents_dir = workspace / "agents"
     if agents_dir.is_dir():

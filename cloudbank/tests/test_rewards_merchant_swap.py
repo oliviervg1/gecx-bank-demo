@@ -7,6 +7,7 @@ offline bundle/rewards/callback/state-matrix pytest modules on an isolated swapp
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,35 @@ _SWAP_PYTEST_MODULES = (
 
 
 _STALE_SENTINEL = "Sentinel Stale Roasters"
+
+
+_VOICE_BLOCK_RE = re.compile(
+    r"\{@startModalityVOICE\}\n(.*?)\n\{@endModalityVOICE\}", re.DOTALL
+)
+_TEXT_BLOCK_RE = re.compile(
+    r"\{@startModalityTEXT\}\n(.*?)\n\{@endModalityTEXT\}", re.DOTALL
+)
+_RAW_24H_RE = re.compile(r"\b\d{2}:\d{2}\b")
+_AUDIO_TAG_RE = re.compile(r"<(?:prosody\b[^>]*|[a-z][a-z -]{1,25})>", re.IGNORECASE)
+
+
+def _extract_rewards_turn_modality_blocks(
+    inst_text: str,
+) -> list[tuple[dict[str, Any], str, str, str]]:
+    """Extract (kwargs, agent_action, voice_text, text_reply) for every synced example turn."""
+    extracted: list[tuple[dict[str, Any], str, str, str]] = []
+    for sec in sync_shared._REWARDS_EXAMPLE_SECTION_RE.finditer(inst_text):
+        for turn in sync_shared._REWARDS_EXAMPLE_TURN_RE.finditer(sec.group("body")):
+            kwargs = sync_shared._parse_assist_rewards_kwargs(turn.group("args"))
+            decoded = json.loads(turn.group("outputs").strip())
+            spoken = turn.group("spoken")
+            v_match = _VOICE_BLOCK_RE.search(spoken)
+            t_match = _TEXT_BLOCK_RE.search(spoken)
+            assert v_match is not None, f"Missing VOICE block for {kwargs}"
+            assert t_match is not None, f"Missing TEXT block for {kwargs}"
+            extracted.append((kwargs, decoded["agent_action"], v_match.group(1), t_match.group(1)))
+    assert extracted, "Expected at least one synced rewards example turn"
+    return extracted
 
 
 def _inject_stale_sentinels(work_cb: Path) -> None:
@@ -232,7 +262,7 @@ def test_partner_pilot_merchant_swap_passes_offline_push_gates(
         / "code_block"
         / "python_code.py"
     ).read_text(encoding="utf-8")
-    runner, state = sync_shared._build_in_memory_rewards_runner(
+    runner, state, ctrl_ns = sync_shared._build_in_memory_rewards_runtime(
         ctrl_src, fake_src, raw_fixtures["chloe"]
     )
     src_info = runner(query_type="source_info")["agent_action"]
@@ -240,16 +270,41 @@ def test_partner_pilot_merchant_swap_passes_offline_push_gates(
     assert "10%" not in src_info
     assert "sample" not in src_info.lower()
 
+    prev_ui = state.get("ui_view_state")
+    prev_seq = int(prev_ui.get("seq") or 0) if isinstance(prev_ui, dict) else 0
     itin = runner(
         query_type="weekend_itinerary",
         categories="all",
         location_override="Edinburgh",
         day_preference="saturday",
     )["agent_action"]
+    cur_ui = state.get("ui_view_state")
+    cur_seq = int(cur_ui.get("seq") or 0) if isinstance(cur_ui, dict) else 0
     assert "Edinburgh" in itin and "£5.80" in itin
     assert "Only 2 participating stops are listed in Edinburgh right now." in itin
     assert "sample" not in itin.lower()
     assert state["ui_view_state"]["rewards_sample_offers"] is False
+
+    # Unconditionally verify sparse all-category Edinburgh itinerary voice rendering too.
+    itin_voice = sync_shared._render_rewards_voice_reply(
+        itin,
+        ui_view_state=cur_ui if isinstance(cur_ui, dict) else None,
+        ui_updated=(cur_seq > prev_seq),
+        rewards_state=state.get("rewards_state")
+        if isinstance(state.get("rewards_state"), dict)
+        else None,
+        ctrl_ns=ctrl_ns,
+    )
+    assert itin_voice.startswith('<prosody rate="90%"><warm> ')
+    opening_re = re.compile(r'^<prosody rate="\d+%"><warm>\s*')
+    assert _AUDIO_TAG_RE.findall(opening_re.sub("", itin_voice, count=1)) == [
+        '<prosody rate="100%">'
+    ]
+    assert "Only 2 participating stops are listed in Edinburgh right now." in itin_voice
+    assert "Cairn Roasters, open nine till five, for 15% off coffee and pastries" in itin_voice
+    assert "Thistle Bookshop for 20% off independent books" in itin_voice
+    assert "On typical spend, you could save around £5.80" in itin_voice
+    assert "This uses Google Maps data" in itin_voice
 
     assert "Cairn Roasters" in ctrl_src
     assert _STALE_SENTINEL not in ctrl_src
@@ -262,8 +317,47 @@ def test_partner_pilot_merchant_swap_passes_offline_push_gates(
     rew_inst = (bundle_dir / "agents" / "rewards_agent" / "instruction.txt").read_text(
         encoding="utf-8"
     )
-    assert "Cairn Roasters" in rew_inst
     assert _STALE_SENTINEL not in rew_inst
+
+    # Independently verify isolated post-tool VOICE and TEXT blocks (separate from tool_outputs JSON).
+    edinburgh_turns = _extract_rewards_turn_modality_blocks(rew_inst)
+    nearby_turns = [
+        t for t in edinburgh_turns if "\n- " in t[1] and "- Stop 1" not in t[1]
+    ]
+    multi_stop_turns = [t for t in edinburgh_turns if "- Stop 2" in t[1]]
+    cat_turns = [
+        t for t in edinburgh_turns if t[0].get("categories") == "shops,coffee_and_bakery"
+    ]
+    assert len(nearby_turns) >= 1
+    assert len(multi_stop_turns) >= 1
+    assert len(cat_turns) == 1
+
+    for _, expected_action, voice_text, text_reply in edinburgh_turns:
+        assert _STALE_SENTINEL not in voice_text
+        assert "\n- " not in voice_text
+        assert not _RAW_24H_RE.search(voice_text)
+        assert text_reply == expected_action
+        assert not _AUDIO_TAG_RE.search(text_reply)
+        mid_tags = _AUDIO_TAG_RE.findall(opening_re.sub("", voice_text, count=1))
+        assert len(mid_tags) <= 1
+
+    for _, _, voice_text, _ in cat_turns:
+        assert voice_text.startswith('<prosody rate="105%"><warm> ')
+        assert (
+            "Cairn Roasters, open eight till five, for 15% off coffee and pastries"
+            in voice_text
+        )
+        assert "Thistle Bookshop for 20% off independent books" in voice_text
+        assert "This uses Google Maps data" in voice_text and "Rewards panel" in voice_text
+
+    for _, _, voice_text, _ in multi_stop_turns:
+        assert voice_text.startswith('<prosody rate="90%"><warm> ')
+        assert _AUDIO_TAG_RE.findall(opening_re.sub("", voice_text, count=1)) == [
+            '<prosody rate="100%">'
+        ]
+        assert "Cairn Roasters" in voice_text and "Thistle Bookshop" in voice_text
+        assert "On typical spend, you could save around £5.80" in voice_text
+        assert "This uses Google Maps data" in voice_text and "Rewards panel" in voice_text
 
     rew_golden = (work_cb / "evals" / "goldens" / "rewards_journeys.yaml").read_text(
         encoding="utf-8"
@@ -334,4 +428,35 @@ def test_two_city_sparse_non_default_merchant_pilot_passes_offline_push_gates(
         ],
     }
 
-    _run_swapped_catalogue_offline_gates(tmp_path, "cloudbank_sparse", sparse_pilot_catalog)
+    sparse_cb = _run_swapped_catalogue_offline_gates(
+        tmp_path, "cloudbank_sparse", sparse_pilot_catalog
+    )
+    sparse_inst = (
+        sparse_cb / "cxas_app" / "Cloudbank" / "agents" / "rewards_agent" / "instruction.txt"
+    ).read_text(encoding="utf-8")
+    sparse_turns = _extract_rewards_turn_modality_blocks(sparse_inst)
+    cardiff_turns = [
+        t
+        for t in sparse_turns
+        if "There aren't any participating Cloudbank local offers listed in Cardiff right now."
+        in t[1]
+    ]
+    assert len(cardiff_turns) >= 1
+
+    opening_re = re.compile(r'^<prosody rate="\d+%"><warm>\s*')
+    for _, expected_action, voice_text, text_reply in sparse_turns:
+        assert text_reply == expected_action
+        assert not _AUDIO_TAG_RE.search(text_reply)
+        assert "\n- " not in voice_text
+        assert not _RAW_24H_RE.search(voice_text)
+        assert len(_AUDIO_TAG_RE.findall(opening_re.sub("", voice_text, count=1))) <= 1
+        assert voice_text.startswith('<prosody rate="105%"><warm> ')
+
+    for _, _, voice_text, text_reply in cardiff_turns:
+        assert "\n- " not in text_reply and "\n- " not in voice_text
+        assert (
+            "There aren't any participating Cloudbank local offers listed in Cardiff right now."
+            in voice_text
+        )
+        assert "Bristol" in text_reply and "Bristol" in voice_text
+        assert "Google Maps links" not in voice_text
