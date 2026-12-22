@@ -29,7 +29,7 @@ Core invariants:
 
 ```mermaid
 flowchart TD
-    Entry["assist_rewards(query_type, categories, location_override, location_confirmed, travel_mode, day_preference, day_parts, merchant_name, switch_intent)"] --> Switch{"switch_intent != ''?"}
+    Entry["assist_rewards(query_type, categories, location_override, location_confirmed, travel_mode, day_preference, day_parts, stop_count, merchant_name, switch_intent)"] --> Switch{"switch_intent != ''?"}
     Switch -->|"EVERYDAY_BANKING / SAVINGS / MORTGAGES"| Stage["Clear transient rewards stage + handoff_context and stage target_agent"]
     Switch -->|"NAVIGATE_HOME / NAVIGATE_PROFILE / CAPABILITIES / FAREWELL"| LocalNav["_handle_switch_intent() locally"]
     Switch -->|"Empty"| Immediate{"source_info or merchant_details?"}
@@ -63,6 +63,7 @@ def assist_rewards(
     travel_mode: Literal["", "walking", "driving"] = "",
     day_preference: Literal["", "today", "saturday", "sunday", "weekend"] = "",
     day_parts: str = "",
+    stop_count: Literal["", "2", "3", "4"] = "",
     merchant_name: str = "",
     switch_intent: Literal[
         "",
@@ -85,7 +86,8 @@ def assist_rewards(
 | `location_confirmed` | `Literal["", "yes", "no"]` | No (default `""`) | Confirmation response (`"yes"` or `"no"`) to a Stage 1 location prompt, an out-of-area proposed-city prompt, or a between-meal / single-stop itinerary extension upsell. |
 | `travel_mode` | `Literal["", "walking", "driving"]` | No (default `""`) | Requested travel mode for nearby or arrival duration (`"walking"` or `"driving"`); itinerary map polylines and inter-stop legs always use walking routes. |
 | `day_preference` | `Literal[...]` | No (default `""`) | Target day spoken by the caller (`"today"`, `"saturday"`, `"sunday"`, or `"weekend"`). Itineraries default to today unless Saturday, Sunday, or the weekend is requested. |
-| `day_parts` | `str` | No (default `""`) | Optional comma-separated meal or time-of-day parts requested for an itinerary (`"morning"`, `"late_morning"`, `"lunch"`, `"afternoon"`, `"dinner"`), for example `"lunch,dinner"`. On an active itinerary, omitting `query_type` adds the requested part onto existing stops; passing `query_type="weekend_itinerary"` replaces the plan. |
+| `day_parts` | `str` | No (default `""`) | Optional comma-separated meal or time-of-day parts requested for an itinerary (`"morning"`, `"late_morning"`, `"lunch"`, `"afternoon"`, `"dinner"`), for example `"lunch,dinner"` or `"lunch,afternoon,afternoon,dinner"` for two stops between meals. On an active itinerary, omitting `query_type` adds the requested part onto existing stops; passing `query_type="weekend_itinerary"` replaces the plan. |
+| `stop_count` | `Literal["", "2", "3", "4"]` | No (default `""`) | Optional desired total stop count (`"2"`, `"3"`, or `"4"`). Pass `"4"` when the caller asks for multiple stops between meals or a full 4-stop walk; omit for automatic pacing. |
 | `merchant_name` | `str` | No (default `""`) | Participating business name spoken by the caller for `"merchant_details"`. |
 | `switch_intent` | `Literal[...]` | No (default `""`) | Cross-product pivot or local navigation (`"EVERYDAY_BANKING"`, `"SAVINGS"`, `"MORTGAGES"`, `"NAVIGATE_HOME"`, `"NAVIGATE_PROFILE"`, `"CAPABILITIES"`, or `"FAREWELL"`). |
 
@@ -96,7 +98,7 @@ def assist_rewards(
 - `_clean_text_input`, `_parse_strict_https_url`, `_is_valid_maps_attribution_url`, `_haversine_meters`, `_quantize_coord_3dp`, `_simplify_encoded_polyline`, and `_resolve_target_day`: input sanitisation, strict HTTPS Google Maps and Search attribution URL validation, great-circle distance calculation, exact Decimal half-up 3-decimal quantization, bounded-error RDP polyline compaction (synced from `cloudbank/cxas_shared/polyline_utils.py`), and wall-clock `Europe/London` date resolution.
 - `_build_place_search_request`, `_build_route_request`, `_build_weather_request`, and `_execute_mcp_batch`: documented Maps MCP payload builders and launch-all / resolve-all concurrent invocation strictly via `async_tools`, with local catalogue degradation and outage accounting.
 - `_verify_place_match`, `_format_spoken_hours`, `_parse_route_result`, `_parse_weather_result`, `_merchant_saving_pence`, and `_catalogue_header_summary`: strict venue corroboration, exact-day opening-hours extraction and natural 12-hour British English spoken formatting, bounded route and `encodedPolyline` parsing, nested weather forecast parsing, 5-variant integer-pence savings calculation, and separated discount vs cashback catalogue summaries.
-- `_dispatch_rewards`, `_resolve_effective_intent`, `_resolve_effective_slots`, `_auto_add_day_part_categories`, `_clear_last_itinerary`, `_handle_location_decline`, `_handle_itinerary_extend_reply`, `_build_itinerary_role_specs`, `_score_itinerary_candidate`, `_select_itinerary_plan`, `_select_itinerary_stops`, `_build_itinerary_upsell_note`, `_bridge_closed_itinerary_routes`, `_build_rewards_ui_payload`, `_handle_switch_intent`, and `_handle_unclear_in_stage`: 4-stage conversational discovery state machine, additive follow-up day-part merging, between-meal and single-stop extend handling, incomplete-route retry binding, activity-aware shortest-path itinerary planning with 5 day-part roles, Hop 2b closure bridging, monotonic `ui_view_state` emission for `page: "rewards"` (including `itinerary_role` on `rewards_items`), spoke-local navigation, guarded cross-spoke pivots, and stage-aware 2-strike unclear recovery.
+- `_dispatch_rewards`, `_parse_stop_count_arg`, `_resolve_effective_intent`, `_resolve_effective_slots`, `_auto_add_day_part_categories`, `_expand_active_roles_for_stop_count`, `_clear_last_itinerary`, `_handle_location_decline`, `_handle_itinerary_extend_reply`, `_build_itinerary_role_specs`, `_score_itinerary_candidate`, `_select_itinerary_plan`, `_select_itinerary_stops`, `_build_itinerary_upsell_note`, `_bridge_closed_itinerary_routes`, `_build_rewards_ui_payload`, `_handle_switch_intent`, and `_handle_unclear_in_stage`: 4-stage conversational discovery state machine, additive follow-up day-part and stop-count expansion, between-meal and single-stop extend handling, incomplete-route retry binding, activity-aware shortest-path itinerary planning with 5 day-part roles, Hop 2b closure bridging, monotonic `ui_view_state` emission for `page: "rewards"` (including `itinerary_role` on `rewards_items`), spoke-local navigation, guarded cross-spoke pivots, and stage-aware 2-strike unclear recovery.
 
 ### Session State Reads and Writes
 
@@ -106,7 +108,7 @@ def assist_rewards(
 | `persona_id` / `first_name` | Read | Resolves default UK city anchor and personalises farewells. |
 | `current_date` | Read | Platform wall-clock date used for `Europe/London` day-of-week hours and local weather forecasts. |
 | `pass_count` | Read | Bounds cross-spoke pivots (`int(pass_count) > 4` prevents ping-pong loops). |
-| `rewards_state` | Read / Write | Tracks `stage` (`awaiting_location`, `awaiting_proposed_city`, `awaiting_categories`, `offers_shown`, `itinerary_shown`), `confirmed_origin_key`, `confirmed_day_key`, `selected_categories`, `last_overview_ids`, `last_itinerary_day_pref`, `last_itinerary_travel_mode`, `last_itinerary_day_parts`, `last_itinerary_roles`, `last_itinerary_stop_ids`, pending intent/day/mode/categories/day-parts/proposed-city/extend/retry slots, sticky `override_location`, and `last_cleared_override_id`. |
+| `rewards_state` | Read / Write | Tracks `stage` (`awaiting_location`, `awaiting_proposed_city`, `awaiting_categories`, `offers_shown`, `itinerary_shown`), `confirmed_origin_key`, `confirmed_day_key`, `selected_categories`, `last_overview_ids`, `last_itinerary_day_pref`, `last_itinerary_travel_mode`, `last_itinerary_day_parts`, `last_itinerary_roles`, `last_itinerary_stop_ids`, `last_itinerary_stop_count`, pending intent/day/mode/categories/day-parts/stop-count/proposed-city/extend/retry slots, sticky `override_location`, and `last_cleared_override_id`. |
 | `ui_view_state` | Read / Write | Emits `page: "rewards"` with `rewards_view`, `rewards_categories`, `rewards_city`, `rewards_area_label`, `rewards_location_source`, `rewards_location_grant_id` (browser origins only), `rewards_origin_coords` (coarse 3dp non-browser origins only), `rewards_travel_mode`, `rewards_sample_offers`, `rewards_merchant_ids`, `rewards_items` (including per-stop `itinerary_role` on itinerary views), `rewards_arrival_leg`, `rewards_itinerary_legs`, `rewards_weather`, `rewards_out_of_area_note`, and `maps_sources`. |
 | `target_agent` | Write | Stages `everyday_banking_agent`, `savings_agent`, or `mortgage_agent` on cross-spoke pivots. |
 | `unclear_count` | Read / Write | Shared 2-strike non-terminating unclear counter. |

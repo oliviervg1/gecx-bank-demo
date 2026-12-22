@@ -343,6 +343,7 @@ def test_rewards_offer_summary_and_itinerary_parity_vectors(
             origin_lat=case.get("origin_lat"),
             origin_lng=case.get("origin_lng"),
             day_parts=case.get("day_parts"),
+            target_stops=int(case.get("target_stops") or 0),
         )
         assert [m["id"] for m, _ in planned] == case["expected_ids"], case["id"]
         assert [role for _, role in planned] == case["expected_roles"], case["id"]

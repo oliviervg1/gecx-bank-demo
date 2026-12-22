@@ -19,6 +19,7 @@ import {
   quantizeCoord3dp,
   resolveDisplayedHours,
   resolveMerchantMapsLink,
+  selectItineraryPlan,
   validateRewardsMerchantVariant,
   type RewardsCatalog,
   type RewardsMerchant,
@@ -430,10 +431,36 @@ describe('rewardsCatalog helpers', () => {
           city: 'closedtown',
           fallback_hours_by_day: { weekday: '09:00-17:00', saturday: 'Closed', sunday: 'Closed' },
         },
+        {
+          ...PILOT_CATALOG.merchants[1]!,
+          id: 'closed-2',
+          city: 'closedtown',
+          fallback_hours_by_day: { weekday: '09:00-17:00', saturday: 'Closed', sunday: 'Closed' },
+        },
+        {
+          ...PILOT_CATALOG.merchants[1]!,
+          id: 'closed-3',
+          city: 'closedtown',
+          fallback_hours_by_day: { weekday: '09:00-17:00', saturday: 'Closed', sunday: 'Closed' },
+        },
       ],
     }
     expect(buildManualItinerary('closedtown', [], allClosedCatalog, 'saturday')).toEqual([])
-    expect(buildManualItinerary('closedtown', [], allClosedCatalog, 'weekday')).toHaveLength(1)
+    expect(buildManualItinerary('closedtown', [], allClosedCatalog, 'weekday')).toHaveLength(3)
+    expect(
+      selectItineraryPlan(
+        'closedtown',
+        [],
+        'saturday',
+        [],
+        allClosedCatalog.merchants,
+        true,
+        null,
+        null,
+        [],
+        2,
+      ),
+    ).toHaveLength(2)
   })
 
   it('preserves day-specific unverified hours and labels place vs directions Google Maps links accurately', () => {

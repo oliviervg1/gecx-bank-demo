@@ -3580,3 +3580,618 @@ def test_lunch_dinner_briefing_between_meal_upsell_and_logical_pacing(
     rep_ids = st_add4["ui_view_state"]["rewards_merchant_ids"]
     rep_items = st_add4["ui_view_state"]["rewards_items"]
     assert [rep_items[mid]["itinerary_role"] for mid in rep_ids] == ["lunch", "dinner"]
+
+
+def _make_london_multi_stop_catalog() -> dict[str, Any]:
+    """Return a self-contained London catalogue fixture with all 7 categories for multi-stop tests."""
+    return {
+        "catalog_mode": "sample_demo",
+        "cities": {
+            "manchester": {
+                "display_name": "Manchester",
+                "area_label": "Northern Quarter, Manchester",
+                "center_lat": 53.4824,
+                "center_lng": -2.2356,
+                "default_for_personas": ["chloe"],
+            },
+            "london": {
+                "display_name": "London",
+                "area_label": "Soho, London",
+                "center_lat": 51.5128,
+                "center_lng": -0.1322,
+                "default_for_personas": ["tom", "david"],
+            },
+        },
+        "merchants": [
+            {
+                "id": "london-koya-soho",
+                "name": "Koya Soho",
+                "city": "london",
+                "neighbourhood": "Soho",
+                "address": "50 Frith Street, London",
+                "postcode": "W1D 4SQ",
+                "lat": 51.5136,
+                "lng": -0.1317,
+                "category": "dining",
+                "reward_type": "fixed_off",
+                "discount_pence": 500,
+                "min_spend_pence": 2500,
+                "offer_title": "handmade udon and small plates",
+                "typical_spend_pence": 2800,
+                "fallback_hours_by_day": {
+                    "weekday": "12:00-22:30",
+                    "saturday": "12:00-22:30",
+                    "sunday": "12:00-21:30",
+                },
+                "indoor": True,
+                "short_blurb": "Handmade udon bar.",
+                "itinerary_slot": "lunch",
+            },
+            {
+                "id": "london-barrafina-soho",
+                "name": "Barrafina Dean Street",
+                "city": "london",
+                "neighbourhood": "Soho",
+                "address": "26-27 Dean Street, London",
+                "postcode": "W1D 3LL",
+                "lat": 51.5141,
+                "lng": -0.1326,
+                "category": "dining",
+                "reward_type": "cashback",
+                "discount_pct": 10,
+                "offer_title": "counter tapas and lunch specials",
+                "typical_spend_pence": 4500,
+                "fallback_hours_by_day": {
+                    "weekday": "12:00-15:00, 17:00-22:30",
+                    "saturday": "12:00-22:30",
+                    "sunday": "12:00-21:30",
+                },
+                "indoor": True,
+                "short_blurb": "Marble-counter tapas bar.",
+                "itinerary_slot": "lunch",
+            },
+            {
+                "id": "london-dishoom-carnaby",
+                "name": "Dishoom Carnaby",
+                "city": "london",
+                "neighbourhood": "Soho",
+                "address": "22 Kingly Street, London",
+                "postcode": "W1B 5QP",
+                "lat": 51.5130,
+                "lng": -0.1396,
+                "category": "dining",
+                "reward_type": "percentage_off",
+                "discount_pct": 15,
+                "offer_title": "Bombay cafe lunch dishes",
+                "typical_spend_pence": 3400,
+                "fallback_hours_by_day": {
+                    "weekday": "08:00-23:00",
+                    "saturday": "09:00-23:00",
+                    "sunday": "09:00-22:00",
+                },
+                "indoor": True,
+                "short_blurb": "Bombay-inspired cafe.",
+                "itinerary_slot": "lunch",
+            },
+            {
+                "id": "london-lina-stores-soho",
+                "name": "Lina Stores Delicatessen",
+                "city": "london",
+                "neighbourhood": "Soho",
+                "address": "18 Brewer Street, London",
+                "postcode": "W1F 0SH",
+                "lat": 51.5124,
+                "lng": -0.1343,
+                "category": "food_markets",
+                "reward_type": "percentage_off",
+                "discount_pct": 10,
+                "offer_title": "fresh pasta and Italian deli items",
+                "typical_spend_pence": 2400,
+                "fallback_hours_by_day": {
+                    "weekday": "09:30-19:30",
+                    "saturday": "09:30-19:30",
+                    "sunday": "10:00-18:00",
+                },
+                "indoor": True,
+                "short_blurb": "Historic Soho delicatessen.",
+                "itinerary_slot": "late_morning",
+            },
+            {
+                "id": "london-neals-yard-dairy",
+                "name": "Neal's Yard Dairy",
+                "city": "london",
+                "neighbourhood": "Covent Garden",
+                "address": "17 Shorts Gardens, London",
+                "postcode": "WC2H 9AT",
+                "lat": 51.5141,
+                "lng": -0.1265,
+                "category": "food_markets",
+                "reward_type": "percentage_off",
+                "discount_pct": 10,
+                "offer_title": "British farmhouse cheeses",
+                "typical_spend_pence": 2200,
+                "fallback_hours_by_day": {
+                    "weekday": "10:00-18:30",
+                    "saturday": "10:00-18:30",
+                    "sunday": "11:00-17:00",
+                },
+                "indoor": True,
+                "short_blurb": "Artisan British cheese shop.",
+                "itinerary_slot": "late_morning",
+            },
+            {
+                "id": "london-algerian-coffee-stores",
+                "name": "Algerian Coffee Stores",
+                "city": "london",
+                "neighbourhood": "Soho",
+                "address": "52 Old Compton Street, London",
+                "postcode": "W1D 4QE",
+                "lat": 51.5130,
+                "lng": -0.1322,
+                "category": "coffee_and_bakery",
+                "reward_type": "percentage_off",
+                "discount_pct": 15,
+                "offer_title": "coffee beans and espresso",
+                "typical_spend_pence": 1500,
+                "fallback_hours_by_day": {
+                    "weekday": "09:00-19:00",
+                    "saturday": "09:00-19:00",
+                    "sunday": "10:00-18:00",
+                },
+                "indoor": True,
+                "short_blurb": "Historic Soho coffee merchant.",
+                "itinerary_slot": "morning",
+            },
+            {
+                "id": "london-goode-flowers",
+                "name": "Goode Flowers",
+                "city": "london",
+                "neighbourhood": "Fitzrovia",
+                "address": "28 Charlotte Street, London",
+                "postcode": "W1T 2NF",
+                "lat": 51.5189,
+                "lng": -0.1350,
+                "category": "florists",
+                "reward_type": "percentage_off",
+                "discount_pct": 15,
+                "offer_title": "fresh bouquets",
+                "typical_spend_pence": 3200,
+                "fallback_hours_by_day": {
+                    "weekday": "09:30-17:00",
+                    "saturday": "10:00-17:00",
+                    "sunday": "closed",
+                },
+                "indoor": True,
+                "short_blurb": "Independent Charlotte Street florist.",
+                "itinerary_slot": "late_morning",
+            },
+            {
+                "id": "london-soho-books",
+                "name": "Soho Independent Books",
+                "city": "london",
+                "neighbourhood": "Soho",
+                "address": "18 Berwick Street, London",
+                "postcode": "W1F 0PU",
+                "lat": 51.5142,
+                "lng": -0.1355,
+                "category": "shops",
+                "reward_type": "percentage_off",
+                "discount_pct": 15,
+                "offer_title": "independent books",
+                "typical_spend_pence": 2200,
+                "fallback_hours_by_day": {
+                    "weekday": "10:00-18:00",
+                    "saturday": "10:00-18:00",
+                    "sunday": "11:00-17:00",
+                },
+                "indoor": True,
+                "short_blurb": "Independent Soho bookshop.",
+                "itinerary_slot": "late_morning",
+            },
+            {
+                "id": "london-gays-the-word",
+                "name": "Gay's The Word Bookshop",
+                "city": "london",
+                "neighbourhood": "Bloomsbury",
+                "address": "66 Marchmont Street, London",
+                "postcode": "WC1N 1AB",
+                "lat": 51.5254,
+                "lng": -0.1251,
+                "category": "shops",
+                "reward_type": "fixed_off",
+                "discount_pence": 500,
+                "min_spend_pence": 2500,
+                "offer_title": "independent books and zines",
+                "typical_spend_pence": 2800,
+                "fallback_hours_by_day": {
+                    "weekday": "10:00-18:00",
+                    "saturday": "10:00-18:00",
+                    "sunday": "14:00-18:00",
+                },
+                "indoor": True,
+                "short_blurb": "Historic Bloomsbury bookshop.",
+                "itinerary_slot": "late_morning",
+            },
+            {
+                "id": "london-soho-recovery",
+                "name": "Berwick Street Sauna & Breath",
+                "city": "london",
+                "neighbourhood": "Soho",
+                "address": "41 Berwick Street, London",
+                "postcode": "W1F 8RZ",
+                "lat": 51.5137,
+                "lng": -0.1348,
+                "category": "wellness",
+                "reward_type": "cashback",
+                "discount_pct": 15,
+                "offer_title": "sauna and guided breathwork",
+                "typical_spend_pence": 3200,
+                "fallback_hours_by_day": {
+                    "weekday": "07:30-21:00",
+                    "saturday": "08:30-19:00",
+                    "sunday": "09:30-18:00",
+                },
+                "indoor": True,
+                "short_blurb": "Contrast therapy studio.",
+                "itinerary_slot": "afternoon",
+            },
+            {
+                "id": "london-prince-charles-cinema",
+                "name": "Prince Charles Cinema",
+                "city": "london",
+                "neighbourhood": "Soho",
+                "address": "7 Leicester Place, London",
+                "postcode": "WC2H 7BY",
+                "lat": 51.5115,
+                "lng": -0.1302,
+                "category": "activities",
+                "reward_type": "two_for_one",
+                "estimated_saving_pence": 1400,
+                "offer_title": "repertory film screenings",
+                "typical_spend_pence": 2800,
+                "fallback_hours_by_day": {
+                    "weekday": "12:00-23:00",
+                    "saturday": "11:30-23:00",
+                    "sunday": "11:30-22:30",
+                },
+                "indoor": True,
+                "short_blurb": "Independent West End cinema.",
+                "itinerary_slot": "afternoon",
+            },
+        ],
+    }
+
+
+def test_multi_stop_between_meals_and_additive_expansion(
+    struct_fixtures: dict[str, dict[str, Any]],
+    ui_view_state_schema: dict[str, Any],
+) -> None:
+    """Verify multi-stop lunch-to-dinner walks and additive stop_count expansion preserve active roles."""
+    catalog = _make_london_multi_stop_catalog()
+    for variant_kwargs in (
+        {"query_type": "weekend_itinerary", "day_parts": "lunch,dinner", "stop_count": "4"},
+        {"query_type": "weekend_itinerary", "day_parts": "lunch,afternoon,afternoon,dinner"},
+        {
+            "query_type": "weekend_itinerary",
+            "day_parts": "lunch,afternoon,afternoon,dinner",
+            "stop_count": "4",
+        },
+    ):
+        st = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+        ns = _load_synthetic_rewards_ns(st, catalog=catalog)
+        ns["assist_rewards"](
+            query_type="nearby_offers",
+            categories="dining,food_markets,florists",
+            location_override="London",
+        )
+        res = ns["assist_rewards"](**variant_kwargs)
+        txt = _assert_rewards_envelope(res, st, ui_view_state_schema)
+        ids = st["ui_view_state"]["rewards_merchant_ids"]
+        items = st["ui_view_state"]["rewards_items"]
+        assert [items[mid]["itinerary_role"] for mid in ids] == [
+            "lunch",
+            "afternoon",
+            "afternoon",
+            "dinner",
+        ]
+        assert "london-goode-flowers" in ids
+        assert "Stop 4 (Dinner):" in txt
+        assert "activities" in st["ui_view_state"]["rewards_categories"]
+
+    # Additive stop_count='4' on active 3-stop [lunch, afternoon, dinner] expands to 4 stops
+    st_exp = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns_exp = _load_synthetic_rewards_ns(st_exp, catalog=catalog)
+    ns_exp["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="dining,food_markets,florists",
+        location_override="London",
+        day_parts="lunch,dinner",
+    )
+    assert len(st_exp["ui_view_state"]["rewards_merchant_ids"]) == 3
+    exp_res = ns_exp["assist_rewards"](stop_count="4")
+    _assert_rewards_envelope(exp_res, st_exp, ui_view_state_schema)
+    exp_ids = st_exp["ui_view_state"]["rewards_merchant_ids"]
+    exp_items = st_exp["ui_view_state"]["rewards_items"]
+    assert [exp_items[mid]["itinerary_role"] for mid in exp_ids] == [
+        "lunch",
+        "afternoon",
+        "afternoon",
+        "dinner",
+    ]
+    assert "london-goode-flowers" in exp_ids
+
+    # Active ['morning', 'afternoon', 'dinner'] + stop_count='4' preserves Dinner and inserts late_morning
+    st_m4 = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_m4 = _load_synthetic_rewards_ns(st_m4, catalog=catalog)
+    ns_m4["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="London",
+        day_parts="morning,afternoon,dinner",
+    )
+    m4_res = ns_m4["assist_rewards"](stop_count="4")
+    _assert_rewards_envelope(m4_res, st_m4, ui_view_state_schema)
+    assert [
+        st_m4["ui_view_state"]["rewards_items"][mid]["itinerary_role"]
+        for mid in st_m4["ui_view_state"]["rewards_merchant_ids"]
+    ] == ["morning", "late_morning", "afternoon", "dinner"]
+
+    # Dining-only lunch+dinner + additive stop_count='3' broadens to 1 between-meal stop
+    st_3 = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_3 = _load_synthetic_rewards_ns(st_3, catalog=catalog)
+    ns_3["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="dining",
+        location_override="London",
+        day_parts="lunch,dinner",
+    )
+    res_3 = ns_3["assist_rewards"](stop_count="3")
+    _assert_rewards_envelope(res_3, st_3, ui_view_state_schema)
+    assert [
+        st_3["ui_view_state"]["rewards_items"][mid]["itinerary_role"]
+        for mid in st_3["ui_view_state"]["rewards_merchant_ids"]
+    ] == ["lunch", "afternoon", "dinner"]
+
+
+def test_stop_count_explicit_filter_preservation_and_route_retry(
+    struct_fixtures: dict[str, dict[str, Any]],
+    ui_view_state_schema: dict[str, Any],
+) -> None:
+    """Verify explicit filters across Stage 1, stop_count caps, upsell suppression, and non-broadening retries."""
+    catalog = _make_london_multi_stop_catalog()
+
+    # Stage 1 pending_categories ('dining,shops') + stop_count='4' is never broadened with activities
+    st_p = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_p = _load_synthetic_rewards_ns(st_p, catalog=catalog)
+    ns_p["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="dining,shops",
+        day_parts="lunch,dinner",
+        stop_count="4",
+    )
+    assert st_p["rewards_state"]["stage"] == "awaiting_location"
+    p_res = ns_p["assist_rewards"](location_override="London")
+    _assert_rewards_envelope(p_res, st_p, ui_view_state_schema)
+    assert set(st_p["ui_view_state"]["rewards_categories"]) == {"dining", "shops"}
+    assert "london-prince-charles-cinema" not in st_p["ui_view_state"]["rewards_merchant_ids"]
+    assert [
+        st_p["ui_view_state"]["rewards_items"][mid]["itinerary_role"]
+        for mid in st_p["ui_view_state"]["rewards_merchant_ids"]
+    ] == ["lunch", "afternoon", "afternoon", "dinner"]
+
+    # stop_count='2' caps lunch+dinner at 2 meals (no cinema-as-lunch, no upsell); 'all'+stop_count='2' omits sparse claim
+    st_cap2 = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns_cap2 = _load_synthetic_rewards_ns(st_cap2, catalog=catalog)
+    cap2_res = ns_cap2["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="dining,activities",
+        location_override="London",
+        day_parts="lunch,dinner",
+        stop_count="2",
+    )
+    cap2_txt = _assert_rewards_envelope(cap2_res, st_cap2, ui_view_state_schema)
+    cap2_ids = st_cap2["ui_view_state"]["rewards_merchant_ids"]
+    assert [
+        st_cap2["ui_view_state"]["rewards_items"][mid]["itinerary_role"] for mid in cap2_ids
+    ] == ["lunch", "dinner"]
+    assert "london-prince-charles-cinema" not in cap2_ids
+    assert "Would you like to add a stop between lunch and dinner" not in cap2_txt
+
+    st_all2 = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_all2 = _load_synthetic_rewards_ns(st_all2, catalog=catalog)
+    all2_txt = _assert_rewards_envelope(
+        ns_all2["assist_rewards"](
+            query_type="weekend_itinerary",
+            categories="all",
+            location_override="London",
+            stop_count="2",
+        ),
+        st_all2,
+        ui_view_state_schema,
+    )
+    assert len(st_all2["ui_view_state"]["rewards_merchant_ids"]) == 2
+    assert "Only 2 participating stops are listed" not in all2_txt
+
+    # Satisfied stop_count='3' on dining+wellness (morning, lunch, dinner) suppresses between-meal upsell
+    st_sat3 = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_sat3 = _load_synthetic_rewards_ns(st_sat3, catalog=catalog)
+    sat3_txt = _assert_rewards_envelope(
+        ns_sat3["assist_rewards"](
+            query_type="weekend_itinerary",
+            categories="dining,wellness",
+            location_override="London",
+            day_parts="lunch,dinner",
+            stop_count="3",
+        ),
+        st_sat3,
+        ui_view_state_schema,
+    )
+    assert [
+        st_sat3["ui_view_state"]["rewards_items"][mid]["itinerary_role"]
+        for mid in st_sat3["ui_view_state"]["rewards_merchant_ids"]
+    ] == ["morning", "lunch", "dinner"]
+    assert "Would you like to add a stop between lunch and dinner" not in sat3_txt
+
+    # Incomplete-route retry retains stop_count, keeps exact categories without broadening, and keeps saved stops
+    base_fake = _load_fake_maps_with_catalog(catalog)
+    for cats_arg, stop_arg, exp_cats, exp_roles in (
+        ("dining,activities", "2", {"dining", "activities"}, ["lunch", "dinner"]),
+        ("dining,shops", "4", {"dining", "shops"}, ["lunch", "afternoon", "afternoon", "dinner"]),
+        ("dining", "4", {"dining"}, ["lunch", "dinner"]),
+    ):
+        dropped = {"count": 0}
+
+        def _drop_first_two_routes(op: str, inp: dict[str, Any], state_ref: dict[str, int] = dropped) -> Any:
+            if op == "compute_routes" and state_ref["count"] < 2:
+                state_ref["count"] += 1
+                return None
+            return base_fake(op, inp)
+
+        st_r = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+        ns_r = _load_synthetic_rewards_ns(st_r, maps_handler=_drop_first_two_routes, catalog=catalog)
+        ns_r["assist_rewards"](
+            query_type="weekend_itinerary",
+            categories=cats_arg,
+            location_override="London",
+            day_parts="lunch,dinner",
+            stop_count=stop_arg,
+        )
+        assert st_r["rewards_state"]["pending_itinerary_retry"] is True
+        first_ids = list(st_r["ui_view_state"]["rewards_merchant_ids"])
+        retry_res = ns_r["assist_rewards"](query_type="weekend_itinerary")
+        _assert_rewards_envelope(retry_res, st_r, ui_view_state_schema)
+        assert set(st_r["ui_view_state"]["rewards_categories"]) == exp_cats
+        assert st_r["ui_view_state"]["rewards_merchant_ids"] == first_ids
+        assert [
+            st_r["ui_view_state"]["rewards_items"][mid]["itinerary_role"] for mid in first_ids
+        ] == exp_roles
+
+
+def test_unsupported_meal_roles_and_filler_pruning_honesty(
+    struct_fixtures: dict[str, dict[str, Any]],
+    ui_view_state_schema: dict[str, Any],
+) -> None:
+    """Verify unsupported meal slots and afternoon fillers never mislabel non-food venues or stack food/workouts."""
+    catalog = _make_london_multi_stop_catalog()
+
+    # Dining-only repeated afternoon drops both unsupported fillers and keeps upsell
+    st_do = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_do = _load_synthetic_rewards_ns(st_do, catalog=catalog)
+    do_txt = _assert_rewards_envelope(
+        ns_do["assist_rewards"](
+            query_type="weekend_itinerary",
+            categories="dining",
+            location_override="London",
+            day_parts="lunch,afternoon,afternoon,dinner",
+        ),
+        st_do,
+        ui_view_state_schema,
+    )
+    assert [
+        st_do["ui_view_state"]["rewards_items"][mid]["itinerary_role"]
+        for mid in st_do["ui_view_state"]["rewards_merchant_ids"]
+    ] == ["lunch", "dinner"]
+    assert "between lunch and dinner" in do_txt
+
+    # Non-food categories with lunch+dinner never label cinema as Lunch and save pending_stop_count
+    st_nf = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_nf = _load_synthetic_rewards_ns(st_nf, catalog=catalog)
+    nf_res = ns_nf["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="shops,activities",
+        location_override="London",
+        day_parts="lunch,dinner",
+        stop_count="4",
+    )
+    assert "no matching venues open for lunch or dinner" in nf_res["agent_action"].lower()
+    assert st_nf["ui_view_state"]["rewards_merchant_ids"] == []
+    assert st_nf["rewards_state"]["pending_stop_count"] == 4
+
+    # Single open food venue (Koya Soho) + activities with lunch+dinner keeps only Dinner and notes missing lunch
+    one_food_cat = {
+        "catalog_mode": "sample_demo",
+        "cities": catalog["cities"],
+        "merchants": [
+            m
+            for m in catalog["merchants"]
+            if m["id"] in ("london-koya-soho", "london-prince-charles-cinema")
+        ],
+    }
+    st_1f = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_1f = _load_synthetic_rewards_ns(st_1f, catalog=one_food_cat)
+    f1_txt = _assert_rewards_envelope(
+        ns_1f["assist_rewards"](
+            query_type="weekend_itinerary",
+            categories="dining,activities",
+            location_override="London",
+            day_parts="lunch,dinner",
+            stop_count="2",
+        ),
+        st_1f,
+        ui_view_state_schema,
+    )
+    assert st_1f["ui_view_state"]["rewards_merchant_ids"] == ["london-koya-soho"]
+    assert st_1f["ui_view_state"]["rewards_items"]["london-koya-soho"]["itinerary_role"] == "dinner"
+    assert "separate lunch stop as well as dinner" in f1_txt
+
+    # Sunday food_markets + wellness with repeated afternoon drops unavailable Dinner AND both afternoon fillers
+    st_sun = make_seeded_state("tom", struct_fixtures, current_date="2026-12-27")
+    ns_sun = _load_synthetic_rewards_ns(st_sun, catalog=catalog)
+    sun_txt = _assert_rewards_envelope(
+        ns_sun["assist_rewards"](
+            query_type="weekend_itinerary",
+            categories="food_markets,wellness",
+            location_override="London",
+            day_preference="sunday",
+            day_parts="lunch,afternoon,afternoon,dinner",
+            stop_count="4",
+        ),
+        st_sun,
+        ui_view_state_schema,
+    )
+    sun_ids = st_sun["ui_view_state"]["rewards_merchant_ids"]
+    sun_items = st_sun["ui_view_state"]["rewards_items"]
+    assert [sun_items[mid]["itinerary_role"] for mid in sun_ids] == ["morning", "lunch"]
+    assert sun_ids[0] == "london-soho-recovery"
+    assert "open for dinner" in sun_txt
+
+    # Daytime-only dining (3 restaurants closing at 16:00) with repeated afternoon keeps 1 Lunch stop (no 3-meal stack)
+    daytime_cat = json.loads(json.dumps(catalog))
+    for m in daytime_cat["merchants"]:
+        if m["category"] == "dining":
+            m["fallback_hours_by_day"] = {
+                "weekday": "11:30-16:00",
+                "saturday": "11:30-16:00",
+                "sunday": "11:30-16:00",
+            }
+    st_dt = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_dt = _load_synthetic_rewards_ns(st_dt, catalog=daytime_cat)
+    dt_txt = _assert_rewards_envelope(
+        ns_dt["assist_rewards"](
+            query_type="weekend_itinerary",
+            categories="dining",
+            location_override="London",
+            day_parts="lunch,afternoon,afternoon,dinner",
+            stop_count="4",
+        ),
+        st_dt,
+        ui_view_state_schema,
+    )
+    dt_ids = st_dt["ui_view_state"]["rewards_merchant_ids"]
+    assert [st_dt["ui_view_state"]["rewards_items"][mid]["itinerary_role"] for mid in dt_ids] == [
+        "lunch"
+    ]
+    assert "open for dinner" in dt_txt
+
+
+def test_closed_catalogue_fallback_respects_target_stops(
+    struct_fixtures: dict[str, dict[str, Any]],
+) -> None:
+    """Verify closed-catalogue fallback honours target_stops cap so live-open overrides cannot exceed target."""
+    closed_catalog = _make_london_multi_stop_catalog()
+    for m in closed_catalog["merchants"]:
+        m["fallback_hours_by_day"]["sunday"] = "closed"
+    st = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns = _load_synthetic_rewards_ns(st, catalog=closed_catalog)
+    closed_plan = ns["_select_itinerary_plan"]("london", [], "sunday", target_stops=2)
+    assert len(closed_plan) == 2

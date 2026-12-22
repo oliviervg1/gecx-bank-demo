@@ -1714,6 +1714,7 @@ def assist_rewards(
     travel_mode: Literal["", "walking", "driving"] = "",
     day_preference: Literal["", "today", "saturday", "sunday", "weekend"] = "",
     day_parts: str = "",
+    stop_count: Literal["", "2", "3", "4"] = "",
     merchant_name: str = "",
     switch_intent: Literal[
         "",
@@ -1747,9 +1748,13 @@ def assist_rewards(
             "sunday", or "weekend"); defaults to today when omitted.
         day_parts: Comma-separated meal or time-of-day parts requested for an
             itinerary ("morning", "late_morning", "lunch", "afternoon",
-            "dinner"), such as "lunch,dinner"; omit query_type when adding a
+            "dinner"), such as "lunch,dinner" or "lunch,afternoon,afternoon,dinner"
+            for multiple stops between meals; omit query_type when adding a
             missing meal or time of day to an active itinerary, or pass
             query_type="weekend_itinerary" explicitly to replace the plan.
+        stop_count: Desired total number of itinerary stops ("2", "3", or "4");
+            pass "4" when the caller asks for multiple stops in between meals or
+            a full 4-stop walk, or omit for automatic pacing.
         merchant_name: Participating local business name spoken by the caller.
         switch_intent: Cross-product or navigation action ("EVERYDAY_BANKING",
             "SAVINGS", "MORTGAGES", "NAVIGATE_HOME", "NAVIGATE_PROFILE",
@@ -1773,6 +1778,7 @@ def assist_rewards(
             (travel_mode or "").strip(),
             (day_preference or "").strip(),
             _clean_text_input(day_parts),
+            (stop_count or "").strip(),
             _clean_text_input(merchant_name),
         )
     except Exception as exc:
@@ -3657,18 +3663,39 @@ def _coerce_saved_categories(raw: Any) -> list[str]:
 
 
 def _normalize_day_parts(raw_roles: Any) -> list[str]:
-    """Deduplicate canonical itinerary day_parts in chronological order, capping 5-part lists to 4."""
+    """Order canonical itinerary day_parts chronologically, allowing up to two afternoon slots within 4 stops."""
     if not isinstance(raw_roles, (list, tuple, set)):
         return []
-    found = {
-        str(item).strip().lower()
-        for item in raw_roles
-        if isinstance(item, str) and str(item).strip().lower() in _ITINERARY_ROLE_LABELS
-    }
-    ordered = [role for role in _ITINERARY_ROLES if role in found]
-    if len(ordered) > _MAX_ITINERARY_STOPS:
+    found: set[str] = set()
+    afternoon_count = 0
+    for item in raw_roles:
+        if not isinstance(item, str):
+            continue
+        norm = item.strip().lower()
+        if norm in _ITINERARY_ROLE_LABELS:
+            found.add(norm)
+            if norm == "afternoon":
+                afternoon_count += 1
+    distinct = [role for role in _ITINERARY_ROLES if role in found]
+    if len(distinct) > _MAX_ITINERARY_STOPS:
         return ["morning", "lunch", "afternoon", "dinner"]
-    return ordered
+    if afternoon_count >= 2 and len(distinct) < _MAX_ITINERARY_STOPS:
+        idx = distinct.index("afternoon")
+        distinct.insert(idx + 1, "afternoon")
+    return distinct
+
+
+def _parse_stop_count_arg(raw: Any) -> int:
+    """Parse an optional desired stop count ("2", "3", or "4") into an integer (0 when unset/invalid)."""
+    if isinstance(raw, bool) or raw is None:
+        return 0
+    if isinstance(raw, (int, float)):
+        val = int(raw)
+        return val if float(val) == float(raw) and val in (2, 3, 4) else 0
+    cleaned = str(raw).strip()
+    if cleaned in ("2", "3", "4"):
+        return int(cleaned)
+    return 0
 
 
 def _parse_day_parts_arg(raw: str) -> tuple[list[str], bool]:
@@ -4105,6 +4132,7 @@ def _clear_last_itinerary(rewards_st: dict[str, Any]) -> None:
     rewards_st["last_itinerary_day_parts"] = []
     rewards_st["last_itinerary_roles"] = []
     rewards_st["last_itinerary_stop_ids"] = []
+    rewards_st["last_itinerary_stop_count"] = 0
 
 
 def _clear_transient_stage(rewards_st: dict[str, Any]) -> None:
@@ -4115,6 +4143,7 @@ def _clear_transient_stage(rewards_st: dict[str, Any]) -> None:
     rewards_st["pending_travel_mode"] = ""
     rewards_st["pending_categories"] = []
     rewards_st["pending_day_parts"] = []
+    rewards_st["pending_stop_count"] = 0
     rewards_st["pending_proposed_city"] = ""
     rewards_st["pending_itinerary_extend"] = False
     rewards_st["pending_itinerary_retry"] = False
@@ -4130,6 +4159,7 @@ def _save_pending_slots(
     travel_mode: str,
     categories: list[str],
     day_parts: list[str] | None = None,
+    stop_count: int = 0,
     proposed_city: str = "",
 ) -> None:
     """Persist recoverable multi-turn intent and slots in rewards_state."""
@@ -4139,6 +4169,7 @@ def _save_pending_slots(
     rewards_st["pending_travel_mode"] = travel_mode
     rewards_st["pending_categories"] = list(categories)
     rewards_st["pending_day_parts"] = list(day_parts or [])
+    rewards_st["pending_stop_count"] = _parse_stop_count_arg(stop_count)
     rewards_st["pending_proposed_city"] = proposed_city
     rewards_st["pending_itinerary_extend"] = False
     rewards_st["pending_itinerary_retry"] = False
@@ -4172,13 +4203,14 @@ def _resolve_effective_intent(
     *,
     cats_provided: bool = False,
     day_parts_provided: bool = False,
+    stop_count_provided: bool = False,
     pending_itinerary_extend: bool = False,
     location_confirmed: str = "",
 ) -> str:
-    """Apply explicit intent precedence: explicit query > day_parts > pending_intent > extend > inferred."""
+    """Apply explicit intent precedence: explicit query > day_parts/stop_count > pending_intent > extend > inferred."""
     if query in ("nearby_offers", "weekend_itinerary"):
         return query
-    if day_parts_provided:
+    if day_parts_provided or stop_count_provided:
         return "weekend_itinerary"
     if pending_intent in ("nearby_offers", "weekend_itinerary"):
         return pending_intent
@@ -4205,6 +4237,7 @@ def _handle_location_decline(
     pre_mode: str,
     pre_cats: list[str],
     pre_day_parts: list[str],
+    pre_stop_count: int = 0,
 ) -> dict:
     """Handle location_confirmed='no' at awaiting_location or awaiting_proposed_city while preserving non-location slots."""
     context.state["unclear_count"] = "0"
@@ -4216,6 +4249,7 @@ def _handle_location_decline(
         travel_mode=pre_mode,
         categories=pre_cats,
         day_parts=pre_day_parts,
+        stop_count=pre_stop_count,
         proposed_city="",
     )
     if stage == "awaiting_location":
@@ -4333,6 +4367,7 @@ def _sync_origin_change_and_revocation(
         rewards_st["pending_day"] = ""
         rewards_st["pending_travel_mode"] = ""
         rewards_st["pending_day_parts"] = []
+        rewards_st["pending_stop_count"] = 0
         rewards_st["pending_itinerary_extend"] = False
         rewards_st["pending_itinerary_retry"] = False
         _clear_last_itinerary(rewards_st)
@@ -4349,6 +4384,7 @@ def _sync_origin_change_and_revocation(
         if str(rewards_st.get("stage") or "") == "itinerary_shown":
             rewards_st["pending_day"] = ""
             rewards_st["pending_travel_mode"] = ""
+            rewards_st["pending_stop_count"] = 0
         _clear_last_itinerary(rewards_st)
         saved_cats = _coerce_saved_categories(rewards_st.get("selected_categories"))
         if (
@@ -4365,9 +4401,11 @@ def _auto_add_day_part_categories(
     city_slug: str,
     day_key: str,
     eff_categories: list[str],
-    parsed_day_parts: list[str],
+    eff_day_parts: list[str],
+    *,
+    target_stops: int = 0,
 ) -> list[str]:
-    """Include a qualifying meal or cafe category only when an open venue exists for the added day_part."""
+    """Include qualifying meal, cafe, or between-meal non-food categories only when open venues exist."""
     if not eff_categories or eff_categories == ["all"]:
         return eff_categories
     city_open = [
@@ -4376,7 +4414,7 @@ def _auto_add_day_part_categories(
         if str(m["fallback_hours_by_day"][day_key]).lower() != "closed"
     ]
     merged = set(eff_categories)
-    requested = set(parsed_day_parts)
+    requested = set(eff_day_parts)
 
     if "dinner" in requested:
         has_dinner_now = any(
@@ -4410,7 +4448,63 @@ def _auto_add_day_part_categories(
         ):
             merged.add("coffee_and_bakery")
 
+    if "lunch" in requested and "dinner" in requested:
+        non_aft_count = sum(1 for r in eff_day_parts if r != "afternoon")
+        target_aft_need = (target_stops - non_aft_count) if target_stops >= 3 else 0
+        needed_afternoon = min(
+            2, max(eff_day_parts.count("afternoon"), target_aft_need)
+        )
+        if needed_afternoon > 0:
+            open_non_workout_cats = {
+                c
+                for c in ("activities", "shops", "florists")
+                if c in merged and any(str(m["category"]) == c for m in city_open)
+            }
+            for cand_cat in ("activities", "shops", "florists"):
+                if len(open_non_workout_cats) >= needed_afternoon:
+                    break
+                if cand_cat not in merged and any(
+                    str(m["category"]) == cand_cat for m in city_open
+                ):
+                    merged.add(cand_cat)
+                    open_non_workout_cats.add(cand_cat)
+
     return [c for c in _CANONICAL_CATEGORIES if c in merged]
+
+
+def _expand_active_roles_for_stop_count(
+    active_roles: list[str],
+    target_stops: int,
+    eff_categories: list[str],
+) -> list[str]:
+    """Preserve active itinerary roles when expanding or shrinking via stop_count."""
+    if target_stops <= len(active_roles):
+        return list(active_roles)
+    if "lunch" in active_roles and "dinner" in active_roles:
+        expanded = list(active_roles)
+        if "afternoon" not in expanded:
+            lunch_idx = expanded.index("lunch")
+            expanded.insert(lunch_idx + 1, "afternoon")
+        return expanded
+    expanded = list(active_roles)
+    has_food_cat = (
+        not eff_categories
+        or eff_categories == ["all"]
+        or any(c in _FOOD_CATEGORIES for c in eff_categories)
+    )
+    missing_order = (
+        ("late_morning", "afternoon", "morning", "lunch")
+        if has_food_cat
+        else ("late_morning", "afternoon", "morning")
+    )
+    for role in missing_order:
+        if len(expanded) >= target_stops:
+            break
+        if role not in expanded:
+            expanded.append(role)
+    if len(expanded) < target_stops and expanded.count("afternoon") < 2:
+        expanded.append("afternoon")
+    return _normalize_day_parts(expanded)
 
 
 def _resolve_effective_slots(
@@ -4421,18 +4515,21 @@ def _resolve_effective_slots(
     cats_provided: bool,
     parsed_day_parts: list[str],
     day_parts_provided: bool,
+    parsed_stop_count: int,
+    stop_count_provided: bool,
     travel_mode: str,
     day_preference: str,
     location_confirmed: str,
     origin_changed: bool,
     city_slug: str,
-) -> tuple[str, str, list[str], list[str], list[str], bool]:
-    """Resolve effective travel mode, day, categories, overview carryover, day_parts, and day_changed cleanly."""
+) -> tuple[str, str, list[str], list[str], list[str], int, bool]:
+    """Resolve effective travel mode, day, categories, carryover, day_parts, stop_count, and day_changed cleanly."""
     stage = str(rewards_st.get("stage") or "")
     pending_day = str(rewards_st.get("pending_day") or "")
     pending_mode = str(rewards_st.get("pending_travel_mode") or "")
     pending_cats = _coerce_saved_categories(rewards_st.get("pending_categories"))
     pending_day_parts = _coerce_saved_day_parts(rewards_st.get("pending_day_parts"))
+    pending_stop_count = _parse_stop_count_arg(rewards_st.get("pending_stop_count"))
     saved_cats = _coerce_saved_categories(rewards_st.get("selected_categories"))
     confirmed_day_key = str(rewards_st.get("confirmed_day_key") or "")
     confirmed_day_pref = str(rewards_st.get("confirmed_day_preference") or "")
@@ -4442,6 +4539,9 @@ def _resolve_effective_slots(
         rewards_st.get("last_itinerary_day_parts")
     )
     last_itin_roles = _coerce_saved_day_parts(rewards_st.get("last_itinerary_roles"))
+    last_itin_stop_count = _parse_stop_count_arg(
+        rewards_st.get("last_itinerary_stop_count")
+    )
     last_itin_stop_ids = [
         str(x)
         for x in (rewards_st.get("last_itinerary_stop_ids") or [])
@@ -4473,8 +4573,8 @@ def _resolve_effective_slots(
         and cats_provided
         and location_confirmed != "no"
     )
-    # Adding a meal or time of day to an active itinerary ("what about dinner?", "add dinner")
-    # omits query_type on the same day so existing stops and roles are preserved.
+    # Adding a meal, time of day, or extra stops to an active itinerary omits query_type on the same day
+    # so existing stops and roles are preserved.
     is_day_part_add = (
         same_origin_itinerary
         and not query
@@ -4483,25 +4583,30 @@ def _resolve_effective_slots(
         and location_confirmed != "no"
         and not day_changed
     )
-    is_itinerary_retry = (
-        same_origin_itinerary and pending_retry and not cats_provided and not day_parts_provided
+    is_stop_expand = (
+        same_origin_itinerary
+        and not query
+        and stop_count_provided
+        and bool(last_itin_roles)
+        and location_confirmed != "no"
+        and not day_changed
     )
+    is_itinerary_retry = (
+        same_origin_itinerary
+        and pending_retry
+        and not cats_provided
+        and not day_parts_provided
+        and not stop_count_provided
+    )
+    is_additive_followup = is_itinerary_extend or is_day_part_add or is_stop_expand
 
     use_pending_day_mode = stage != "itinerary_shown" or is_itinerary_extend
     eff_travel_mode = travel_mode or (pending_mode if use_pending_day_mode else "")
-    if (
-        not eff_travel_mode
-        and (is_itinerary_extend or is_day_part_add or is_itinerary_retry)
-        and last_itin_mode
-    ):
+    if not eff_travel_mode and (is_additive_followup or is_itinerary_retry) and last_itin_mode:
         eff_travel_mode = last_itin_mode
 
     eff_day = day_preference or (pending_day if use_pending_day_mode else "")
-    if (
-        not eff_day
-        and (is_itinerary_extend or is_day_part_add or is_itinerary_retry)
-        and last_itin_day
-    ):
+    if not eff_day and (is_additive_followup or is_itinerary_retry) and last_itin_day:
         eff_day = last_itin_day
     elif (
         not eff_day
@@ -4513,13 +4618,19 @@ def _resolve_effective_slots(
     ):
         eff_day = confirmed_day_pref
 
+    eff_stop_count = parsed_stop_count or (
+        pending_stop_count if use_pending_day_mode else 0
+    )
+    if not eff_stop_count and is_itinerary_retry and last_itin_stop_count:
+        eff_stop_count = last_itin_stop_count
+
     resolved_day_key, _, _ = _resolve_target_day(eff_day)
     if confirmed_day_key and resolved_day_key != confirmed_day_key:
         day_changed = True
         overview_ids = []
         last_itin_stop_ids = []
 
-    if is_itinerary_extend or is_day_part_add:
+    if is_additive_followup:
         if cats_provided:
             if parsed_cats == ["all"] or (saved_cats == ["all"] and parsed_cats):
                 eff_categories = ["all"]
@@ -4539,19 +4650,16 @@ def _resolve_effective_slots(
     else:
         eff_categories = []
 
-    if is_day_part_add and not cats_provided:
-        eff_categories = _auto_add_day_part_categories(
-            city_slug, resolved_day_key, eff_categories, parsed_day_parts
-        )
-
     if is_day_part_add:
-        eff_day_parts = _normalize_day_parts(
-            set(last_itin_roles) | set(parsed_day_parts)
+        eff_day_parts = _normalize_day_parts(list(last_itin_roles) + list(parsed_day_parts))
+    elif is_stop_expand:
+        eff_day_parts = _expand_active_roles_for_stop_count(
+            last_itin_roles, eff_stop_count, eff_categories
         )
     elif is_itinerary_extend:
         eff_day_parts = _normalize_day_parts(
-            set(last_itin_day_parts)
-            | (set(parsed_day_parts) if day_parts_provided else set())
+            list(last_itin_day_parts)
+            + (list(parsed_day_parts) if day_parts_provided else [])
         )
     elif day_parts_provided:
         eff_day_parts = list(parsed_day_parts)
@@ -4562,14 +4670,71 @@ def _resolve_effective_slots(
     else:
         eff_day_parts = []
 
+    is_pending_gap_prompt = (
+        stage == "itinerary_shown"
+        and pending_extend
+        and location_confirmed != "no"
+        and not origin_changed
+        and not query
+        and not cats_provided
+        and day_parts_provided
+        and parsed_day_parts == ["afternoon"]
+        and not stop_count_provided
+        and bool(saved_cats)
+        and saved_cats != ["all"]
+        and all(c in _FOOD_CATEGORIES for c in saved_cats)
+    )
+    explicit_cats_for_request = cats_provided or (
+        not is_additive_followup and bool(pending_cats)
+    )
+    wants_between_meal_broaden = (
+        eff_intent == "weekend_itinerary"
+        and "lunch" in eff_day_parts
+        and "dinner" in eff_day_parts
+        and ("afternoon" in eff_day_parts or eff_stop_count >= 3)
+    )
+    if (
+        not explicit_cats_for_request
+        and not is_pending_gap_prompt
+        and not is_itinerary_retry
+    ):
+        if is_day_part_add:
+            eff_categories = _auto_add_day_part_categories(
+                city_slug,
+                resolved_day_key,
+                eff_categories,
+                eff_day_parts if wants_between_meal_broaden else parsed_day_parts,
+                target_stops=eff_stop_count,
+            )
+        elif wants_between_meal_broaden:
+            eff_categories = _auto_add_day_part_categories(
+                city_slug,
+                resolved_day_key,
+                eff_categories,
+                eff_day_parts,
+                target_stops=eff_stop_count,
+            )
+
     same_day_origin = not origin_changed and not day_changed
-    if same_day_origin and (is_day_part_add or is_itinerary_extend) and last_itin_stop_ids:
+    if (
+        same_day_origin
+        and (is_additive_followup or is_itinerary_retry)
+        and last_itin_stop_ids
+    ):
         prioritized = list(last_itin_stop_ids)
     elif same_day_origin:
         prioritized = overview_ids
     else:
         prioritized = []
-    return eff_travel_mode, eff_day, eff_categories, prioritized, eff_day_parts, day_changed
+    return (
+        eff_travel_mode,
+        eff_day,
+        eff_categories,
+        prioritized,
+        eff_day_parts,
+        eff_stop_count,
+        day_changed,
+    )
 
 
 def _dispatch_rewards(
@@ -4581,6 +4746,7 @@ def _dispatch_rewards(
     travel_mode: str,
     day_preference: str,
     day_parts_raw: str,
+    stop_count_raw: str,
     merchant_name: str,
 ) -> dict:
     """Run explicit precedence dispatch and the 4-stage conversational discovery state machine."""
@@ -4597,10 +4763,13 @@ def _dispatch_rewards(
     stage = str(rewards_st.get("stage") or "")
     parsed_cats, cats_provided = _parse_categories_arg(categories_raw)
     parsed_day_parts, day_parts_provided = _parse_day_parts_arg(day_parts_raw)
+    parsed_stop_count = _parse_stop_count_arg(stop_count_raw)
+    stop_count_provided = parsed_stop_count > 0
     has_other_slot = bool(
         query
         or cats_provided
         or day_parts_provided
+        or stop_count_provided
         or location_override
         or travel_mode
         or day_preference
@@ -4611,6 +4780,7 @@ def _dispatch_rewards(
     pending_mode = str(rewards_st.get("pending_travel_mode") or "")
     pending_cats = _coerce_saved_categories(rewards_st.get("pending_categories"))
     pending_day_parts = _coerce_saved_day_parts(rewards_st.get("pending_day_parts"))
+    pending_stop_count = _parse_stop_count_arg(rewards_st.get("pending_stop_count"))
     pending_extend = bool(rewards_st.get("pending_itinerary_extend"))
     eff_intent = _resolve_effective_intent(
         query,
@@ -4619,6 +4789,7 @@ def _dispatch_rewards(
         stage,
         cats_provided=cats_provided,
         day_parts_provided=day_parts_provided,
+        stop_count_provided=stop_count_provided,
         pending_itinerary_extend=pending_extend,
         location_confirmed=location_confirmed,
     )
@@ -4633,6 +4804,9 @@ def _dispatch_rewards(
     pre_mode = travel_mode or (pending_mode if carry_itinerary_pending else "")
     pre_cats = parsed_cats if cats_provided else pending_cats
     pre_day_parts = parsed_day_parts if day_parts_provided else pending_day_parts
+    pre_stop_count = parsed_stop_count or (
+        pending_stop_count if carry_itinerary_pending else 0
+    )
 
     effective_override = location_override
     if (
@@ -4641,7 +4815,14 @@ def _dispatch_rewards(
         and stage in ("awaiting_location", "awaiting_proposed_city")
     ):
         return _handle_location_decline(
-            rewards_st, stage, eff_intent, pre_day, pre_mode, pre_cats, pre_day_parts
+            rewards_st,
+            stage,
+            eff_intent,
+            pre_day,
+            pre_mode,
+            pre_cats,
+            pre_day_parts,
+            pre_stop_count,
         )
     is_bare_extend_candidate = (
         stage == "itinerary_shown"
@@ -4680,6 +4861,7 @@ def _dispatch_rewards(
             travel_mode=pre_mode,
             categories=pre_cats,
             day_parts=pre_day_parts,
+            stop_count=pre_stop_count,
         )
         return {"agent_action": err_msg}
 
@@ -4695,6 +4877,7 @@ def _dispatch_rewards(
             pre_cats,
             pre_day_parts,
             mode_api,
+            pre_stop_count,
         )
 
     city_slug = str(origin["city_slug"])
@@ -4710,6 +4893,7 @@ def _dispatch_rewards(
             pre_cats,
             pre_day_parts,
             mode_api,
+            pre_stop_count,
         )
 
     cur_origin_key, origin_changed, city_avail_cats = _sync_origin_change_and_revocation(
@@ -4733,24 +4917,33 @@ def _dispatch_rewards(
         rewards_st["pending_itinerary_extend"] = False
         rewards_st["pending_day"] = ""
         rewards_st["pending_travel_mode"] = ""
+        rewards_st["pending_stop_count"] = 0
         cur_pending_extend = False
         context.state["rewards_state"] = rewards_st
 
-    eff_travel_mode, eff_day, eff_categories, prioritized, eff_day_parts, day_changed = (
-        _resolve_effective_slots(
-            rewards_st,
-            query,
-            eff_intent,
-            parsed_cats,
-            cats_provided,
-            parsed_day_parts,
-            day_parts_provided,
-            travel_mode,
-            day_preference,
-            location_confirmed,
-            origin_changed,
-            city_slug,
-        )
+    (
+        eff_travel_mode,
+        eff_day,
+        eff_categories,
+        prioritized,
+        eff_day_parts,
+        eff_stop_count,
+        day_changed,
+    ) = _resolve_effective_slots(
+        rewards_st,
+        query,
+        eff_intent,
+        parsed_cats,
+        cats_provided,
+        parsed_day_parts,
+        day_parts_provided,
+        parsed_stop_count,
+        stop_count_provided,
+        travel_mode,
+        day_preference,
+        location_confirmed,
+        origin_changed,
+        city_slug,
     )
 
     # Category-less between-meal day_parts follow-up on a food-only plan prompts for which category to add.
@@ -4763,6 +4956,7 @@ def _dispatch_rewards(
         and not cats_provided
         and day_parts_provided
         and parsed_day_parts == ["afternoon"]
+        and not stop_count_provided
         and bool(eff_categories)
         and eff_categories != ["all"]
         and all(c in _FOOD_CATEGORIES for c in eff_categories)
@@ -4797,6 +4991,7 @@ def _dispatch_rewards(
             eff_travel_mode,
             pre_cats,
             pre_day_parts,
+            eff_stop_count,
         )
 
     # Persist confirmed_origin_key immediately upon passing Stage 1 so multi-turn follow-ups never loop back.
@@ -4816,6 +5011,7 @@ def _dispatch_rewards(
             eff_travel_mode,
             eff_day_parts,
             city_avail_cats,
+            pending_stop_count=eff_stop_count,
             unrecognised_category=cats_provided,
         )
 
@@ -4835,6 +5031,7 @@ def _dispatch_rewards(
                 eff_day_parts,
                 eff_categories,
                 city_avail_cats,
+                pending_stop_count=eff_stop_count,
             )
         active_filter_cats = valid_cats
         eff_categories = valid_cats
@@ -4847,6 +5044,7 @@ def _dispatch_rewards(
     rewards_st["pending_travel_mode"] = ""
     rewards_st["pending_categories"] = []
     rewards_st["pending_day_parts"] = []
+    rewards_st["pending_stop_count"] = 0
     rewards_st["pending_proposed_city"] = ""
     context.state["rewards_state"] = rewards_st
 
@@ -4860,6 +5058,7 @@ def _dispatch_rewards(
             eff_day,
             prioritized,
             eff_day_parts,
+            target_stops=eff_stop_count,
         )
     return _handle_nearby_offers(
         rewards_st,
@@ -4879,6 +5078,7 @@ def _handle_location_prompt(
     eff_travel_mode: str,
     pending_cats: list[str],
     pending_day_parts: list[str],
+    pending_stop_count: int = 0,
 ) -> dict:
     """Stage 1: Preview default city on screen and confirm the caller's UK area."""
     city_slug = str(origin["city_slug"])
@@ -4889,6 +5089,7 @@ def _handle_location_prompt(
     rewards_st["pending_travel_mode"] = eff_travel_mode
     rewards_st["pending_categories"] = list(pending_cats)
     rewards_st["pending_day_parts"] = list(pending_day_parts)
+    rewards_st["pending_stop_count"] = _parse_stop_count_arg(pending_stop_count)
     rewards_st["last_origin_source"] = str(origin["source"])
     context.state["rewards_state"] = rewards_st
 
@@ -4925,6 +5126,7 @@ def _handle_category_prompt(
     pending_day_parts: list[str],
     available_cats: list[str],
     *,
+    pending_stop_count: int = 0,
     unrecognised_category: bool = False,
 ) -> dict:
     """Stage 2: Update Rewards UI for the confirmed area and suggest available city categories."""
@@ -4936,6 +5138,7 @@ def _handle_category_prompt(
     rewards_st["pending_travel_mode"] = eff_travel_mode
     rewards_st["pending_categories"] = []
     rewards_st["pending_day_parts"] = list(pending_day_parts)
+    rewards_st["pending_stop_count"] = _parse_stop_count_arg(pending_stop_count)
     context.state["rewards_state"] = rewards_st
 
     _emit_ui_view(
@@ -4986,6 +5189,8 @@ def _handle_unavailable_categories(
     pending_day_parts: list[str],
     requested_cats: list[str],
     available_cats: list[str],
+    *,
+    pending_stop_count: int = 0,
 ) -> dict:
     """Report cleanly when requested canonical categories have zero venues in the active city."""
     city_slug = str(origin["city_slug"])
@@ -4996,6 +5201,7 @@ def _handle_unavailable_categories(
     rewards_st["pending_travel_mode"] = eff_travel_mode
     rewards_st["pending_categories"] = []
     rewards_st["pending_day_parts"] = list(pending_day_parts)
+    rewards_st["pending_stop_count"] = _parse_stop_count_arg(pending_stop_count)
     context.state["rewards_state"] = rewards_st
 
     _emit_ui_view(
@@ -5033,6 +5239,7 @@ def _handle_zero_merchant_city(
     pending_cats: list[str],
     pending_day_parts: list[str],
     mode_api: str,
+    pending_stop_count: int = 0,
 ) -> dict:
     """Immediately report when a valid catalogue city currently lists zero participating offers."""
     city_slug = str(origin["city_slug"])
@@ -5050,6 +5257,7 @@ def _handle_zero_merchant_city(
         travel_mode=eff_travel_mode,
         categories=pending_cats,
         day_parts=pending_day_parts,
+        stop_count=pending_stop_count,
         proposed_city=nearest_slug if has_alternative else "",
     )
     note = (
@@ -5175,6 +5383,7 @@ def _handle_out_of_area(
     pending_cats: list[str],
     pending_day_parts: list[str],
     mode_api: str,
+    pending_stop_count: int = 0,
 ) -> dict:
     """Emit out-of-area Rewards screen and record proposed nearest city for explicit yes/no resolution."""
     nearest_slug, _ = _nearest_city(
@@ -5190,6 +5399,7 @@ def _handle_out_of_area(
         travel_mode=eff_travel_mode,
         categories=pending_cats,
         day_parts=pending_day_parts,
+        stop_count=pending_stop_count,
         proposed_city=nearest_slug if has_alt else "",
     )
     area_label = str(origin["area_label"])
@@ -5537,6 +5747,7 @@ def _role_specs_explicit(
     non_food_open: list[dict[str, Any]],
     non_workout_non_food: list[dict[str, Any]],
     has_meal_food: bool,
+    target_stops: int = 0,
 ) -> list[tuple[str, tuple[str, ...]]]:
     """Build role specs when the caller explicitly requested meal or time-of-day parts."""
     has_food = bool(food_open)
@@ -5551,13 +5762,24 @@ def _role_specs_explicit(
         if str(m["category"]) in _HEAVY_FOOD_CATEGORIES and _is_dinner_suitable(m, day_key)
     ]
 
+    requested_meal_pair = (
+        "lunch" in explicit_day_parts and "dinner" in explicit_day_parts
+    )
     roles = list(explicit_day_parts)
     if "dinner" in roles and not meal_dinner_open:
         roles = [r for r in roles if r != "dinner"]
-        if not roles:
-            return []
+    # Two distinct meal roles require at least two distinct open food venues so non-food venues are never labelled Lunch.
+    if "lunch" in roles and (not has_food or ("dinner" in roles and len(food_open) < 2)):
+        roles = [r for r in roles if r != "lunch"]
+    if not roles:
+        return []
 
-    max_slots = min(len(city_open), _MAX_ITINERARY_STOPS)
+    effective_cap = (
+        min(_MAX_ITINERARY_STOPS, target_stops)
+        if target_stops in (2, 3, 4)
+        else _MAX_ITINERARY_STOPS
+    )
+    max_slots = min(len(city_open), effective_cap)
     # Require a dedicated second cafe when morning is already requested so one cafe does not stack 4 meals.
     has_cafe_afternoon_filler = (
         has_cafe
@@ -5565,29 +5787,61 @@ def _role_specs_explicit(
         and ("morning" not in roles or len(cafe_open) >= 2)
     )
     has_afternoon_filler = has_non_workout or has_cafe_afternoon_filler
+    if requested_meal_pair:
+        # Remove unsupported afternoon fillers whenever a meal pair was requested, even if lunch or dinner dropped.
+        max_between_afternoon = (
+            2
+            if len(non_workout_non_food) >= 2
+            else (1 if has_afternoon_filler else 0)
+        )
+        while roles.count("afternoon") > max_between_afternoon:
+            roles.remove("afternoon")
+        if "afternoon" not in roles and len(roles) < max_slots:
+            if has_afternoon_filler and "lunch" in roles and "dinner" in roles:
+                lunch_idx = roles.index("lunch")
+                roles = roles[: lunch_idx + 1] + ["afternoon"] + roles[lunch_idx + 1 :]
+            elif (
+                "wellness" in avail_cats
+                and "morning" not in roles
+                and ("lunch" in roles or "dinner" in roles)
+            ):
+                roles = ["morning"] + roles
+        if (
+            "lunch" in roles
+            and "dinner" in roles
+            and target_stops >= 4
+            and roles.count("afternoon") == 1
+            and len(roles) < max_slots
+            and len(non_workout_non_food) >= 2
+        ):
+            aft_idx = roles.index("afternoon")
+            roles = roles[: aft_idx + 1] + ["afternoon"] + roles[aft_idx + 1 :]
+    needed_non_food_for_late_morning = (
+        1
+        + (0 if has_cafe else 1)
+        + (roles.count("afternoon") if has_non_workout else 0)
+    )
     if (
-        "lunch" in roles
-        and "dinner" in roles
-        and "afternoon" not in roles
-        and len(roles) < max_slots
-    ):
-        if has_afternoon_filler:
-            lunch_idx = roles.index("lunch")
-            roles = roles[: lunch_idx + 1] + ["afternoon"] + roles[lunch_idx + 1 :]
-        elif "wellness" in avail_cats and "morning" not in roles:
-            roles = ["morning"] + roles
-    if (
-        "morning" in roles
+        "morning" in explicit_day_parts
+        and "morning" in roles
         and "lunch" in roles
         and "late_morning" not in roles
         and len(roles) < max_slots
-        and has_non_food
-        and ("afternoon" not in roles or len(non_food_open) >= 2)
+        and len(non_food_open) >= needed_non_food_for_late_morning
     ):
         morn_idx = roles.index("morning")
         roles = roles[: morn_idx + 1] + ["late_morning"] + roles[morn_idx + 1 :]
 
-    roles = roles[:max_slots]
+    if len(roles) > max_slots:
+        if max_slots == 2 and "lunch" in roles and "dinner" in roles:
+            roles = ["lunch", "dinner"]
+        elif "dinner" in roles and max_slots >= 2:
+            while len(roles) > max_slots and roles.count("afternoon") >= 2:
+                roles.remove("afternoon")
+            if len(roles) > max_slots:
+                roles = roles[: max_slots - 1] + ["dinner"]
+        else:
+            roles = roles[:max_slots]
     return [
         (
             role,
@@ -5608,6 +5862,7 @@ def _role_specs_food_only(
     dining_dinner_open: list[dict[str, Any]],
     has_cafe: bool,
     has_meal_food: bool,
+    max_slots: int = _MAX_ITINERARY_STOPS,
 ) -> list[tuple[str, tuple[str, ...]]]:
     """Build role specs for food-only selections without stacking 3+ consecutive lunches."""
     if avail_cats == {"dining"}:
@@ -5633,7 +5888,7 @@ def _role_specs_food_only(
             roles.append("dinner")
         if not roles:
             roles = ["lunch"]
-        roles = roles[: min(len(roles), len(city_open), 3)]
+    roles = roles[: min(len(roles), len(city_open), max_slots, 3)]
     return [
         (
             role,
@@ -5650,9 +5905,10 @@ def _role_specs_non_food_only(
     *,
     avail_cats: set[str],
     has_non_workout: bool,
+    max_slots: int = _MAX_ITINERARY_STOPS,
 ) -> list[tuple[str, tuple[str, ...]]]:
     """Build role specs for non-food-only selections (never labelling shops/arts as Lunch or Dinner)."""
-    count = min(_MAX_ITINERARY_STOPS, len(non_food_open))
+    count = min(max_slots, len(non_food_open))
     if count == 1:
         raw_slot = str(non_food_open[0].get("itinerary_slot") or "afternoon")
         roles = [
@@ -5795,10 +6051,18 @@ def _build_itinerary_role_specs(
     city_open: list[dict[str, Any]],
     explicit_day_parts: list[str],
     day_key: str,
+    *,
+    target_stops: int = 0,
 ) -> list[tuple[str, tuple[str, ...]]]:
     """Dispatch chronological day-part role planning to focused branch helpers."""
     if not city_open:
         return []
+    effective_cap = (
+        min(_MAX_ITINERARY_STOPS, target_stops)
+        if target_stops in (2, 3, 4)
+        else _MAX_ITINERARY_STOPS
+    )
+    max_slots = min(len(city_open), effective_cap)
     avail_cats = {str(m["category"]) for m in city_open}
     food_open = [m for m in city_open if str(m["category"]) in _FOOD_CATEGORIES]
     non_food_open = [m for m in city_open if str(m["category"]) in _NON_FOOD_CATEGORIES]
@@ -5821,6 +6085,7 @@ def _build_itinerary_role_specs(
             non_food_open=non_food_open,
             non_workout_non_food=non_workout_non_food,
             has_meal_food=has_meal_food,
+            target_stops=target_stops,
         )
     if food_open and not non_food_open:
         return _role_specs_food_only(
@@ -5831,12 +6096,14 @@ def _build_itinerary_role_specs(
             dining_dinner_open=dining_dinner_open,
             has_cafe=has_cafe,
             has_meal_food=has_meal_food,
+            max_slots=max_slots,
         )
     if non_food_open and not food_open:
         return _role_specs_non_food_only(
             non_food_open,
             avail_cats=avail_cats,
             has_non_workout=has_non_workout,
+            max_slots=max_slots,
         )
     return _role_specs_mixed(
         avail_cats=avail_cats,
@@ -5846,7 +6113,7 @@ def _build_itinerary_role_specs(
         has_non_workout=has_non_workout,
         has_cafe=has_cafe,
         has_meal_food=has_meal_food,
-    )
+    )[:max_slots]
 
 
 def _score_itinerary_candidate(
@@ -5881,6 +6148,13 @@ def _score_itinerary_candidate(
             or not _is_dinner_suitable(seq[i], day_key)
         )
     )
+    non_lunch_in_lunch = sum(
+        1
+        for i in range(k)
+        if role_specs[i][0] == "lunch"
+        and any(cat in _FOOD_CATEGORIES for cat in role_specs[i][1])
+        and str(seq[i]["category"]) not in _FOOD_CATEGORIES
+    )
     non_morning_in_morning = sum(
         1
         for i in range(k)
@@ -5909,9 +6183,10 @@ def _score_itinerary_candidate(
 
     index_tiebreak = tuple(cat_index.get(str(m["id"]), 9999) for m in seq)
     return (
+        non_dinner_in_dinner,
+        non_lunch_in_lunch,
         adjacent_food,
         post_dining_wellness,
-        non_dinner_in_dinner,
         non_morning_in_morning,
         -preferred_matches,
         -distinct_cats,
@@ -5931,6 +6206,7 @@ def _select_itinerary_plan(
     origin_lat: float | None = None,
     origin_lng: float | None = None,
     day_parts: list[str] | None = None,
+    target_stops: int = 0,
 ) -> list[tuple[dict[str, Any], str]]:
     """Deterministically plan logically paced, geographically coherent (merchant, role) stops."""
     pool_src = _REWARDS_MERCHANTS if merchants is None else merchants
@@ -5952,9 +6228,14 @@ def _select_itinerary_plan(
         if str(m["fallback_hours_by_day"][day_key]).lower() == "closed"
     ]
 
+    effective_cap = (
+        min(_MAX_ITINERARY_STOPS, target_stops)
+        if target_stops in (2, 3, 4)
+        else _MAX_ITINERARY_STOPS
+    )
     if not city_open:
         role_rank = {role: idx for idx, role in enumerate(_ITINERARY_ROLES)}
-        fallback_stops = list(city_closed[:_MAX_ITINERARY_STOPS])
+        fallback_stops = list(city_closed[:effective_cap])
         fallback_stops.sort(
             key=lambda m: (
                 role_rank.get(str(m.get("itinerary_slot") or ""), 99),
@@ -5972,7 +6253,9 @@ def _select_itinerary_plan(
         ]
 
     explicit_parts = _normalize_day_parts(day_parts)
-    role_specs = _build_itinerary_role_specs(city_open, explicit_parts, day_key)
+    role_specs = _build_itinerary_role_specs(
+        city_open, explicit_parts, day_key, target_stops=target_stops
+    )
     if not role_specs:
         return []
 
@@ -6050,6 +6333,7 @@ def _select_itinerary_stops(
     origin_lat: float | None = None,
     origin_lng: float | None = None,
     day_parts: list[str] | None = None,
+    target_stops: int = 0,
 ) -> list[dict[str, Any]]:
     """Return ordered stop dicts from _select_itinerary_plan for compatibility callers."""
     return [
@@ -6063,6 +6347,7 @@ def _select_itinerary_stops(
             origin_lat=origin_lat,
             origin_lng=origin_lng,
             day_parts=day_parts,
+            target_stops=target_stops,
         )
     ]
 
@@ -6281,6 +6566,7 @@ def _build_itinerary_upsell_note(
     active_roles: list[str],
     skipped_closed: list[str],
     filter_cats: list[str],
+    target_stops: int = 0,
 ) -> tuple[str, bool, bool]:
     """Return (upsell_or_sparse_note, should_arm_extend, is_lunch_dinner_gap)."""
     if len(open_stops) == 1:
@@ -6293,10 +6579,12 @@ def _build_itinerary_upsell_note(
 
     avail_cats = _city_available_categories(city_slug)
     filter_set = set(filter_cats)
+    target_satisfied = target_stops > 0 and len(open_stops) >= target_stops
     if (
         "lunch" in active_roles
         and "dinner" in active_roles
         and "afternoon" not in active_roles
+        and not target_satisfied
     ):
         between_order = ("activities", "shops", "coffee_and_bakery", "florists")
         sugg_labels = [
@@ -6315,6 +6603,7 @@ def _build_itinerary_upsell_note(
     if (
         filter_cats
         and all(str(m["category"]) in _FOOD_CATEGORIES for m in open_stops)
+        and not target_satisfied
     ):
         non_food_order = ("activities", "shops", "florists", "wellness")
         sugg_labels = [
@@ -6335,7 +6624,12 @@ def _build_itinerary_upsell_note(
                 False,
             )
 
-    if len(open_stops) < 3 and not skipped_closed and not filter_cats:
+    if (
+        len(open_stops) < 3
+        and not skipped_closed
+        and not filter_cats
+        and not target_satisfied
+    ):
         return (
             f" Only {len(open_stops)} participating stops are listed in "
             f"{city_display} right now.",
@@ -6478,6 +6772,8 @@ def _handle_weekend_itinerary(
     day_preference: str,
     prioritized_ids: list[str],
     day_parts: list[str],
+    *,
+    target_stops: int = 0,
 ) -> dict:
     """Orchestrate Hop 2 + Hop 2b walking itinerary lookup, UI emission, and spoken summary."""
     mode_api = "DRIVE" if travel_mode == "driving" else "WALK"
@@ -6498,6 +6794,7 @@ def _handle_weekend_itinerary(
         origin_lat=o_lat3,
         origin_lng=o_lng3,
         day_parts=day_parts,
+        target_stops=target_stops,
     )
     stops = [m for m, _ in planned]
     roles_by_id = {str(m["id"]): role for m, role in planned}
@@ -6511,6 +6808,7 @@ def _handle_weekend_itinerary(
             travel_mode=travel_mode,
             categories=[],
             day_parts=day_parts,
+            stop_count=target_stops,
         )
         _emit_ui_view(
             _build_rewards_ui_payload(
@@ -6533,11 +6831,17 @@ def _handle_weekend_itinerary(
             and str(m["fallback_hours_by_day"][day_key]).lower() != "closed"
             for m in _REWARDS_MERCHANTS
         )
-        if "dinner" in day_parts and has_daytime_open:
+        if ("dinner" in day_parts or "lunch" in day_parts) and has_daytime_open:
+            if "lunch" in day_parts and "dinner" in day_parts:
+                meal_word = "lunch or dinner"
+            elif "dinner" in day_parts:
+                meal_word = "dinner"
+            else:
+                meal_word = "lunch"
             dining_hint = "" if "dining" in filter_cats else ", try Restaurants & Pubs"
             return {
                 "agent_action": (
-                    f"There are no matching venues open for dinner in {city_meta['display_name']} for {day_label}. "
+                    f"There are no matching venues open for {meal_word} in {city_meta['display_name']} for {day_label}. "
                     f"Would you like to check daytime stops{dining_hint}, or check {alt_day} instead?"
                     f"{_maps_disclosure(bool(geo_sources))}"
                 )
@@ -6645,6 +6949,7 @@ def _handle_weekend_itinerary(
             travel_mode=travel_mode,
             categories=[],
             day_parts=day_parts,
+            stop_count=target_stops,
         )
         alt_day = _alternative_day_suggestion(day_label)
         day_prep = "today" if day_label == "today" else f"on {day_label}"
@@ -6656,11 +6961,24 @@ def _handle_weekend_itinerary(
         }
 
     active_roles = [roles_by_id[str(m["id"])] for m in open_stops]
+    missing_meals = [
+        meal
+        for meal in ("lunch", "dinner")
+        if meal in day_parts
+        and meal not in active_roles
+        and meal not in roles_by_id.values()
+    ]
     dinner_unavailable_note = ""
-    if "dinner" in day_parts and "dinner" not in active_roles and "dinner" not in roles_by_id.values():
+    if missing_meals:
         alt_day = _alternative_day_suggestion(day_label)
+        if len(missing_meals) == 2:
+            meal_phrase = "lunch or dinner"
+        elif missing_meals[0] == "lunch" and "dinner" in active_roles:
+            meal_phrase = "a separate lunch stop as well as dinner"
+        else:
+            meal_phrase = missing_meals[0]
         dinner_unavailable_note = (
-            f" No matching venues are open for dinner in {city_meta['display_name']} "
+            f" No matching venues are open for {meal_phrase} in {city_meta['display_name']} "
             f"for {day_label}; you could also check {alt_day}."
         )
     upsell_note, should_extend, is_lunch_dinner_gap = _build_itinerary_upsell_note(
@@ -6671,6 +6989,7 @@ def _handle_weekend_itinerary(
         active_roles=active_roles,
         skipped_closed=skipped_closed,
         filter_cats=filter_cats,
+        target_stops=target_stops,
     )
 
     resolved_day_pref = day_preference or (
@@ -6686,6 +7005,7 @@ def _handle_weekend_itinerary(
     )
     rewards_st["last_itinerary_roles"] = list(active_roles)
     rewards_st["last_itinerary_stop_ids"] = [str(m["id"]) for m in open_stops]
+    rewards_st["last_itinerary_stop_count"] = target_stops
     rewards_st["pending_itinerary_extend"] = should_extend
     rewards_st["pending_itinerary_retry"] = has_incomplete_route
     context.state["rewards_state"] = rewards_st

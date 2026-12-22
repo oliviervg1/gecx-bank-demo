@@ -119,7 +119,7 @@ flowchart TD
     classDef state fill:#fef9c3,stroke:#a16207,color:#713f12;
     classDef route fill:#f3e8ff,stroke:#7e22ce,color:#581c87;
 
-    In(["Local Rewards Request or Pivot"]):::entry --> Rew["assist_rewards(query_type, categories, location_override, location_confirmed, travel_mode, day_preference, day_parts, merchant_name, switch_intent)"]:::ctrl
+    In(["Local Rewards Request or Pivot"]):::entry --> Rew["assist_rewards(query_type, categories, location_override, location_confirmed, travel_mode, day_preference, day_parts, stop_count, merchant_name, switch_intent)"]:::ctrl
     Rew -->|"source_info / merchant_details"| Direct["Answer provenance or single-venue details immediately"]:::state
     Rew -->|"Stage 1: Location unconfirmed"| AskLoc["Confirm UK area or prompt for city/postcode (awaiting_location)"]:::state
     Rew -->|"Stage 2: Categories unset"| AskCat["Suggest city-specific categories (awaiting_categories)"]:::state

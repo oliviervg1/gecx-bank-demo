@@ -360,6 +360,8 @@ describe('parity_vectors.json: rewards_offer_vectors (5 reward variants, summari
     'matches deterministic itinerary selection parity vector $id',
     (row) => {
       const pool = rewardsVectors.itinerary_pool as unknown as RewardsMerchant[]
+      const targetStops =
+        'target_stops' in row && typeof row.target_stops === 'number' ? row.target_stops : 0
       const planned = selectItineraryPlan(
         row.city_slug,
         row.selected_categories as RewardsCanonicalCategoryId[],
@@ -370,6 +372,7 @@ describe('parity_vectors.json: rewards_offer_vectors (5 reward variants, summari
         row.origin_lat,
         row.origin_lng,
         row.day_parts,
+        targetStops,
       )
       expect(planned.map((item) => item.merchant.id)).toEqual(row.expected_ids)
       expect(planned.map((item) => item.role)).toEqual(row.expected_roles)
@@ -384,6 +387,7 @@ describe('parity_vectors.json: rewards_offer_vectors (5 reward variants, summari
         row.origin_lat,
         row.origin_lng,
         row.day_parts,
+        targetStops,
       )
       expect(selectedStops.map((m) => m.id)).toEqual(row.expected_ids)
     },

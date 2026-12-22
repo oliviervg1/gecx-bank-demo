@@ -1094,6 +1094,69 @@
         "lng": -2.2354,
         "itinerary_slot": "lunch",
         "fallback_hours_by_day": { "weekday": "12:00-15:00, 17:00-22:30", "saturday": "12:00-22:30", "sunday": "12:00-21:30" }
+      },
+      {
+        "id": "onefood-koya",
+        "city": "onefoodville",
+        "category": "dining",
+        "lat": 51.5136,
+        "lng": -0.1317,
+        "itinerary_slot": "lunch",
+        "fallback_hours_by_day": { "weekday": "12:00-22:30", "saturday": "12:00-22:30", "sunday": "12:00-21:30" }
+      },
+      {
+        "id": "onefood-cinema",
+        "city": "onefoodville",
+        "category": "activities",
+        "lat": 51.5115,
+        "lng": -0.1302,
+        "itinerary_slot": "afternoon",
+        "fallback_hours_by_day": { "weekday": "12:00-23:00", "saturday": "11:30-23:00", "sunday": "11:30-22:30" }
+      },
+      {
+        "id": "onefood-gallery",
+        "city": "onefoodville",
+        "category": "activities",
+        "lat": 51.5149,
+        "lng": -0.1390,
+        "itinerary_slot": "afternoon",
+        "fallback_hours_by_day": { "weekday": "10:00-18:00", "saturday": "10:00-18:00", "sunday": "11:00-18:00" }
+      },
+      {
+        "id": "daytime-lunch-1",
+        "city": "daytimeville",
+        "category": "dining",
+        "lat": 51.5136,
+        "lng": -0.1317,
+        "itinerary_slot": "lunch",
+        "fallback_hours_by_day": { "weekday": "11:30-16:00", "saturday": "11:30-16:00", "sunday": "11:30-16:00" }
+      },
+      {
+        "id": "daytime-lunch-2",
+        "city": "daytimeville",
+        "category": "dining",
+        "lat": 51.5141,
+        "lng": -0.1326,
+        "itinerary_slot": "lunch",
+        "fallback_hours_by_day": { "weekday": "11:30-16:00", "saturday": "11:30-16:00", "sunday": "11:30-16:00" }
+      },
+      {
+        "id": "daytime-lunch-3",
+        "city": "daytimeville",
+        "category": "dining",
+        "lat": 51.5130,
+        "lng": -0.1396,
+        "itinerary_slot": "lunch",
+        "fallback_hours_by_day": { "weekday": "11:30-16:00", "saturday": "11:30-16:00", "sunday": "11:30-16:00" }
+      },
+      {
+        "id": "daytime-wellness",
+        "city": "daytimeville",
+        "category": "wellness",
+        "lat": 51.5137,
+        "lng": -0.1348,
+        "itinerary_slot": "afternoon",
+        "fallback_hours_by_day": { "weekday": "08:00-18:00", "saturday": "08:00-18:00", "sunday": "09:00-17:00" }
       }
     ],
     "itinerary_selection_cases": [
@@ -1325,6 +1388,184 @@
         "day_parts": ["dinner"],
         "expected_ids": [],
         "expected_roles": []
+      },
+      {
+        "id": "lunch_two_afternoon_dinner_repeated_day_parts",
+        "city_slug": "testville",
+        "selected_categories": [],
+        "day_key": "weekday",
+        "prioritized_ids": [],
+        "origin_lat": 53.4824,
+        "origin_lng": -2.2356,
+        "day_parts": ["lunch", "afternoon", "afternoon", "dinner"],
+        "expected_ids": [
+          "pool-deli-late-morning",
+          "pool-shop-late-morning",
+          "pool-florist-sun-open",
+          "pool-dining-dinner"
+        ],
+        "expected_roles": [
+          "lunch",
+          "afternoon",
+          "afternoon",
+          "dinner"
+        ]
+      },
+      {
+        "id": "lunch_dinner_target_stops_4_fills_two_between_stops",
+        "city_slug": "testville",
+        "selected_categories": ["dining", "florists", "activities"],
+        "day_key": "weekday",
+        "prioritized_ids": [],
+        "origin_lat": 53.4824,
+        "origin_lng": -2.2356,
+        "day_parts": ["lunch", "dinner"],
+        "target_stops": 4,
+        "expected_ids": [
+          "pool-dining-lunch",
+          "pool-florist-sun-closed",
+          "pool-activity-near",
+          "pool-dining-dinner"
+        ],
+        "expected_roles": [
+          "lunch",
+          "afternoon",
+          "afternoon",
+          "dinner"
+        ]
+      },
+      {
+        "id": "lunch_dinner_target_stops_2_keeps_two_meals_without_cinema_as_lunch",
+        "city_slug": "testville",
+        "selected_categories": ["dining", "activities"],
+        "day_key": "weekday",
+        "prioritized_ids": [],
+        "origin_lat": 53.4824,
+        "origin_lng": -2.2356,
+        "day_parts": ["lunch", "dinner"],
+        "target_stops": 2,
+        "expected_ids": [
+          "pool-dining-lunch",
+          "pool-dining-dinner"
+        ],
+        "expected_roles": [
+          "lunch",
+          "dinner"
+        ]
+      },
+      {
+        "id": "dining_only_repeated_afternoon_drops_all_unsupported_fillers",
+        "city_slug": "testville",
+        "selected_categories": ["dining"],
+        "day_key": "weekday",
+        "prioritized_ids": [],
+        "origin_lat": 53.4824,
+        "origin_lng": -2.2356,
+        "day_parts": ["lunch", "afternoon", "afternoon", "dinner"],
+        "expected_ids": [
+          "pool-dining-lunch",
+          "pool-dining-dinner"
+        ],
+        "expected_roles": [
+          "lunch",
+          "dinner"
+        ]
+      },
+      {
+        "id": "dining_wellness_repeated_afternoon_schedules_morning_wellness",
+        "city_slug": "testville",
+        "selected_categories": ["dining", "wellness"],
+        "day_key": "weekday",
+        "prioritized_ids": [],
+        "origin_lat": 53.4824,
+        "origin_lng": -2.2356,
+        "day_parts": ["lunch", "afternoon", "afternoon", "dinner"],
+        "expected_ids": [
+          "pool-wellness-afternoon",
+          "pool-dining-lunch",
+          "pool-dining-dinner"
+        ],
+        "expected_roles": [
+          "morning",
+          "lunch",
+          "dinner"
+        ]
+      },
+      {
+        "id": "explicit_lunch_only_never_assigns_non_food_cinema_as_lunch",
+        "city_slug": "testville",
+        "selected_categories": ["activities"],
+        "day_key": "weekday",
+        "prioritized_ids": [],
+        "origin_lat": 53.4824,
+        "origin_lng": -2.2356,
+        "day_parts": ["lunch"],
+        "expected_ids": [],
+        "expected_roles": []
+      },
+      {
+        "id": "single_food_venue_with_activities_lunch_dinner_drops_lunch",
+        "city_slug": "onefoodville",
+        "selected_categories": ["dining", "activities"],
+        "day_key": "weekday",
+        "prioritized_ids": [],
+        "origin_lat": 51.5130,
+        "origin_lng": -0.1320,
+        "day_parts": ["lunch", "dinner"],
+        "target_stops": 2,
+        "expected_ids": ["onefood-koya"],
+        "expected_roles": ["dinner"]
+      },
+      {
+        "id": "daytime_only_dining_repeated_afternoon_drops_dinner_and_fillers",
+        "city_slug": "daytimeville",
+        "selected_categories": ["dining"],
+        "day_key": "weekday",
+        "prioritized_ids": [],
+        "origin_lat": 51.5130,
+        "origin_lng": -0.1320,
+        "day_parts": ["lunch", "afternoon", "afternoon", "dinner"],
+        "target_stops": 4,
+        "expected_ids": ["daytime-lunch-1"],
+        "expected_roles": ["lunch"]
+      },
+      {
+        "id": "daytime_dining_and_wellness_repeated_afternoon_moves_wellness_to_morning",
+        "city_slug": "daytimeville",
+        "selected_categories": ["dining", "wellness"],
+        "day_key": "weekday",
+        "prioritized_ids": [],
+        "origin_lat": 51.5130,
+        "origin_lng": -0.1320,
+        "day_parts": ["lunch", "afternoon", "afternoon", "dinner"],
+        "target_stops": 4,
+        "expected_ids": ["daytime-wellness", "daytime-lunch-2"],
+        "expected_roles": ["morning", "lunch"]
+      },
+      {
+        "id": "food_markets_and_cafe_lunch_afternoon_preserves_afternoon_cafe",
+        "city_slug": "testville",
+        "selected_categories": ["food_markets", "coffee_and_bakery"],
+        "day_key": "weekday",
+        "prioritized_ids": [],
+        "origin_lat": 53.4824,
+        "origin_lng": -2.2356,
+        "day_parts": ["lunch", "afternoon"],
+        "expected_ids": ["pool-deli-late-morning", "pool-cafe-morning-2"],
+        "expected_roles": ["lunch", "afternoon"]
+      },
+      {
+        "id": "onefood_dining_only_repeated_afternoon_keeps_dinner",
+        "city_slug": "onefoodville",
+        "selected_categories": ["dining"],
+        "day_key": "weekday",
+        "prioritized_ids": [],
+        "origin_lat": 51.5130,
+        "origin_lng": -0.1320,
+        "day_parts": ["lunch", "afternoon", "afternoon", "dinner"],
+        "target_stops": 4,
+        "expected_ids": ["onefood-koya"],
+        "expected_roles": ["dinner"]
       }
     ]
   }
