@@ -16,7 +16,10 @@ function Harness({
   breadcrumb?: string
   startView?: SpendingViewState
 }) {
-  const { view, period, setView } = useBankingViewState()
+  const {
+    spending: { view, period },
+    setView,
+  } = useBankingViewState()
   useEffect(() => {
     if (startView) setView(startView)
   }, [setView, startView])

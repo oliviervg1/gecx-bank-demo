@@ -34,9 +34,11 @@ export function MortgagePage() {
   const { demoDate } = usePersona()
   const { navigateTo } = usePage()
   const {
-    mortgageSubview,
-    monthlyOverpaymentPence,
-    lumpSumOverpaymentPence,
+    mortgage: {
+      subview: mortgageSubview,
+      monthlyOverpaymentPence,
+      lumpSumOverpaymentPence,
+    },
     setMortgageSubview,
     setMonthlyOverpaymentPence,
     setLumpSumOverpaymentPence,

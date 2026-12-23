@@ -42,33 +42,30 @@ export interface SpendingViewState {
   category?: string
   vendor?: string
   highlightVendor?: string
-  anomalyStatus?: AnomalyStatus
   anomalyByVendor?: Record<string, WireAnomalyStatus>
 }
 
-interface SpendingSlice {
+export interface SpendingSlice {
   view: SpendingView
   period: SpendingPeriod
   category: string | undefined
   vendor: string | undefined
   highlightVendor: string
-  anomalyStatus: AnomalyStatus
   anomalyByVendor: Record<string, WireAnomalyStatus>
-  direction: 'forward' | 'back'
 }
 
-interface SavingsSlice {
+export interface SavingsSlice {
   extraMonthlyPence: number
   customTargetPence: number
 }
 
-interface MortgageSlice {
+export interface MortgageSlice {
   subview: MortgageSubview
   monthlyOverpaymentPence: number
   lumpSumOverpaymentPence: number
 }
 
-interface RewardsSlice {
+export interface RewardsSlice {
   view: RewardsViewId
   categories: RewardsCanonicalCategoryId[]
   city: string
@@ -105,9 +102,7 @@ const INITIAL_BANKING_VIEW_STATE: BankingViewReducerState = {
     category: undefined,
     vendor: undefined,
     highlightVendor: '',
-    anomalyStatus: '',
     anomalyByVendor: {},
-    direction: 'forward',
   },
   savings: {
     extraMonthlyPence: 0,
@@ -145,8 +140,6 @@ const INITIAL_BANKING_VIEW_STATE: BankingViewReducerState = {
 type BankingViewAction =
   | { type: 'SET_VIEW'; next: SpendingViewState }
   | { type: 'SET_PERIOD'; period: SpendingPeriod }
-  | { type: 'SET_HIGHLIGHT_VENDOR'; vendor: string }
-  | { type: 'SET_ANOMALY_STATUS'; status: AnomalyStatus; vendor?: string }
   | { type: 'SET_EXTRA_MONTHLY_PENCE'; pence: number }
   | { type: 'SET_CUSTOM_TARGET_PENCE'; pence: number }
   | { type: 'SET_MORTGAGE_SUBVIEW'; subview: MortgageSubview }
@@ -225,19 +218,11 @@ function mergeAnomalyByVendorMap(
 export function resolveAnomalyStatusForVendor(
   vendor: string,
   anomalyByVendor: Record<string, WireAnomalyStatus>,
-  highlightVendor: string,
-  fallbackStatus: AnomalyStatus,
 ): AnomalyStatus {
   for (const [k, v] of Object.entries(anomalyByVendor)) {
     if (vendorsEqual(k, vendor)) {
       return v
     }
-  }
-  if (highlightVendor) {
-    return vendorsEqual(highlightVendor, vendor) ? fallbackStatus : ''
-  }
-  if (Object.keys(anomalyByVendor).length === 0) {
-    return fallbackStatus
   }
   return ''
 }
@@ -278,24 +263,12 @@ function applySpendingUiState(
   payload: UiViewStatePayload,
   mergedAnomalies: Record<string, WireAnomalyStatus>,
 ): SpendingSlice {
-  const nextView: SpendingView = payload.view ?? 'overview'
-  const nextHighlight = payload.highlight_vendor ?? ''
-  const resolvedScalar =
-    payload.anomaly_status ??
-    (nextHighlight
-      ? resolveAnomalyStatusForVendor(nextHighlight, mergedAnomalies, '', '')
-      : nextView === 'overview'
-        ? ''
-        : spending.anomalyStatus)
   return {
-    ...spending,
-    direction: nextView === 'overview' && spending.view !== 'overview' ? 'back' : 'forward',
-    view: nextView,
+    view: payload.view ?? 'overview',
     period: payload.period ?? spending.period,
     category: payload.category,
     vendor: payload.vendor,
-    highlightVendor: nextHighlight,
-    anomalyStatus: resolvedScalar,
+    highlightVendor: payload.highlight_vendor ?? '',
     anomalyByVendor: mergedAnomalies,
   }
 }
@@ -382,9 +355,6 @@ function bankingViewReducer(
       return {
         ...state,
         spending: {
-          ...state.spending,
-          direction:
-            next.view === 'overview' && state.spending.view !== 'overview' ? 'back' : 'forward',
           view: next.view,
           category: next.category,
           vendor: next.vendor,
@@ -393,34 +363,15 @@ function bankingViewReducer(
             next.highlightVendor !== undefined
               ? next.highlightVendor
               : state.spending.highlightVendor,
-          anomalyStatus:
-            next.anomalyStatus !== undefined ? next.anomalyStatus : state.spending.anomalyStatus,
           anomalyByVendor: mergeAnomalyByVendorMap(
             state.spending.anomalyByVendor,
             next.anomalyByVendor,
-            next.highlightVendor ?? state.spending.highlightVendor,
-            next.anomalyStatus,
           ),
         },
       }
     }
     case 'SET_PERIOD':
       return { ...state, spending: { ...state.spending, period: action.period } }
-    case 'SET_HIGHLIGHT_VENDOR':
-      return { ...state, spending: { ...state.spending, highlightVendor: action.vendor } }
-    case 'SET_ANOMALY_STATUS': {
-      const targetVendor = action.vendor ?? state.spending.highlightVendor
-      return {
-        ...state,
-        spending: {
-          ...state.spending,
-          anomalyStatus: action.status,
-          anomalyByVendor: targetVendor
-            ? upsertVendorAnomalyStatus(state.spending.anomalyByVendor, targetVendor, action.status)
-            : state.spending.anomalyByVendor,
-        },
-      }
-    }
     case 'SET_EXTRA_MONTHLY_PENCE':
       return {
         ...state,
@@ -507,7 +458,7 @@ function bankingViewReducer(
       const mergedAnomalies = mergeAnomalyByVendorMap(
         state.spending.anomalyByVendor,
         payload.anomaly_by_vendor,
-        payload.highlight_vendor,
+        payload.highlight_vendor ?? payload.vendor,
         payload.anomaly_status,
       )
       return {
@@ -527,52 +478,19 @@ function bankingViewReducer(
       }
     }
     case 'RESET_UI_STATE':
-      return {
-        ...INITIAL_BANKING_VIEW_STATE,
-        spending: { ...INITIAL_BANKING_VIEW_STATE.spending, direction: 'back' },
-      }
+      return INITIAL_BANKING_VIEW_STATE
   }
 }
 
 export interface BankingViewStateContextValue {
-  view: SpendingView
-  period: SpendingPeriod
-  category?: string
-  vendor?: string
-  highlightVendor: string
-  anomalyStatus: AnomalyStatus
-  anomalyByVendor: Record<string, WireAnomalyStatus>
-  getVendorAnomalyStatus: (vendor: string) => AnomalyStatus
-  direction: 'forward' | 'back'
-  extraMonthlyPence: number
-  customTargetPence: number
-  mortgageSubview: MortgageSubview
-  monthlyOverpaymentPence: number
-  lumpSumOverpaymentPence: number
-  rewardsView: RewardsViewId
-  rewardsCategories: RewardsCanonicalCategoryId[]
-  rewardsCity: string
-  rewardsAreaLabel: string
-  rewardsLocationSource: RewardsLocationSource
-  rewardsTravelMode: RewardsTravelMode
-  rewardsSampleOffers: boolean
-  rewardsOutOfAreaNote: string
-  rewardsMerchantIds: string[]
-  rewardsSelectedMerchantId: string
-  rewardsItems: Record<string, RewardsItemState>
-  rewardsArrivalLeg: RewardsArrivalLegState | null
-  rewardsOriginCoords: RewardsOriginCoords | null
-  rewardsItineraryLegs: RewardsItineraryLegState[]
-  rewardsWeather: RewardsWeatherState | null
-  rewardsMapsSources: MapsSourceItem[]
-  rewardsHasLiveAgentData: boolean
-  confirmedSpokenArea: string
-  confirmedSpokenCity: string
+  spending: SpendingSlice
+  savings: SavingsSlice
+  mortgage: MortgageSlice
+  rewards: RewardsSlice
   navigationAnnouncement: string
+  getVendorAnomalyStatus: (vendor: string) => AnomalyStatus
   setView: (next: SpendingViewState) => void
   setPeriod: (period: SpendingPeriod) => void
-  setHighlightVendor: (vendor: string) => void
-  setAnomalyStatus: (status: AnomalyStatus, vendor?: string) => void
   setExtraMonthlyPence: (pence: number) => void
   setCustomTargetPence: (pence: number) => void
   setMortgageSubview: (subview: MortgageSubview) => void
@@ -599,12 +517,6 @@ export function BankingViewStateProvider({ children }: { children: ReactNode }) 
   }, [])
   const setPeriod = useCallback((period: SpendingPeriod) => {
     dispatch({ type: 'SET_PERIOD', period })
-  }, [])
-  const setHighlightVendor = useCallback((vendor: string) => {
-    dispatch({ type: 'SET_HIGHLIGHT_VENDOR', vendor })
-  }, [])
-  const setAnomalyStatus = useCallback((status: AnomalyStatus, vendor?: string) => {
-    dispatch({ type: 'SET_ANOMALY_STATUS', status, vendor })
   }, [])
   const setExtraMonthlyPence = useCallback((pence: number) => {
     dispatch({ type: 'SET_EXTRA_MONTHLY_PENCE', pence })
@@ -639,17 +551,8 @@ export function BankingViewStateProvider({ children }: { children: ReactNode }) 
 
   const getVendorAnomalyStatus = useCallback(
     (vendor: string): AnomalyStatus =>
-      resolveAnomalyStatusForVendor(
-        vendor,
-        state.spending.anomalyByVendor,
-        state.spending.highlightVendor,
-        state.spending.anomalyStatus,
-      ),
-    [
-      state.spending.anomalyByVendor,
-      state.spending.highlightVendor,
-      state.spending.anomalyStatus,
-    ],
+      resolveAnomalyStatusForVendor(vendor, state.spending.anomalyByVendor),
+    [state.spending.anomalyByVendor],
   )
 
   const applyServerUiState = useCallback(
@@ -673,44 +576,14 @@ export function BankingViewStateProvider({ children }: { children: ReactNode }) 
 
   const value = useMemo<BankingViewStateContextValue>(
     () => ({
-      view: state.spending.view,
-      period: state.spending.period,
-      category: state.spending.category,
-      vendor: state.spending.vendor,
-      highlightVendor: state.spending.highlightVendor,
-      anomalyStatus: state.spending.anomalyStatus,
-      anomalyByVendor: state.spending.anomalyByVendor,
-      getVendorAnomalyStatus,
-      direction: state.spending.direction,
-      extraMonthlyPence: state.savings.extraMonthlyPence,
-      customTargetPence: state.savings.customTargetPence,
-      mortgageSubview: state.mortgage.subview,
-      monthlyOverpaymentPence: state.mortgage.monthlyOverpaymentPence,
-      lumpSumOverpaymentPence: state.mortgage.lumpSumOverpaymentPence,
-      rewardsView: state.rewards.view,
-      rewardsCategories: state.rewards.categories,
-      rewardsCity: state.rewards.city,
-      rewardsAreaLabel: state.rewards.areaLabel,
-      rewardsLocationSource: state.rewards.locationSource,
-      rewardsTravelMode: state.rewards.travelMode,
-      rewardsSampleOffers: state.rewards.sampleOffers,
-      rewardsOutOfAreaNote: state.rewards.outOfAreaNote,
-      rewardsMerchantIds: state.rewards.merchantIds,
-      rewardsSelectedMerchantId: state.rewards.selectedMerchantId,
-      rewardsItems: state.rewards.items,
-      rewardsArrivalLeg: state.rewards.arrivalLeg,
-      rewardsOriginCoords: state.rewards.originCoords,
-      rewardsItineraryLegs: state.rewards.itineraryLegs,
-      rewardsWeather: state.rewards.weather,
-      rewardsMapsSources: state.rewards.mapsSources,
-      rewardsHasLiveAgentData: state.rewards.hasLiveAgentData,
-      confirmedSpokenArea: state.rewards.confirmedSpokenArea,
-      confirmedSpokenCity: state.rewards.confirmedSpokenCity,
+      spending: state.spending,
+      savings: state.savings,
+      mortgage: state.mortgage,
+      rewards: state.rewards,
       navigationAnnouncement: state.navigationAnnouncement,
+      getVendorAnomalyStatus,
       setView,
       setPeriod,
-      setHighlightVendor,
-      setAnomalyStatus,
       setExtraMonthlyPence,
       setCustomTargetPence,
       setMortgageSubview,
@@ -729,8 +602,6 @@ export function BankingViewStateProvider({ children }: { children: ReactNode }) 
       getVendorAnomalyStatus,
       setView,
       setPeriod,
-      setHighlightVendor,
-      setAnomalyStatus,
       setExtraMonthlyPence,
       setCustomTargetPence,
       setMortgageSubview,

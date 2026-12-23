@@ -35,9 +35,9 @@ function CurrentPage({ targetPage }: { targetPage: PageId }) {
 }
 
 function BankingRoutes() {
-  const { page, direction } = usePage()
+  const { page } = usePage()
   return (
-    <PageTransition pageKey={page} direction={direction}>
+    <PageTransition pageKey={page}>
       <CurrentPage targetPage={page} />
     </PageTransition>
   )

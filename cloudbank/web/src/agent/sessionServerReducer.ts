@@ -15,7 +15,7 @@ import {
   clearBrowserDerivedUiState,
   clearLocationConsentFields,
   finishAgentTurnPhase,
-  type LocationStatus,
+  type LocationConsent,
   type SessionEffect,
   type SessionMachineState,
   type SessionPhase,
@@ -54,85 +54,58 @@ export function reduceServerMessage(
         : { sessionId: msg.sessionId, maxSeq: 0 }
 
       // Scope location consent strictly to the active session:
-      // 1. Intentional new opt-in made while connecting binds to `msg.sessionId` and sends
-      //    immediately before queued text/audio.
-      // 2. Same-session resume replays active coords OR idempotently replays revocation
-      //    (`lat=null, lng=null`) before queued text/audio.
-      // 3. Replacement session ID clears prior session's consent and never replays old coords.
+      // 1. Unbound pre-ready opt-in (`sessionId === null`) or verified same-session resume
+      //    binds/replays active coords before queued text/audio.
+      // 2. Verified same-session resume idempotently replays revocation (`lat=null, lng=null`)
+      //    before queued text/audio.
+      // 3. Replacement session ID clears prior session's consent, pending geolocation UI, and
+      //    never replays old coords.
+      const expectedSid = state.sessionId ?? state.resumeSessionId
+      const isReplacementSession = expectedSid !== null && expectedSid !== msg.sessionId
+      const nextRequestPending = isReplacementSession ? false : state.locationRequestPending
       const locationEffects: SessionEffect[] = []
       let locationPatch: {
-        locationStatus: LocationStatus
-        locationCoords: { lat: number; lng: number } | null
-        locationSessionId: string | null
-        locationGrantId: number | null
-        pendingLocationSync: boolean
+        location: LocationConsent
         locationRequestPending: boolean
         locationError: string | null
       }
       if (
-        state.locationStatus === 'set' &&
-        state.locationCoords &&
-        state.locationGrantId !== null &&
-        state.locationSessionId === null &&
-        state.pendingLocationSync
+        state.location.kind === 'set' &&
+        (state.location.sessionId === null || state.location.sessionId === msg.sessionId)
       ) {
         locationEffects.push({
           type: 'SEND_CLIENT_LOCATION',
-          lat: state.locationCoords.lat,
-          lng: state.locationCoords.lng,
-          grantId: state.locationGrantId,
+          lat: state.location.coords.lat,
+          lng: state.location.coords.lng,
+          grantId: state.location.grantId,
         })
         locationPatch = {
-          locationStatus: 'set',
-          locationCoords: state.locationCoords,
-          locationSessionId: msg.sessionId,
-          locationGrantId: state.locationGrantId,
-          pendingLocationSync: false,
-          locationRequestPending: false,
+          location: { ...state.location, sessionId: msg.sessionId },
+          locationRequestPending: nextRequestPending,
           locationError: null,
         }
-      } else if (state.locationSessionId !== null && state.locationSessionId === msg.sessionId) {
-        if (state.locationStatus === 'set' && state.locationCoords && state.locationGrantId !== null) {
-          locationEffects.push({
-            type: 'SEND_CLIENT_LOCATION',
-            lat: state.locationCoords.lat,
-            lng: state.locationCoords.lng,
-            grantId: state.locationGrantId,
-          })
-          locationPatch = {
-            locationStatus: 'set',
-            locationCoords: state.locationCoords,
-            locationSessionId: msg.sessionId,
-            locationGrantId: state.locationGrantId,
-            pendingLocationSync: false,
-            locationRequestPending: false,
-            locationError: null,
-          }
-        } else if (state.locationStatus === 'revoked') {
-          locationEffects.push({ type: 'SEND_CLIENT_LOCATION', lat: null, lng: null })
-          locationPatch = {
-            locationStatus: 'revoked',
-            locationCoords: null,
-            locationSessionId: msg.sessionId,
-            locationGrantId: null,
-            pendingLocationSync: false,
-            locationRequestPending: false,
-            locationError: null,
-          }
-        } else {
-          locationPatch = clearLocationConsentFields()
+      } else if (state.location.kind === 'revoked' && state.location.sessionId === msg.sessionId) {
+        locationEffects.push({ type: 'SEND_CLIENT_LOCATION', lat: null, lng: null })
+        locationPatch = {
+          location: state.location,
+          locationRequestPending: nextRequestPending,
+          locationError: null,
         }
-      } else if (state.locationSessionId !== null && state.locationSessionId !== msg.sessionId) {
-        locationPatch = clearLocationConsentFields()
+      } else if (state.location.kind !== 'unchanged') {
+        locationPatch = {
+          ...clearLocationConsentFields(),
+          locationRequestPending: nextRequestPending,
+        }
       } else {
         locationPatch = {
           ...clearLocationConsentFields(),
-          locationError: state.locationError,
+          locationRequestPending: nextRequestPending,
+          locationError: isReplacementSession ? null : state.locationError,
         }
       }
 
       const uiStatePatch =
-        locationPatch.locationStatus === 'set'
+        locationPatch.location.kind === 'set'
           ? { latestUiState: state.latestUiState }
           : clearBrowserDerivedUiState(state)
 
@@ -145,6 +118,7 @@ export function reduceServerMessage(
         sessionId: msg.sessionId,
         resumeSessionId: null,
         resumeAttempts: 0,
+        pendingGoAwaySessionId: null,
         seenUiSeqKey,
         authExpired: false,
         errorMessage: null,
@@ -261,11 +235,10 @@ export function reduceServerMessage(
       }
 
       const hasMatchingActiveLocationGrant =
-        state.locationStatus === 'set' &&
-        state.locationGrantId !== null &&
+        state.location.kind === 'set' &&
         state.sessionId !== null &&
-        state.locationSessionId === state.sessionId &&
-        msg.state.rewards_location_grant_id === state.locationGrantId
+        state.location.sessionId === state.sessionId &&
+        msg.state.rewards_location_grant_id === state.location.grantId
 
       // Gate browser-sourced ui_state strictly on an active matching grant,
       // consuming seq without applying UI state or mutating activeAgentName.
@@ -428,6 +401,7 @@ export function reduceServerMessage(
           sessionId: null,
           resumeSessionId: null,
           resumeAttempts: 0,
+          pendingGoAwaySessionId: null,
           playerActive: false,
           userHasFloor: false,
           errorMessage: null,
@@ -487,6 +461,7 @@ export function reduceServerMessage(
             ...clearBrowserDerivedUiState(state),
             resumeSessionId: null,
             resumeAttempts: 0,
+            pendingGoAwaySessionId: null,
             sessionExpiredMessage: null,
           },
           effects,
@@ -505,6 +480,7 @@ export function reduceServerMessage(
           sessionId: null,
           resumeSessionId: null,
           resumeAttempts: 0,
+          pendingGoAwaySessionId: null,
           playerActive: false,
           userHasFloor: false,
           sessionExpiredMessage: null,
@@ -526,8 +502,7 @@ export function reduceServerMessage(
             ...state,
             ...clearLocationConsentFields(),
             ...clearBrowserDerivedUiState(state),
-            locationStatus: 'revoked',
-            locationSessionId: state.sessionId,
+            location: { kind: 'revoked', sessionId: state.sessionId },
             locationError: msg.message,
           },
           effects: [{ type: 'SEND_CLIENT_LOCATION', lat: null, lng: null }],
@@ -564,6 +539,7 @@ export function reduceServerMessage(
           sessionId: null,
           resumeSessionId: null,
           resumeAttempts: 0,
+          pendingGoAwaySessionId: null,
           playerActive: false,
           userHasFloor: false,
           errorMessage: msg.message,

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, render } from '@testing-library/react'
 import {
   BankingViewStateProvider,
   useBankingViewState,
@@ -40,32 +40,30 @@ describe('BankingViewStateProvider & unified ui_view_state sync', () => {
 
   it('defaults to overview and this_month with zeroed calculators and empty multi-category filters', () => {
     renderWithProvider()
-    expect(captured?.view).toBe('overview')
-    expect(captured?.period).toBe('this_month')
-    expect(captured?.extraMonthlyPence).toBe(0)
-    expect(captured?.monthlyOverpaymentPence).toBe(0)
-    expect(captured?.rewardsCategories).toEqual([])
-    expect(captured?.rewardsArrivalLeg).toBeNull()
-    expect(captured?.rewardsOriginCoords).toBeNull()
-    expect(captured?.confirmedSpokenArea).toBe('')
+    expect(captured?.spending.view).toBe('overview')
+    expect(captured?.spending.period).toBe('this_month')
+    expect(captured?.savings.extraMonthlyPence).toBe(0)
+    expect(captured?.mortgage.monthlyOverpaymentPence).toBe(0)
+    expect(captured?.rewards.categories).toEqual([])
+    expect(captured?.rewards.arrivalLeg).toBeNull()
+    expect(captured?.rewards.originCoords).toBeNull()
+    expect(captured?.rewards.confirmedSpokenArea).toBe('')
     expect(captured?.navigationAnnouncement).toBe('')
   })
 
-  it('updates view, category, vendor, and direction via setView', async () => {
+  it('updates view, category, and vendor via setView', async () => {
     renderWithProvider()
     await act(async () => {
       captured?.setView({ view: 'category', category: 'coffee_shops' })
     })
-    expect(captured?.view).toBe('category')
-    expect(captured?.category).toBe('coffee_shops')
-    expect(captured?.direction).toBe('forward')
+    expect(captured?.spending.view).toBe('category')
+    expect(captured?.spending.category).toBe('coffee_shops')
 
     await act(async () => {
       captured?.setView({ view: 'overview' })
     })
-    expect(captured?.view).toBe('overview')
-    expect(captured?.category).toBeUndefined()
-    expect(captured?.direction).toBe('back')
+    expect(captured?.spending.view).toBe('overview')
+    expect(captured?.spending.category).toBeUndefined()
   })
 
   it('synchronizes multi-category rewards, arrival leg, origin coords, and preserves confirmed spoken area across manual tab/category switches', async () => {
@@ -81,9 +79,8 @@ describe('BankingViewStateProvider & unified ui_view_state sync', () => {
       })
     })
     expect(capturedPage).toBe('spending')
-    expect(captured?.period).toBe('last_month')
-    expect(captured?.highlightVendor).toBe('Netflix')
-    expect(captured?.anomalyStatus).toBe('confirmed')
+    expect(captured?.spending.period).toBe('last_month')
+    expect(captured?.spending.highlightVendor).toBe('Netflix')
     expect(captured?.getVendorAnomalyStatus('Netflix')).toBe('confirmed')
     expect(captured?.getVendorAnomalyStatus('PureGym')).toBe('')
     expect(captured?.navigationAnnouncement).toBe('Showing Spending: Subscriptions')
@@ -113,8 +110,8 @@ describe('BankingViewStateProvider & unified ui_view_state sync', () => {
       })
     })
     expect(capturedPage).toBe('savings')
-    expect(captured?.extraMonthlyPence).toBe(4500)
-    expect(captured?.customTargetPence).toBe(1500000)
+    expect(captured?.savings.extraMonthlyPence).toBe(4500)
+    expect(captured?.savings.customTargetPence).toBe(1500000)
     expect(captured?.navigationAnnouncement).toBe('Showing Savings')
 
     // Spoken area confirmation with arrival leg & coarse 3dp origin coords
@@ -174,14 +171,14 @@ describe('BankingViewStateProvider & unified ui_view_state sync', () => {
       })
     })
     expect(capturedPage).toBe('rewards')
-    expect(captured?.rewardsView).toBe('itinerary')
-    expect(captured?.rewardsCategories).toEqual(['coffee_and_bakery', 'shops'])
-    expect(captured?.rewardsCity).toBe('Bristol')
-    expect(captured?.rewardsArrivalLeg?.to_id).toBe('bristol-primrose-cafe')
-    expect(captured?.rewardsOriginCoords).toEqual({ lat: 51.456, lng: -2.616 })
-    expect(captured?.confirmedSpokenArea).toBe('BS8 4AA, Bristol')
-    expect(captured?.confirmedSpokenCity).toBe('Bristol')
-    expect(captured?.rewardsHasLiveAgentData).toBe(true)
+    expect(captured?.rewards.view).toBe('itinerary')
+    expect(captured?.rewards.categories).toEqual(['coffee_and_bakery', 'shops'])
+    expect(captured?.rewards.city).toBe('Bristol')
+    expect(captured?.rewards.arrivalLeg?.to_id).toBe('bristol-primrose-cafe')
+    expect(captured?.rewards.originCoords).toEqual({ lat: 51.456, lng: -2.616 })
+    expect(captured?.rewards.confirmedSpokenArea).toBe('BS8 4AA, Bristol')
+    expect(captured?.rewards.confirmedSpokenCity).toBe('Bristol')
+    expect(captured?.rewards.hasLiveAgentData).toBe(true)
     expect(captured?.navigationAnnouncement).toBe('Showing Rewards: Walking Itinerary')
 
     // Manual category toggle clears dependent live agent data (arrival/origin/legs/items)
@@ -189,26 +186,26 @@ describe('BankingViewStateProvider & unified ui_view_state sync', () => {
     await act(async () => {
       captured?.toggleRewardsCategory('florists')
     })
-    expect(captured?.rewardsCategories).toEqual(['coffee_and_bakery', 'shops', 'florists'])
-    expect(captured?.rewardsHasLiveAgentData).toBe(false)
-    expect(captured?.rewardsItems).toEqual({})
-    expect(captured?.rewardsArrivalLeg).toBeNull()
-    expect(captured?.rewardsOriginCoords).toBeNull()
-    expect(captured?.rewardsItineraryLegs).toEqual([])
-    expect(captured?.rewardsMapsSources).toEqual([])
-    expect(captured?.confirmedSpokenArea).toBe('BS8 4AA, Bristol')
-    expect(captured?.confirmedSpokenCity).toBe('Bristol')
+    expect(captured?.rewards.categories).toEqual(['coffee_and_bakery', 'shops', 'florists'])
+    expect(captured?.rewards.hasLiveAgentData).toBe(false)
+    expect(captured?.rewards.items).toEqual({})
+    expect(captured?.rewards.arrivalLeg).toBeNull()
+    expect(captured?.rewards.originCoords).toBeNull()
+    expect(captured?.rewards.itineraryLegs).toEqual([])
+    expect(captured?.rewards.mapsSources).toEqual([])
+    expect(captured?.rewards.confirmedSpokenArea).toBe('BS8 4AA, Bristol')
+    expect(captured?.rewards.confirmedSpokenCity).toBe('Bristol')
 
     // Toggling off one category and pressing 'all' resets to [] while still keeping spoken area
     await act(async () => {
       captured?.toggleRewardsCategory('shops')
     })
-    expect(captured?.rewardsCategories).toEqual(['coffee_and_bakery', 'florists'])
+    expect(captured?.rewards.categories).toEqual(['coffee_and_bakery', 'florists'])
     await act(async () => {
       captured?.toggleRewardsCategory('all')
     })
-    expect(captured?.rewardsCategories).toEqual([])
-    expect(captured?.confirmedSpokenArea).toBe('BS8 4AA, Bristol')
+    expect(captured?.rewards.categories).toEqual([])
+    expect(captured?.rewards.confirmedSpokenArea).toBe('BS8 4AA, Bristol')
 
     // Partial schema-valid rewards frame omitting rewards_location_source MUST NOT wipe confirmedSpokenArea!
     await act(async () => {
@@ -219,15 +216,15 @@ describe('BankingViewStateProvider & unified ui_view_state sync', () => {
         rewards_city: 'Bristol',
       })
     })
-    expect(captured?.confirmedSpokenArea).toBe('BS8 4AA, Bristol')
-    expect(captured?.confirmedSpokenCity).toBe('Bristol')
+    expect(captured?.rewards.confirmedSpokenArea).toBe('BS8 4AA, Bristol')
+    expect(captured?.rewards.confirmedSpokenCity).toBe('Bristol')
 
     // Fresh browser location grant / revocation clears confirmedSpokenArea even when live data was already cleared
     await act(async () => {
       captured?.invalidateLiveRewardsForLocationChange()
     })
-    expect(captured?.confirmedSpokenArea).toBe('')
-    expect(captured?.confirmedSpokenCity).toBe('')
+    expect(captured?.rewards.confirmedSpokenArea).toBe('')
+    expect(captured?.rewards.confirmedSpokenCity).toBe('')
 
     // Re-set spoken area, then verify explicit city switch clears confirmedSpokenArea and categories
     await act(async () => {
@@ -242,62 +239,28 @@ describe('BankingViewStateProvider & unified ui_view_state sync', () => {
         rewards_origin_coords: { lat: 51.456, lng: -2.616 },
       })
     })
-    expect(captured?.confirmedSpokenArea).toBe('BS8 4AA, Bristol')
+    expect(captured?.rewards.confirmedSpokenArea).toBe('BS8 4AA, Bristol')
     await act(async () => {
       captured?.setRewardsCity('Leeds')
     })
-    expect(captured?.rewardsCity).toBe('Leeds')
-    expect(captured?.rewardsCategories).toEqual([])
-    expect(captured?.confirmedSpokenArea).toBe('')
-    expect(captured?.confirmedSpokenCity).toBe('')
+    expect(captured?.rewards.city).toBe('Leeds')
+    expect(captured?.rewards.categories).toEqual([])
+    expect(captured?.rewards.confirmedSpokenArea).toBe('')
+    expect(captured?.rewards.confirmedSpokenCity).toBe('')
 
     // Session reset clears everything cleanly
     await act(async () => {
       captured?.resetUiState()
     })
     expect(capturedPage).toBe('home')
-    expect(captured?.extraMonthlyPence).toBe(0)
-    expect(captured?.customTargetPence).toBe(0)
-    expect(captured?.anomalyStatus).toBe('')
-    expect(captured?.anomalyByVendor).toEqual({})
-    expect(captured?.rewardsCity).toBe('')
-    expect(captured?.rewardsCategories).toEqual([])
-    expect(captured?.rewardsArrivalLeg).toBeNull()
-    expect(captured?.rewardsOriginCoords).toBeNull()
-    expect(captured?.confirmedSpokenArea).toBe('')
+    expect(captured?.savings.extraMonthlyPence).toBe(0)
+    expect(captured?.savings.customTargetPence).toBe(0)
+    expect(captured?.spending.anomalyByVendor).toEqual({})
+    expect(captured?.rewards.city).toBe('')
+    expect(captured?.rewards.categories).toEqual([])
+    expect(captured?.rewards.arrivalLeg).toBeNull()
+    expect(captured?.rewards.originCoords).toBeNull()
+    expect(captured?.rewards.confirmedSpokenArea).toBe('')
     expect(captured?.navigationAnnouncement).toBe('')
-  })
-})
-
-function DirectionProbe() {
-  const { view, setView, direction } = useBankingViewState()
-  return (
-    <div>
-      <span data-testid="view">{view}</span>
-      <span data-testid="direction">{direction}</span>
-      <button onClick={() => setView({ view: 'category', category: 'coffee_shops' })}>drill</button>
-      <button onClick={() => setView({ view: 'overview' })}>overview</button>
-    </div>
-  )
-}
-
-describe('BankingViewStateProvider direction', () => {
-  it('tracks forward into subview and back into overview', () => {
-    render(
-      <BankingViewStateProvider>
-        <DirectionProbe />
-      </BankingViewStateProvider>,
-    )
-    act(() => {
-      fireEvent.click(screen.getByText('drill'))
-    })
-    expect(screen.getByTestId('view').textContent).toBe('category')
-    expect(screen.getByTestId('direction').textContent).toBe('forward')
-
-    act(() => {
-      fireEvent.click(screen.getByText('overview'))
-    })
-    expect(screen.getByTestId('view').textContent).toBe('overview')
-    expect(screen.getByTestId('direction').textContent).toBe('back')
   })
 })

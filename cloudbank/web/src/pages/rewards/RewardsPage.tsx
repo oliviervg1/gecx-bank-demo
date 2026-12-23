@@ -75,30 +75,33 @@ export function RewardsPage({ catalog = REWARDS_CATALOG, manualDayKey }: Rewards
   const { persona } = usePersona()
   const agent = use(AgentContext)
   const {
-    rewardsView,
-    rewardsCategories,
-    rewardsCity,
-    rewardsAreaLabel,
-    rewardsLocationSource,
-    rewardsTravelMode,
-    rewardsSampleOffers,
-    rewardsOutOfAreaNote,
-    rewardsMerchantIds,
-    rewardsSelectedMerchantId,
-    rewardsItems,
-    rewardsArrivalLeg,
-    rewardsOriginCoords,
-    rewardsItineraryLegs,
-    rewardsWeather,
-    rewardsMapsSources,
-    rewardsHasLiveAgentData,
-    confirmedSpokenArea,
-    confirmedSpokenCity,
+    rewards,
     setRewardsView,
     toggleRewardsCategory,
     setRewardsCity,
     selectRewardsMerchant,
   } = useBankingViewState()
+  const {
+    view: rewardsView,
+    categories: rewardsCategories,
+    city: rewardsCity,
+    areaLabel: rewardsAreaLabel,
+    locationSource: rewardsLocationSource,
+    travelMode: rewardsTravelMode,
+    sampleOffers: rewardsSampleOffers,
+    outOfAreaNote: rewardsOutOfAreaNote,
+    merchantIds: rewardsMerchantIds,
+    selectedMerchantId: rewardsSelectedMerchantId,
+    items: rewardsItems,
+    arrivalLeg: rewardsArrivalLeg,
+    originCoords: rewardsOriginCoords,
+    itineraryLegs: rewardsItineraryLegs,
+    weather: rewardsWeather,
+    mapsSources: rewardsMapsSources,
+    hasLiveAgentData: rewardsHasLiveAgentData,
+    confirmedSpokenArea,
+    confirmedSpokenCity,
+  } = rewards
 
   const [pinOptInGrantId, setPinOptInGrantId] = useState<number | null>(null)
   const [pageState, setPageState] = useState<{ key: string; page: number }>({
@@ -173,19 +176,14 @@ export function RewardsPage({ catalog = REWARDS_CATALOG, manualDayKey }: Rewards
     [allDisplayedMerchants, pageStart],
   )
 
-  const locationStatus = agent?.locationStatus ?? 'unchanged'
-  const locationCoords = agent?.locationCoords ?? null
-  const locationGrantId = agent?.locationGrantId ?? null
+  const location = agent?.location ?? { kind: 'unchanged' as const }
   const locationRequestPending = agent?.locationRequestPending ?? false
   const locationError = agent?.locationError ?? null
 
-  const activeGrantId =
-    locationStatus === 'set' &&
-    locationCoords !== null &&
-    typeof locationGrantId === 'number' &&
-    locationGrantId > 0
-      ? locationGrantId
-      : null
+  const activeGrant =
+    location.kind === 'set' && location.grantId > 0 ? location : null
+  const activeGrantId = activeGrant?.grantId ?? null
+  const locationCoords = activeGrant?.coords ?? null
 
   // Only offer the optional approximate browser pin when browser location applies to the viewed area
   // (requiring 25 km proximity for both live browser-origin views and manual browsing).
@@ -297,7 +295,7 @@ export function RewardsPage({ catalog = REWARDS_CATALOG, manualDayKey }: Rewards
         {agent?.requestBrowserLocation && agent.clearBrowserLocation && (
           <div className="mt-3 space-y-2" data-testid="rewards-location-bar">
             <div className="flex flex-wrap items-center gap-2">
-              {locationStatus === 'set' ? (
+              {location.kind === 'set' ? (
                 <>
                   <button
                     type="button"
@@ -366,7 +364,7 @@ export function RewardsPage({ catalog = REWARDS_CATALOG, manualDayKey }: Rewards
               data-testid="rewards-location-disclosure"
               className="text-[0.75rem] text-brand-muted leading-snug"
             >
-              {locationStatus === 'set'
+              {location.kind === 'set'
                 ? 'Sharing your browser location with the Cloudbank concierge and Google Maps for this session to find nearby venues and routes. Your approximate map pin stays off unless enabled above. Clear anytime or name any UK area in chat.'
                 : 'Optional for this session: share your browser location with the Cloudbank concierge and Google Maps to find nearby venues and routes. Your approximate map pin stays off unless you enable it. Clear anytime or name any UK area in chat.'}
             </p>
@@ -432,7 +430,7 @@ export function RewardsPage({ catalog = REWARDS_CATALOG, manualDayKey }: Rewards
         </div>
       )}
 
-      {/* Map (direct Google Static Map when configured, editorial SVG fallback otherwise) */}
+      {/* Map (direct Google Static Map when configured, coordinate-free stop summary otherwise) */}
       <RewardsMap
         merchants={visibleMerchants}
         mode={rewardsView}

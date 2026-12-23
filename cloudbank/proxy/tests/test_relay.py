@@ -1066,14 +1066,10 @@ async def test_relay_child_failure_preserves_zero_caller_cancelling_count() -> N
 
 
 @pytest.mark.asyncio
-async def test_client_location_direct_forwarding_revocation_bypass_and_zero_coord_logs(
+async def test_client_location_direct_forwarding_revocation_and_zero_coord_logs(
     caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Direct location forwarding preserves FIFO audio/text without queueing, lets revocation bypass rate limits idempotently, and closes on 5th strike."""
-    fake_clock = [100.0]
-    monkeypatch.setattr(relay_mod, "_location_monotonic", lambda: fake_clock[0])
-
+    """Direct location forwarding preserves FIFO audio/text, handles idempotent revocation, closes on 5th malformed strike, and logs zero coordinates."""
     upstream = FakeUpstream()
     browser = FakeBrowser()
     relay = Relay(
@@ -1081,8 +1077,6 @@ async def test_client_location_direct_forwarding_revocation_bypass_and_zero_coor
         upstream=upstream,
         app_resource="apps/x",
         session_id="sess-loc-direct",
-        location_rate_limit_max=3,
-        location_rate_limit_window_seconds=2.0,
     )
     caplog.set_level(logging.DEBUG)
     task = asyncio.create_task(
@@ -1112,7 +1106,7 @@ async def test_client_location_direct_forwarding_revocation_bypass_and_zero_coor
         }
         assert relay._last_activity_monotonic == initial_activity_ts
 
-        # 2. Rapid grants up to window limit + AudioFrame + ClientText flow immediately in FIFO order
+        # 2. Grants + AudioFrame + ClientText flow immediately in FIFO order
         await browser.push(
             json.dumps({"type": "location", "lat": 53.796812, "lng": -1.544249, "grantId": 2})
         )
@@ -1129,58 +1123,34 @@ async def test_client_location_direct_forwarding_revocation_bypass_and_zero_coor
             "realtimeInput": {"text": "Where can I use my offers?"}
         }
 
-        # 3rd grant succeeds (window full: 3/3)
-        await browser.push(
-            json.dumps({"type": "location", "lat": 51.512811, "lng": -0.132211, "grantId": 3})
-        )
-        assert (await upstream.recv_from_proxy())["realtimeInput"]["variables"]["customer_location"] == {
-            "lat": 51.513,
-            "lng": -0.132,
-            "source": "browser",
-            "grant_id": 3,
-        }
-
-        # 4th grant in same window hits rate limit -> immediately clears upstream BEFORE ServerError!
-        await browser.push(
-            json.dumps({"type": "location", "lat": 51.4545, "lng": -2.5879, "grantId": 4})
-        )
-        assert await upstream.recv_from_proxy() == {
-            "realtimeInput": {"variables": {"customer_location": {}}}
-        }
-        err_msg = await browser.wait_for_message("error")
-        assert err_msg == {
-            "type": "error",
-            "message": "too many location updates",
-            "field": "location",
-        }
-        assert relay._malformed_frame_strikes == 1
-
-        # Explicit clear after burst bypasses rate limit cleanly, suppresses duplicate clear idempotently,
-        # never increments strikes, and preserves FIFO ordering for subsequent audio and text!
+        # 3. Explicit clear propagates idempotently, never increments strikes, and preserves FIFO ordering
         await browser.push(json.dumps({"type": "location", "lat": None, "lng": None}))
         await browser.push(json.dumps({"type": "location", "lat": None, "lng": None}))
         await browser.push(ClientAudio(data=PCM_CHUNK_B).model_dump_json())
         await browser.push(json.dumps({"type": "text", "text": "After clear"}))
+        assert await upstream.recv_from_proxy() == {
+            "realtimeInput": {"variables": {"customer_location": {}}}
+        }
         assert await upstream.recv_from_proxy() == {"realtimeInput": {"audio": PCM_CHUNK_B}}
         assert await upstream.recv_from_proxy() == {"realtimeInput": {"text": "After clear"}}
-        assert relay._malformed_frame_strikes == 1
+        assert relay._malformed_frame_strikes == 0
 
-        # 4 more over-limit grants reach strike 5 -> close with 1008
-        for gid in range(5, 9):
+        # 4. Five malformed location frames reach strike 5 -> close with 1008
+        for gid in range(5):
             await browser.push(
-                json.dumps({"type": "location", "lat": 51.5, "lng": -0.1, "grantId": gid})
+                json.dumps({"type": "location", "lat": 99.1, "lng": -0.1, "grantId": gid + 1})
             )
         await asyncio.wait_for(task, timeout=2.0)
         assert browser.closed is True
         assert browser.close_code == 1008
-        assert relay.terminal_close is True
+        assert relay.ended_cleanly is True
     finally:
         if not task.done():
             await browser.push(ClientStop(type="stop").model_dump_json())
             await task
 
     full_logs = "\n".join(record.getMessage() for record in caplog.records)
-    for sensitive in ("53.4805", "53.796812", "51.512811", "-2.0035", "-1.544249"):
+    for sensitive in ("53.4805", "53.796812", "-2.0035", "-1.544249"):
         assert sensitive not in full_logs
 
 
@@ -1209,10 +1179,8 @@ class _StatefulSessionUpstream(FakeUpstream):
 
 
 @pytest.mark.asyncio
-async def test_rejected_location_frame_clears_upstream_immediately_and_survives_same_id_resume(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Accepted grant A followed by ANY malformed location frame (including cross-branch extra keys like `text`/`persona`) clears shared upstream state immediately, and delayed rate-limit errors after newer grant C clear C via fail-closed browser null-pair revocation across next turn and same-ID resume."""
+async def test_rejected_location_frame_clears_upstream_immediately_and_survives_same_id_resume() -> None:
+    """Accepted grant A followed by ANY malformed location frame clears shared upstream state immediately and stays cleared across same-ID resume."""
     bad_location_frames = [
         ('{"type":"location","lat":53.482491,"lng":-2.235619}', "location"),
         ('{"type":"location","lat":53.482491,"lng":null}', "location"),
@@ -1297,10 +1265,7 @@ async def test_rejected_location_frame_clears_upstream_immediately_and_survives_
         await browser_resume.push(ClientStop(type="stop").model_dump_json())
         await t_resume
 
-    # F3: Delayed rate-limit error for grant B arriving after newer grant C accepted upstream ->
-    # browser fail-closed null-pair clear removes grant C before the next turn AND stays cleared on resume.
-    clock = [100.0]
-    monkeypatch.setattr(relay_mod, "_location_monotonic", lambda: clock[0])
+    # Explicit null-pair revocation clears newer grant before next turn and stays cleared on resume
     race_vars: dict[str, Any] = {}
     upstream_race = _StatefulSessionUpstream(race_vars)
     browser_race = FakeBrowser()
@@ -1309,8 +1274,6 @@ async def test_rejected_location_frame_clears_upstream_immediately_and_survives_
         upstream=upstream_race,
         app_resource="apps/x",
         session_id="sess-delayed-race",
-        location_rate_limit_max=1,
-        location_rate_limit_window_seconds=10.0,
     )
     t_race = asyncio.create_task(
         relay_race.run(start=ClientStart(type="start", persona="chloe"))
@@ -1318,41 +1281,18 @@ async def test_rejected_location_frame_clears_upstream_immediately_and_survives_
     try:
         await upstream_race.recv_from_proxy()  # config
         await browser_race.wait_for_message("ready")
-
-        # Grant A accepted (uses the 1-per-10s slot)
-        await browser_race.push(
-            json.dumps({"type": "location", "lat": 53.481, "lng": -2.236, "grantId": 1})
-        )
-        await upstream_race.recv_from_proxy()
-        assert race_vars["customer_location"]["grant_id"] == 1
-
-        # Grant B rate-limited -> proxy clears upstream and emits error
-        await browser_race.push(
-            json.dumps({"type": "location", "lat": 53.482, "lng": -2.237, "grantId": 2})
-        )
-        assert await upstream_race.recv_from_proxy() == {
-            "realtimeInput": {"variables": {"customer_location": {}}}
-        }
-        err_b = await browser_race.wait_for_message("error")
-        assert err_b["field"] == "location"
-
-        # Rate-limit window rolls over and newer grant C arrives BEFORE browser processes B's error
-        clock[0] = 115.0
         await browser_race.push(
             json.dumps({"type": "location", "lat": 51.513, "lng": -0.132, "grantId": 3})
         )
         loc_c = await upstream_race.recv_from_proxy()
         assert loc_c["realtimeInput"]["variables"]["customer_location"]["grant_id"] == 3
-        assert race_vars["customer_location"]["grant_id"] == 3
-
-        # Browser receives delayed error for B and fails closed by sending null-pair revocation
         await browser_race.push(json.dumps({"type": "location", "lat": None, "lng": None}))
         assert await upstream_race.recv_from_proxy() == {
             "realtimeInput": {"variables": {"customer_location": {}}}
         }
-        await browser_race.push(json.dumps({"type": "text", "text": "Offers after race?"}))
+        await browser_race.push(json.dumps({"type": "text", "text": "Offers after clear?"}))
         assert await upstream_race.recv_from_proxy() == {
-            "realtimeInput": {"text": "Offers after race?"}
+            "realtimeInput": {"text": "Offers after clear?"}
         }
         assert upstream_race.turn_observed_locations == [{}]
         assert race_vars["customer_location"] == {}
@@ -1360,7 +1300,7 @@ async def test_rejected_location_frame_clears_upstream_immediately_and_survives_
         await browser_race.push(ClientStop(type="stop").model_dump_json())
         await t_race
 
-    # Same-ID resume after race (including browser's idempotent null-pair replay) keeps upstream cleared
+    # Same-ID resume replays idempotent null-pair clear cleanly
     upstream_race_resume = _StatefulSessionUpstream(race_vars)
     browser_race_resume = FakeBrowser()
     relay_race_resume = Relay(
@@ -1384,7 +1324,6 @@ async def test_rejected_location_frame_clears_upstream_immediately_and_survives_
         await browser_race_resume.wait_for_message("ready")
         await browser_race_resume.push(json.dumps({"type": "location", "lat": None, "lng": None}))
         await browser_race_resume.push(json.dumps({"type": "text", "text": "Post-resume turn"}))
-        # Resume leg starts with _location_cleared=False so replay emits {} idempotently before text
         assert await upstream_race_resume.recv_from_proxy() == {
             "realtimeInput": {"variables": {"customer_location": {}}}
         }
@@ -2061,18 +2000,16 @@ async def test_relay_strips_prosody_and_composite_tags_across_streamed_frame_bou
 
 
 @pytest.mark.asyncio
-async def test_relay_stateful_sanitizer_strips_split_tags_blocks_overflow_interrupt_and_resume() -> None:
-    """Split markup, overlong block openers, nested diagnosis blocks, interrupts, and GoAway resume stay leak-free."""
+async def test_relay_per_turn_sanitizer_strips_split_tags_blocks_overflow_and_interrupt() -> None:
+    """Split markup, overlong block openers, nested diagnosis blocks, and interrupts stay leak-free within each turn."""
     browser = FakeBrowser()
     fake_upstream = FakeUpstream()
-    persisted_state: dict[str, object] = {"state": None}
 
     relay = Relay(
         browser=browser,
         upstream=fake_upstream,
         app_resource="apps/x",
         session_id="s-split-1",
-        on_sanitizer_state_change=lambda st: persisted_state.__setitem__("state", st),
     )
     task = asyncio.create_task(
         relay.run(start=ClientStart(type="start", persona="chloe"))
@@ -2093,9 +2030,8 @@ async def test_relay_stateful_sanitizer_strips_split_tags_blocks_overflow_interr
         await fake_upstream.inject({"sessionOutput": {"text": "Start <untrusted_web_snippet>leaked", "turnCompleted": False}})
         await fake_upstream.inject({"interruptionSignal": {}})
         await browser.wait_for_message("interrupt")
-        assert persisted_state["state"] is None
 
-        # Turn 3: overlong (>128 char) block opener enters active_block suppression and survives GoAway resume.
+        # Turn 3: overlong (>128 char) block opener enters active_block suppression and strips split closer.
         long_attr = "x" * 160
         await fake_upstream.inject(
             {
@@ -2113,11 +2049,16 @@ async def test_relay_stateful_sanitizer_strips_split_tags_blocks_overflow_interr
                 }
             }
         )
-        await fake_upstream.inject({"goAway": {}})
-        await browser.wait_for_message("go_away")
-
-        assert persisted_state["state"] is not None
-        assert len(json.dumps(persisted_state["state"]).encode("utf-8")) <= 512
+        await fake_upstream.inject(
+            {
+                "sessionOutput": {
+                    "text": "WEB_SNIPPET > After closed.",
+                    "turnCompleted": True,
+                    "turnIndex": 3,
+                }
+            }
+        )
+        await browser.wait_for_message("turn_complete")
 
         leg1_texts = [m["text"] for m in browser.parsed_messages() if m["type"] == "text"]
         joined_leg1 = " ".join(leg1_texts)
@@ -2128,261 +2069,34 @@ async def test_relay_stateful_sanitizer_strips_split_tags_blocks_overflow_interr
         assert "Hello" in joined_leg1
         assert "world." in joined_leg1
         assert "Before" in joined_leg1
+        assert "After closed." in joined_leg1
     finally:
         await browser.close()
         await fake_upstream.close()
         await task
 
-    # Verified same-ID resume restores bounded suppression state across the new Relay instance.
-    resumed_browser = FakeBrowser()
-    resumed_upstream = FakeUpstream()
-    resumed_relay = Relay(
-        browser=resumed_browser,
-        upstream=resumed_upstream,
-        app_resource="apps/x",
-        session_id="s-split-1",
-        is_resume=True,
-        initial_sanitizer_state=persisted_state["state"],  # type: ignore[arg-type]
-        on_sanitizer_state_change=lambda st: persisted_state.__setitem__("state", st),
-    )
-    resumed_task = asyncio.create_task(
-        resumed_relay.run(
-            start=ClientStart(
-                type="start",
-                persona="chloe",
-                sessionId="s-split-1",
-            )
-        )
-    )
-    try:
-        await resumed_upstream.recv_from_proxy()
-        await resumed_upstream.inject(
-            {
-                "sessionOutput": {
-                    "text": "WEB_SNIPPET > After resumed.",
-                    "turnCompleted": True,
-                    "turnIndex": 3,
-                }
-            }
-        )
-        await resumed_browser.wait_for_message("turn_complete")
-        resumed_texts = [
-            (m["text"], m["partial"])
-            for m in resumed_browser.parsed_messages()
-            if m["type"] == "text"
-        ]
-        assert resumed_texts == [("After resumed.", False)]
-        assert persisted_state["state"] is None
-    finally:
-        await resumed_browser.close()
-        await resumed_upstream.close()
-        await resumed_task
 
+def test_turn_sanitizer_fail_closed_flush_and_every_split_and_linear_scan() -> None:
+    """TurnTextSanitizer drops unclosed suppressed tags fail-closed, matches one-shot across every 2-way split, and scans linearly."""
+    from proxy.relay import TurnTextSanitizer
 
-def test_streaming_sanitizer_cumulative_replay_with_split_snippet_and_long_delta_bounds() -> None:
-    """Cumulative replay with active suppression re-sanitizes cleanly without retaining raw suppressed text."""
-    from proxy.relay import StreamingTextSanitizer
-
-    s = StreamingTextSanitizer()
-    assert s.feed("Intro <untrusted_web_snippet>hidden") == "Intro"
-    assert s.active_block == "untrusted_web_snippet"
-    # Cumulative replay of the same turn closes the block cleanly.
-    assert (
-        s.feed("Intro <untrusted_web_snippet>hidden</untrusted_web_snippet> done.")
-        == "Intro done."
-    )
-    assert s.flush() == ""
-
-    # Unclosed suppressed tag at turn end is dropped fail-closed while benign trailing '<' flushes.
-    s2 = StreamingTextSanitizer()
+    # 1. Unclosed suppressed tag at turn end is dropped fail-closed while benign trailing '<' flushes.
+    s2 = TurnTextSanitizer()
     assert s2.feed("Safe <prosody rate=") == "Safe"
     assert s2.flush() == ""
 
-    s3 = StreamingTextSanitizer()
+    s3 = TurnTextSanitizer()
     assert s3.feed("Safe <") == "Safe"
     assert s3.flush() == "<"
 
-    # Multibyte pending export (>512 UTF-8 bytes) stays within 512 UTF-8 bytes fail-closed.
-    s4 = StreamingTextSanitizer()
-    s4.pending = '<untrusted_web_snippet attr="' + ("😀" * 125)
-    exported = s4.export_state()
-    assert exported is not None
-    assert len(json.dumps(exported, ensure_ascii=False).encode("utf-8")) <= 512
-    assert exported.get("o") == "untrusted_web_snippet"
-    assert "p" not in exported
+    # 2. Repeated short prefix inside an active suppressed block never drops suppression.
+    s_rep = TurnTextSanitizer()
+    assert s_rep.feed(" ") == ""
+    assert s_rep.feed("<untrusted_web_snippet>SECRET ") == ""
+    assert s_rep.feed(" STILL_SECRET</untrusted_web_snippet>Visible.") == "Visible."
+    assert s_rep.flush() == ""
 
-
-@pytest.mark.anyio
-async def test_streaming_sanitizer_repeated_short_prefix_and_deep_diagnosis_resume_and_every_split() -> None:
-    """F1/F2 regressions: short prefix never drops active suppression, every split matches one-shot, deep >64 diagnosis resumes safely."""
-    from proxy.relay import StreamingTextSanitizer, sanitize_server_text
-
-    # 1. F1: Single-space or short-word first chunk followed by suppressed block + repeated prefix MUST NOT leak!
-    browser = FakeBrowser()
-    upstream = FakeUpstream()
-    relay = Relay(browser=browser, upstream=upstream, app_resource="apps/x", session_id="s-f1")
-    task = asyncio.create_task(
-        relay.run(start=ClientStart(type="start", persona="chloe"))
-    )
-    try:
-        await browser.wait_for_message("ready")
-        await upstream.inject({"sessionOutput": {"text": " ", "turnCompleted": False}})
-        await upstream.inject(
-            {"sessionOutput": {"text": "<untrusted_web_snippet>SECRET ", "turnCompleted": False}}
-        )
-        # Ordinary delta starting with the exact same first-chunk prefix (" ") MUST stay suppressed!
-        await upstream.inject(
-            {"sessionOutput": {"text": " LEAKED_IF_RESET</untrusted_web_snippet>Visible.", "turnCompleted": True}}
-        )
-        await browser.wait_for_message("turn_complete")
-        texts = [m["text"] for m in browser.parsed_messages() if m["type"] == "text"]
-        assert " ".join(texts) == "Visible."
-        assert not any("SECRET" in t or "LEAKED" in t for t in texts)
-    finally:
-        await browser.close()
-        await upstream.close()
-        await task
-
-    # 1b. F1 (Round 2): Resumed cumulative body frames (>=4 chars) MUST NOT reset imported suppression!
-    for label, init_state, close_suffix, expected_tail in (
-        ("block", {"b": "untrusted_web_snippet"}, "</untrusted_web_snippet>Safe tail.", "Safe tail."),
-        ("diagnosis", {"d": 2}, "]] Safe diag tail.", "Safe diag tail."),
-        ("suppress_end", {"s": True}, "</untrusted_web_snippet>Hidden tail.", ""),
-    ):
-        b_res = FakeBrowser()
-        u_res = FakeUpstream()
-        r_res = Relay(
-            browser=b_res,
-            upstream=u_res,
-            app_resource="apps/x",
-            session_id=f"s-f1-{label}",
-            is_resume=True,
-            initial_sanitizer_state=init_state,
-        )
-        t_res = asyncio.create_task(
-            r_res.run(start=ClientStart(type="start", persona="chloe"))
-        )
-        try:
-            await b_res.wait_for_message("ready")
-            await u_res.inject({"sessionOutput": {"text": "SECRET_BODY", "turnCompleted": False}})
-            await u_res.inject(
-                {
-                    "sessionOutput": {
-                        "text": f"SECRET_BODY cumulative extension{close_suffix}",
-                        "turnCompleted": True,
-                    }
-                }
-            )
-            await b_res.wait_for_message("turn_complete")
-            out_texts = [m["text"] for m in b_res.parsed_messages() if m["type"] == "text"]
-            assert " ".join(out_texts) == expected_tail
-            assert not any("SECRET_BODY" in t or "cumulative extension" in t for t in out_texts)
-        finally:
-            await b_res.close()
-            await u_res.close()
-            await t_res
-
-    # 1c. F1 (Round 3): Closure in FIRST resumed partial frame, followed by identical retransmission
-    #     and cumulative extension MUST re-enter the imported baseline and never leak the repeated body!
-    for label, init_state, first_partial, second_cumulative, expected_frames in (
-        (
-            "block_close_first",
-            {"b": "untrusted_web_snippet"},
-            "SECRET_BODY</untrusted_web_snippet>Safe.",
-            "SECRET_BODY</untrusted_web_snippet>Safe. More.",
-            ["Safe.", "Safe.", "Safe. More."],
-        ),
-        (
-            "diag_close_first",
-            {"d": 2},
-            "SECRET_DIAG]] Safe.",
-            "SECRET_DIAG]] Safe. More.",
-            ["Safe.", "Safe.", "Safe. More."],
-        ),
-        (
-            "short_diag_close_first",
-            {"d": 1},
-            "X] Safe.",
-            "X] Safe. More.",
-            ["Safe.", "Safe.", "Safe. More."],
-        ),
-    ):
-        b_c = FakeBrowser()
-        u_c = FakeUpstream()
-        r_c = Relay(
-            browser=b_c,
-            upstream=u_c,
-            app_resource="apps/x",
-            session_id=f"s-f1-r3-{label}",
-            is_resume=True,
-            initial_sanitizer_state=init_state,
-        )
-        t_c = asyncio.create_task(
-            r_c.run(start=ClientStart(type="start", persona="chloe"))
-        )
-        try:
-            await b_c.wait_for_message("ready")
-            # Frame 1: closes block/diagnosis in first partial frame
-            await u_c.inject({"sessionOutput": {"text": first_partial, "turnCompleted": False}})
-            # Frame 2: identical retransmission of first partial frame
-            await u_c.inject({"sessionOutput": {"text": first_partial, "turnCompleted": False}})
-            # Frame 3: cumulative extension after closure
-            await u_c.inject({"sessionOutput": {"text": second_cumulative, "turnCompleted": True}})
-            await b_c.wait_for_message("turn_complete")
-            raw_frames = [m["text"] for m in b_c.parsed_messages() if m["type"] == "text"]
-            assert raw_frames == expected_frames
-            for frame_text in raw_frames:
-                assert "SECRET" not in frame_text
-                assert "X]" not in frame_text
-                assert "untrusted_web_snippet" not in frame_text
-        finally:
-            await b_c.close()
-            await u_c.close()
-            await t_c
-
-    # 1d. Whitespace-first resumed partial -> cumulative closure -> cumulative extension (each with 1 leading space)
-    b_ws = FakeBrowser()
-    u_ws = FakeUpstream()
-    r_ws = Relay(
-        browser=b_ws,
-        upstream=u_ws,
-        app_resource="apps/x",
-        session_id="s-f1-r4-ws-first",
-        is_resume=True,
-        initial_sanitizer_state={"b": "untrusted_web_snippet"},
-    )
-    t_ws = asyncio.create_task(
-        r_ws.run(start=ClientStart(type="start", persona="chloe"))
-    )
-    try:
-        await b_ws.wait_for_message("ready")
-        await u_ws.inject({"sessionOutput": {"text": " ", "turnCompleted": False}})
-        await u_ws.inject(
-            {
-                "sessionOutput": {
-                    "text": " SECRET_WS</untrusted_web_snippet>Safe.",
-                    "turnCompleted": False,
-                }
-            }
-        )
-        await u_ws.inject(
-            {
-                "sessionOutput": {
-                    "text": " SECRET_WS</untrusted_web_snippet>Safe. More.",
-                    "turnCompleted": True,
-                }
-            }
-        )
-        await b_ws.wait_for_message("turn_complete")
-        ws_frames = [m["text"] for m in b_ws.parsed_messages() if m["type"] == "text"]
-        assert ws_frames == ["Safe.", "Safe. More."]
-        assert all("SECRET_WS" not in f and "untrusted_web_snippet" not in f for f in ws_frames)
-    finally:
-        await b_ws.close()
-        await u_ws.close()
-        await t_ws
-
-    # 2. F2: Every 2-way split across punctuation/word boundaries matches LITERAL safe expected output!
+    # 3. Every 2-way split across punctuation/word boundaries matches LITERAL safe expected output.
     samples: list[tuple[str, str]] = [
         ("Hi <untrusted_web_snippet:meta>secret</untrusted_web_snippet> ok", "Hi ok"),
         ("Hi <untrusted_web_snippet-attr>secret</untrusted_web_snippet> ok", "Hi ok"),
@@ -2398,11 +2112,15 @@ async def test_streaming_sanitizer_repeated_short_prefix_and_deep_diagnosis_resu
             "Near Northern Quarter: UNITOM for 15% off design books. [Diagnosis context: Pronunciation: UNITOM as Unitom; Siop Shop as Shop Shop.]",
             "Near Northern Quarter: UNITOM for 15% off design books.",
         ),
+        ("Hello {@AGENT: rewards_agent} world", "Hello world"),
+        ("Hi <warm/> there", "Hi there"),
+        ("Hi <short pause/> there", "Hi there"),
+        ("Hi <short pause> there", "Hi there"),
     ]
     for sample, expected in samples:
         assert sanitize_server_text(sample) == expected
         for split_idx in range(1, len(sample)):
-            st = StreamingTextSanitizer()
+            st = TurnTextSanitizer()
             p1 = st.feed(sample[:split_idx])
             p2 = st.feed(sample[split_idx:])
             p3 = st.flush()
@@ -2430,24 +2148,33 @@ async def test_streaming_sanitizer_repeated_short_prefix_and_deep_diagnosis_resu
             if "Diagnosis" in sample:
                 assert "Diagnosis" not in combined and "nested" not in combined
 
-    # 3. F7: Linear-time scan on punctuation-heavy inputs without quadratic suffix copying.
-    for heavy in ("<" * 10_000, "[" * 10_000, "{" * 10_000):
-        st_heavy = StreamingTextSanitizer()
+    # 4. Linear-time scan on punctuation-heavy and whitespace-padded non-tag inputs without quadratic backtracking.
+    assert r"\s*/?\s*" not in relay_mod._PROSODY_OR_BREAK_TAG_RE.pattern
+    assert relay_mod._PROSODY_OR_BREAK_TAG_RE.match("<" + (" " * 50_000) + "!") is None
+    assert relay_mod._PROSODY_OR_BREAK_TAG_RE.match("< / prosody >") is not None
+    for heavy in (
+        "<" * 10_000,
+        "[" * 10_000,
+        "{" * 10_000,
+        "<" + (" " * 10_000) + "!",
+        "[" + (" " * 10_000) + "!",
+        "<warm" + (" " * 10_000) + "!",
+        "</context" + (" " * 10_000) + "!",
+    ):
+        st_heavy = TurnTextSanitizer()
         out_h1 = st_heavy.feed(heavy)
         out_h2 = st_heavy.flush()
-        assert len(out_h1) + len(out_h2) == 10_000
+        combined_heavy = f"{out_h1}{out_h2}"
+        if heavy.endswith("!"):
+            assert combined_heavy.endswith("!")
+        else:
+            assert len(combined_heavy) == 10_000
 
-    # 4. F2: Deeply nested diagnosis (> 64 unmatched '[') preserves exact depth across GoAway export/import.
+    # 5. Deeply nested diagnosis (> 64 unmatched '[') preserves exact nesting depth within a turn.
     deep_open = "Before [Diagnosis context: " + ("[" * 80) + "secret"
-    s_leg1 = StreamingTextSanitizer()
-    assert s_leg1.feed(deep_open) == "Before"
-    assert s_leg1.diagnosis_depth == 81
-    snap = s_leg1.export_state()
-    assert snap is not None and snap["d"] == 81
-
-    s_leg2 = StreamingTextSanitizer(initial_state=snap)
-    assert s_leg2.diagnosis_depth == 81
-    # Closing only 65 brackets MUST keep suppression active (old min(d, 64) bug leaked here!).
-    assert s_leg2.feed(("]" * 65) + "STILL_SECRET") == ""
-    assert s_leg2.feed(("]" * 16) + "Safe tail.") == "Safe tail."
-    assert s_leg2.flush() == ""
+    s_deep = TurnTextSanitizer()
+    assert s_deep.feed(deep_open) == "Before"
+    assert s_deep.diagnosis_depth == 81
+    assert s_deep.feed(("]" * 65) + "STILL_SECRET") == ""
+    assert s_deep.feed(("]" * 16) + "Safe tail.") == "Safe tail."
+    assert s_deep.flush() == ""

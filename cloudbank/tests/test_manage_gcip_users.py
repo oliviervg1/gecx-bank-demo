@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import base64
 import io
 import json
@@ -1273,27 +1272,14 @@ def test_forbidden_private_argv_symlink_write_redirect_3xx_and_credential_redact
 
 
 def test_cross_step_validator_parity_with_proxy_iap() -> None:
-    """Verify gcip_common regexes and email/domain/provider rules match cloudbank/proxy/src/proxy/iap.py."""
-    proxy_iap_path = CLOUDBANK_ROOT / "proxy" / "src" / "proxy" / "iap.py"
-    tree = ast.parse(proxy_iap_path.read_text(encoding="utf-8"))
-    extracted_patterns: dict[str, str] = {}
-    for node in tree.body:
-        if (
-            isinstance(node, ast.Assign)
-            and len(node.targets) == 1
-            and isinstance(node.targets[0], ast.Name)
-            and node.targets[0].id in ("_LOCAL_PART_RE", "_DOMAIN_RE", "_GCIP_TENANT_ID_RE", "_GCP_PROJECT_ID_RE")
-            and isinstance(node.value, ast.Call)
-            and len(node.value.args) == 1
-            and isinstance(node.value.args[0], ast.Constant)
-            and isinstance(node.value.args[0].value, str)
-        ):
-            extracted_patterns[node.targets[0].id] = node.value.args[0].value
+    """Verify gcip_common reuses the single-source proxy.gcip_validators module."""
+    from proxy import gcip_validators
 
-    assert extracted_patterns["_LOCAL_PART_RE"] == gcip_common._LOCAL_PART_RE.pattern
-    assert extracted_patterns["_DOMAIN_RE"] == gcip_common._DOMAIN_RE.pattern
-    assert extracted_patterns["_GCIP_TENANT_ID_RE"] == gcip_common._TENANT_ID_RE.pattern
-    assert extracted_patterns["_GCP_PROJECT_ID_RE"] == gcip_common._GCP_PROJECT_ID_RE.pattern
+    assert gcip_common.is_valid_email is gcip_validators.is_valid_email
+    assert gcip_common.is_valid_domain is gcip_validators.is_valid_domain
+    assert gcip_common.ALLOWED_GCIP_PROVIDERS is gcip_validators.ALLOWED_GCIP_PROVIDERS
+    assert gcip_common._TENANT_ID_RE is gcip_validators.GCIP_TENANT_ID_RE
+    assert gcip_common._GCP_PROJECT_ID_RE is gcip_validators.GCP_PROJECT_ID_RE
 
     for email in (
         "alice@example.com",

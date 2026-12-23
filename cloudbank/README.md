@@ -118,7 +118,6 @@ flowchart LR
     Personas --> SyncShared["scripts/sync_shared.py"]
     Personas --> WebData["web/src/data/fixture.ts"]
     Schema1["shared/customer_snapshot.schema.json"] --> PyTest["tests/test_bundle_integrity.py"]
-    Schema1 --> ProxySeed
     Schema1 --> WebTest["web/src/__tests__/fixtureConformance.test.ts"]
     Schema2["shared/ui_view_state.schema.json"] --> ProxyRelay["proxy/src/proxy/relay.py"]
     Schema2 --> PyCtrl["tests/test_controllers.py"]

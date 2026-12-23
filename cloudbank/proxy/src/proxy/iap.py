@@ -39,7 +39,7 @@ import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from google.auth import exceptions as google_exceptions
@@ -48,6 +48,16 @@ from google.auth.transport.requests import Request
 from starlette.types import Scope
 
 from .auth import _TimedRequest
+from .gcip_validators import (
+    ALLOWED_GCIP_PROVIDERS,
+    GCIP_TENANT_ID_RE,
+    GCP_PROJECT_ID_RE,
+    MAX_DOMAIN_LENGTH,
+    MAX_EMAIL_LENGTH,
+    MAX_EMAIL_LOCAL_LENGTH,
+    is_valid_domain,
+    is_valid_email,
+)
 
 log = logging.getLogger("proxy.iap")
 
@@ -68,7 +78,6 @@ DEFAULT_CERT_REFRESH_MIN_INTERVAL_SECONDS = 30.0
 DEFAULT_MAX_CERT_STALE_SECONDS = 86400.0
 
 IapAuthMode = Literal["iam", "gcip"]
-ALLOWED_GCIP_PROVIDERS: frozenset[str] = frozenset({"password", "google.com"})
 GCIP_ENV_VARS: tuple[str, ...] = (
     "PROXY_IAP_GCIP_PROJECT_ID",
     "PROXY_IAP_GCIP_TENANT_ID",
@@ -81,41 +90,16 @@ GCIP_ENV_VARS: tuple[str, ...] = (
 _IAP_AUDIENCE_RE = re.compile(
     r"\A/projects/[0-9]+/locations/[a-z0-9-]+/services/[a-z0-9-]+\Z"
 )
-_GCP_PROJECT_ID_RE = re.compile(
-    r"\A(?:[a-z0-9.-]+:)?[a-z][a-z0-9-]{4,28}[a-z0-9]\Z"
-)
-_GCIP_TENANT_ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
-_LOCAL_PART_RE = re.compile(
-    r"\A[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*\Z"
-)
-_DOMAIN_RE = re.compile(
-    r"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+\Z"
-)
-MAX_EMAIL_LENGTH = 254
-MAX_EMAIL_LOCAL_LENGTH = 64
-MAX_DOMAIN_LENGTH = 253
 
-
-def is_valid_domain(value: str) -> bool:
-    """Validate a bounded bare DNS domain name (no wildcards or leading/trailing dots)."""
-    if not value or len(value) > MAX_DOMAIN_LENGTH or "*" in value or "@" in value:
-        return False
-    return bool(_DOMAIN_RE.fullmatch(value))
-
-
-def is_valid_email(value: str) -> bool:
-    """Validate a bounded dot-atom email address (no leading/trailing/consecutive dots)."""
-    if not value or len(value) > MAX_EMAIL_LENGTH or "*" in value:
-        return False
-    if value.count("@") != 1:
-        return False
-    local, domain = value.split("@", 1)
-    if not local or len(local) > MAX_EMAIL_LOCAL_LENGTH:
-        return False
-    if not _LOCAL_PART_RE.fullmatch(local):
-        return False
-    return is_valid_domain(domain)
+__all__ = [
+    "ALLOWED_GCIP_PROVIDERS",
+    "GCIP_ENV_VARS",
+    "MAX_DOMAIN_LENGTH",
+    "MAX_EMAIL_LENGTH",
+    "MAX_EMAIL_LOCAL_LENGTH",
+    "is_valid_domain",
+    "is_valid_email",
+]
 
 
 class IapAuthError(Exception):
@@ -143,15 +127,15 @@ class IapGcipPolicy:
 
     project_id: str
     tenant_id: str
-    allowed_emails: frozenset[str] = frozenset()
-    allowed_domains: frozenset[str] = frozenset()
-    denied_emails: frozenset[str] = frozenset()
+    allowed_emails: frozenset[str] = field(default=frozenset(), repr=False)
+    allowed_domains: frozenset[str] = field(default=frozenset(), repr=False)
+    denied_emails: frozenset[str] = field(default=frozenset(), repr=False)
     allowed_providers: frozenset[str] = ALLOWED_GCIP_PROVIDERS
 
     def __post_init__(self) -> None:
-        if not _GCP_PROJECT_ID_RE.fullmatch(self.project_id):
+        if not GCP_PROJECT_ID_RE.fullmatch(self.project_id):
             raise ValueError("Invalid PROXY_IAP_GCIP_PROJECT_ID")
-        if not _GCIP_TENANT_ID_RE.fullmatch(self.tenant_id):
+        if not GCIP_TENANT_ID_RE.fullmatch(self.tenant_id):
             raise ValueError("Invalid PROXY_IAP_GCIP_TENANT_ID")
         if not (self.allowed_emails or self.allowed_domains):
             raise ValueError(
@@ -208,59 +192,31 @@ def parse_iap_auth_mode(raw: str | None) -> IapAuthMode:
     raise ValueError("Invalid PROXY_IAP_AUTH_MODE; expected 'iam' or 'gcip'")
 
 
-def _parse_email_csv(raw: str | None, env_name: str) -> frozenset[str]:
-    """Parse a comma-separated list of normalized email addresses."""
-    if raw is None or raw == "":
-        return frozenset()
-    if "\r" in raw or "\n" in raw:
-        raise ValueError(f"{env_name} must not contain control characters")
-    parsed: set[str] = set()
-    for part in raw.split(","):
-        candidate = part.strip().lower()
-        if not is_valid_email(candidate):
-            raise ValueError(f"Invalid email entry in {env_name}")
-        parsed.add(candidate)
-    return frozenset(parsed)
-
-
-def _parse_domain_csv(raw: str | None, env_name: str) -> frozenset[str]:
-    """Parse a comma-separated list of normalized bare DNS domain names."""
-    if raw is None or raw == "":
-        return frozenset()
-    if "\r" in raw or "\n" in raw:
-        raise ValueError(f"{env_name} must not contain control characters")
-    parsed: set[str] = set()
-    for part in raw.split(","):
-        candidate = part.strip().lower()
-        if not is_valid_domain(candidate):
-            raise ValueError(f"Invalid domain entry in {env_name}")
-        parsed.add(candidate)
-    return frozenset(parsed)
-
-
-def _parse_provider_csv(raw: str | None) -> frozenset[str]:
-    """Parse allowed Identity Platform sign-in providers.
-
-    Defaults to all supported providers only when the variable is omitted
-    (`None`). An explicitly set empty or whitespace-only value fails closed.
-    """
+def _parse_csv_set(
+    raw: str | None,
+    env_name: str,
+    *,
+    validator: Callable[[str], bool],
+    error_msg: str,
+    default: frozenset[str] = frozenset(),
+    reject_explicit_empty: bool = False,
+) -> frozenset[str]:
+    """Parse and validate a lowercase comma-separated env var into a frozenset."""
     if raw is None:
-        return ALLOWED_GCIP_PROVIDERS
+        return default
     if "\r" in raw or "\n" in raw:
-        raise ValueError(
-            "PROXY_IAP_ALLOWED_PROVIDERS must not contain control characters"
-        )
-    if not raw.strip():
-        raise ValueError(
-            "PROXY_IAP_ALLOWED_PROVIDERS must not be empty when explicitly set"
-        )
+        raise ValueError(f"{env_name} must not contain control characters")
+    if raw == "":
+        if reject_explicit_empty:
+            raise ValueError(f"{env_name} must not be empty when explicitly set")
+        return default
+    if reject_explicit_empty and not raw.strip():
+        raise ValueError(f"{env_name} must not be empty when explicitly set")
     parsed: set[str] = set()
     for part in raw.split(","):
         candidate = part.strip().lower()
-        if not candidate or candidate not in ALLOWED_GCIP_PROVIDERS:
-            raise ValueError(
-                "Invalid PROXY_IAP_ALLOWED_PROVIDERS entry; expected 'password' or 'google.com'"
-            )
+        if not candidate or not validator(candidate):
+            raise ValueError(error_msg)
         parsed.add(candidate)
     return frozenset(parsed)
 
@@ -299,16 +255,34 @@ def parse_gcip_policy_from_env(
 
     project_id = raw_project.strip()
     tenant_id = raw_tenant.strip()
-    allowed_emails = _parse_email_csv(
-        env.get("PROXY_IAP_ALLOWED_EMAILS"), "PROXY_IAP_ALLOWED_EMAILS"
+    allowed_emails = _parse_csv_set(
+        env.get("PROXY_IAP_ALLOWED_EMAILS"),
+        "PROXY_IAP_ALLOWED_EMAILS",
+        validator=is_valid_email,
+        error_msg="Invalid email entry in PROXY_IAP_ALLOWED_EMAILS",
     )
-    allowed_domains = _parse_domain_csv(
-        env.get("PROXY_IAP_ALLOWED_DOMAINS"), "PROXY_IAP_ALLOWED_DOMAINS"
+    allowed_domains = _parse_csv_set(
+        env.get("PROXY_IAP_ALLOWED_DOMAINS"),
+        "PROXY_IAP_ALLOWED_DOMAINS",
+        validator=is_valid_domain,
+        error_msg="Invalid domain entry in PROXY_IAP_ALLOWED_DOMAINS",
     )
-    denied_emails = _parse_email_csv(
-        env.get("PROXY_IAP_DENIED_EMAILS"), "PROXY_IAP_DENIED_EMAILS"
+    denied_emails = _parse_csv_set(
+        env.get("PROXY_IAP_DENIED_EMAILS"),
+        "PROXY_IAP_DENIED_EMAILS",
+        validator=is_valid_email,
+        error_msg="Invalid email entry in PROXY_IAP_DENIED_EMAILS",
     )
-    allowed_providers = _parse_provider_csv(env.get("PROXY_IAP_ALLOWED_PROVIDERS"))
+    allowed_providers = _parse_csv_set(
+        env.get("PROXY_IAP_ALLOWED_PROVIDERS"),
+        "PROXY_IAP_ALLOWED_PROVIDERS",
+        validator=lambda v: v in ALLOWED_GCIP_PROVIDERS,
+        error_msg=(
+            "Invalid PROXY_IAP_ALLOWED_PROVIDERS entry; expected 'password' or 'google.com'"
+        ),
+        default=ALLOWED_GCIP_PROVIDERS,
+        reject_explicit_empty=True,
+    )
 
     policy = IapGcipPolicy(
         project_id=project_id,

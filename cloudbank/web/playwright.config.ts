@@ -39,7 +39,7 @@ export default defineConfig({
       reuseExistingServer: false,
       timeout: 30_000,
       // run_isolated.mjs strips ambient PROXY_* vars (including PROXY_MAPS_STATIC_* so E2E stays
-      // on the offline SVG fallback map) and maps PROXY_STATIC_DIR via --from-env.
+      // on the coordinate-free stop summary card) and maps PROXY_STATIC_DIR via --from-env.
       env: {
         CLOUDBANK_E2E_PROXY_PORT: String(proxyPort),
         CLOUDBANK_E2E_STATIC_DIR: distDir,

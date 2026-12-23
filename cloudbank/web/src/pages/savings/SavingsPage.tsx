@@ -12,8 +12,7 @@ export function SavingsPage() {
   const fixture = useFixture()
   const { demoDate } = usePersona()
   const {
-    extraMonthlyPence,
-    customTargetPence,
+    savings: { extraMonthlyPence, customTargetPence },
     setExtraMonthlyPence,
     setCustomTargetPence,
   } = useBankingViewState()

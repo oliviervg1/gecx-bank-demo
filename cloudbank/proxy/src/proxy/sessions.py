@@ -6,12 +6,11 @@ import collections
 import re
 import time
 import uuid
-from typing import Any
 
 from .config import (
+    DEFAULT_MAX_SESSIONS,
+    DEFAULT_MAX_SESSIONS_PER_USER,
     VariableValidationError,
-    max_concurrent_sessions,
-    max_sessions_per_user,
 )
 from .protocol import Persona
 
@@ -26,56 +25,71 @@ _SESSION_ID_RE = re.compile(
 class SessionRegistry:
     """App-scoped registry for WebSocket concurrency caps and verified session resume state."""
 
-    def __init__(self) -> None:
-        self._semaphore_limit = max_concurrent_sessions()
+    def __init__(
+        self,
+        *,
+        max_sessions: int = DEFAULT_MAX_SESSIONS,
+        max_sessions_per_user: int = DEFAULT_MAX_SESSIONS_PER_USER,
+    ) -> None:
+        self._semaphore_limit = max_sessions
+        self._max_sessions_per_user = max_sessions_per_user
         self._semaphore = asyncio.Semaphore(self._semaphore_limit)
         self.active_session_count = 0
         self.session_personas: collections.OrderedDict[
             str, tuple[Persona, str | None]
         ] = collections.OrderedDict()
         self.session_persona_timestamps: dict[str, float] = {}
-        # Bounded per-session streaming sanitizer state (<= 512 UTF-8 bytes), pruned with bindings.
-        self.session_sanitizer_states: dict[str, dict[str, Any]] = {}
-        # Active per-session attachment tokens so an older overlapping leg never overwrites a newer leg.
-        self.session_attachments: dict[str, object] = {}
         self.active_session_ids: dict[str, int] = {}
         self.active_user_sessions: dict[str, int] = {}
 
-    def reset(self) -> None:
-        """Clear all tracked bindings, active counts, and refresh the concurrency semaphore."""
+    def configure_limits(
+        self, *, max_sessions: int, max_sessions_per_user: int
+    ) -> None:
+        """Update concurrency caps at startup when no sessions are active."""
+        self._max_sessions_per_user = max_sessions_per_user
+        if self.active_session_count == 0 and max_sessions != self._semaphore_limit:
+            self._semaphore = asyncio.Semaphore(max_sessions)
+            self._semaphore_limit = max_sessions
+
+    def reset(
+        self,
+        *,
+        max_sessions: int | None = None,
+        max_sessions_per_user: int | None = None,
+    ) -> None:
+        """Clear all tracked bindings, active counts, and reset the concurrency semaphore."""
         self.session_personas.clear()
         self.session_persona_timestamps.clear()
-        self.session_sanitizer_states.clear()
-        self.session_attachments.clear()
         self.active_session_ids.clear()
         self.active_user_sessions.clear()
         self.active_session_count = 0
-        self.get_semaphore()
+        if max_sessions_per_user is not None:
+            self._max_sessions_per_user = max_sessions_per_user
+        if max_sessions is not None:
+            self._semaphore_limit = max_sessions
+        self._semaphore = asyncio.Semaphore(self._semaphore_limit)
 
-    def get_semaphore(self) -> asyncio.Semaphore:
-        desired = max_concurrent_sessions()
-        if self.active_session_count == 0 and desired != self._semaphore_limit:
-            self._semaphore = asyncio.Semaphore(desired)
-            self._semaphore_limit = desired
-        return self._semaphore
+    @property
+    def is_at_capacity(self) -> bool:
+        return self._semaphore.locked()
 
     async def try_acquire_slot(self, iap_sub: str | None) -> tuple[bool, str | None]:
         """Acquire global + per-user WebSocket session slots atomically before ws.accept()."""
-        sem = self.get_semaphore()
-        if sem.locked():
+        if self.is_at_capacity:
             return False, "global"
 
-        per_user_cap = max_sessions_per_user()
+        sem = self._semaphore
+
         if (
             iap_sub is not None
-            and self.active_user_sessions.get(iap_sub, 0) >= per_user_cap
+            and self.active_user_sessions.get(iap_sub, 0) >= self._max_sessions_per_user
         ):
             return False, "user"
 
         await sem.acquire()
         if (
             iap_sub is not None
-            and self.active_user_sessions.get(iap_sub, 0) >= max_sessions_per_user()
+            and self.active_user_sessions.get(iap_sub, 0) >= self._max_sessions_per_user
         ):
             sem.release()
             return False, "user"
@@ -114,8 +128,6 @@ class SessionRegistry:
         for sid in expired:
             self.session_personas.pop(sid, None)
             self.session_persona_timestamps.pop(sid, None)
-            self.session_sanitizer_states.pop(sid, None)
-            self.session_attachments.pop(sid, None)
 
     def validate_session_id_and_persona(
         self,
@@ -187,8 +199,6 @@ class SessionRegistry:
                 break
             self.session_personas.pop(evict_sid, None)
             self.session_persona_timestamps.pop(evict_sid, None)
-            self.session_sanitizer_states.pop(evict_sid, None)
-            self.session_attachments.pop(evict_sid, None)
 
     def mark_session_active(self, session_id: str) -> None:
         self.active_session_ids[session_id] = (
@@ -203,51 +213,3 @@ class SessionRegistry:
             self.active_session_ids[session_id] = remaining
         if session_id in self.session_personas:
             self.session_persona_timestamps[session_id] = time.monotonic()
-
-    def attach_leg(
-        self,
-        session_id: str,
-        persona: Persona,
-        *,
-        iap_sub: str | None,
-        is_resume: bool,
-    ) -> tuple[object, dict[str, Any] | None]:
-        """Register an active upstream leg and return its attachment token + resume sanitizer state."""
-        self.record_session_binding(session_id, persona, iap_sub=iap_sub)
-        self.mark_session_active(session_id)
-        attachment_token = object()
-        self.session_attachments[session_id] = attachment_token
-        initial_sanitizer_state = (
-            self.session_sanitizer_states.get(session_id) if is_resume else None
-        )
-        if not is_resume:
-            self.session_sanitizer_states.pop(session_id, None)
-        return attachment_token, initial_sanitizer_state
-
-    def update_sanitizer_state(
-        self,
-        session_id: str,
-        attachment_token: object,
-        state: dict[str, Any] | None,
-    ) -> None:
-        """Persist streaming sanitizer state only if this leg still owns the session attachment."""
-        if self.session_attachments.get(session_id) is not attachment_token:
-            return
-        if state is None:
-            self.session_sanitizer_states.pop(session_id, None)
-        elif session_id in self.session_personas:
-            self.session_sanitizer_states[session_id] = state
-
-    def detach_leg(
-        self,
-        session_id: str,
-        attachment_token: object,
-        *,
-        terminal_close: bool,
-    ) -> None:
-        """Release an active leg cleanly without clobbering a newer overlapping attachment."""
-        if self.session_attachments.get(session_id) is attachment_token:
-            if terminal_close:
-                self.session_sanitizer_states.pop(session_id, None)
-            self.session_attachments.pop(session_id, None)
-        self.mark_session_inactive(session_id)

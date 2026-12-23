@@ -3,11 +3,10 @@ import { render, screen, act, fireEvent } from '@testing-library/react'
 import { PageProvider, usePage, ALL_PAGES } from '../pages/PageProvider'
 
 function Probe() {
-  const { page, navigateTo, direction } = usePage()
+  const { page, navigateTo } = usePage()
   return (
     <div>
       <span data-testid="page">{page}</span>
-      <span data-testid="direction">{direction}</span>
       <button onClick={() => navigateTo('spending')}>spending</button>
       <button onClick={() => navigateTo('savings')}>savings</button>
       <button onClick={() => navigateTo('home')}>home</button>
@@ -28,25 +27,25 @@ describe('PageProvider', () => {
     ])
   })
 
-  it('defaults to home and tracks forward/back tab index transitions', () => {
+  it('defaults to home and navigates between valid pages while updating document.title', () => {
     render(
       <PageProvider>
         <Probe />
       </PageProvider>,
     )
     expect(screen.getByTestId('page').textContent).toBe('home')
-    expect(screen.getByTestId('direction').textContent).toBe('forward')
+    expect(document.title).toBe('Cloudbank — Home')
 
     act(() => {
       fireEvent.click(screen.getByText('savings'))
     })
     expect(screen.getByTestId('page').textContent).toBe('savings')
-    expect(screen.getByTestId('direction').textContent).toBe('forward')
+    expect(document.title).toBe('Cloudbank — Savings')
 
     act(() => {
       fireEvent.click(screen.getByText('home'))
     })
     expect(screen.getByTestId('page').textContent).toBe('home')
-    expect(screen.getByTestId('direction').textContent).toBe('back')
+    expect(document.title).toBe('Cloudbank — Home')
   })
 })

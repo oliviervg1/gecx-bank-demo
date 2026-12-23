@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   AlertCircle,
-  Keyboard,
   MicOff,
   PauseCircle,
   RefreshCw,
@@ -39,7 +38,7 @@ function resolveSpecialistLabel(activeAgentName: string, latestPage?: string): s
 
 function formatPausedDescription(expiredMessage: string | null, pushToTalk: boolean): string {
   const continueHint = pushToTalk
-    ? 'Hold or select the voice button above, or ask a question below to continue.'
+    ? 'Press and hold the voice button above, focus it and press Enter or Space twice, or ask a question below to continue.'
     : 'Select the voice button above or ask a question below to continue.'
   if (expiredMessage) {
     const normalized = expiredMessage.replace(/[.!?]+$/, '')
@@ -51,7 +50,9 @@ function formatPausedDescription(expiredMessage: string | null, pushToTalk: bool
 function describePoliteSessionStatus(phase: SessionPhase, pushToTalk: boolean): string {
   switch (phase) {
     case 'capturing':
-      return pushToTalk ? 'Microphone active. Release to send.' : 'Listening.'
+      return pushToTalk
+        ? 'Microphone active. Release the button, or press Enter or Space again to send.'
+        : 'Listening.'
     case 'thinking':
       return 'Thinking…'
     case 'paused':
@@ -82,7 +83,6 @@ export function ConciergePanel({ headingLevel = 'h2' }: ConciergePanelProps = {}
     agent.activeAgentName,
     agent.latestUiState?.page,
   )
-  const spacebarEnabled = agent.spacebarShortcutEnabled ?? true
   const isMicBlockedOnly =
     agent.micDenied && !(agent.phase === 'error' && agent.sessionId === null) && agent.phase !== 'paused'
   const isAuthExpired = Boolean(agent.authExpired)
@@ -204,25 +204,6 @@ export function ConciergePanel({ headingLevel = 'h2' }: ConciergePanelProps = {}
         </div>
 
         <div className="flex items-center gap-2">
-          {agent.pushToTalk && agent.setSpacebarShortcutEnabled && (
-            <button
-              type="button"
-              data-testid="spacebar-shortcut-toggle"
-              aria-pressed={spacebarEnabled}
-              onClick={() => agent.setSpacebarShortcutEnabled?.(!spacebarEnabled)}
-              className={
-                'min-h-8 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[0.6875rem] font-semibold transition-colors ' +
-                (spacebarEnabled
-                  ? 'border-brand-border-strong bg-[#faf9f6] text-brand-text hover:border-brand-green'
-                  : 'border-brand-divider bg-white text-brand-muted hover:text-brand-text')
-              }
-            >
-              <Keyboard size={12} aria-hidden="true" />
-              <span>Spacebar: {spacebarEnabled ? 'On' : 'Off'}</span>
-              <span className="sr-only"> (hold-to-talk shortcut)</span>
-            </button>
-          )}
-
           {specialistLabel && (
             <span
               data-testid="active-specialist-pill"
@@ -327,19 +308,12 @@ export function ConciergePanel({ headingLevel = 'h2' }: ConciergePanelProps = {}
               </WelcomeHeadingTag>
               <p className="text-[0.875rem] text-brand-muted leading-relaxed mt-1.5">
                 {agent.pushToTalk ? (
-                  spacebarEnabled ? (
-                    <>
-                      Hold or select{' '}
-                      <strong className="font-semibold text-brand-text">Hold to talk</strong>, or
-                      hold the Spacebar, to speak. You can also choose a question below.
-                    </>
-                  ) : (
-                    <>
-                      Hold or select{' '}
-                      <strong className="font-semibold text-brand-text">Hold to talk</strong> above
-                      to speak, or choose a question below.
-                    </>
-                  )
+                  <>
+                    Press and hold{' '}
+                    <strong className="font-semibold text-brand-text">Hold to talk</strong> above to
+                    speak, or focus it and press Enter or Space to start and again to stop. You can
+                    also choose a question below.
+                  </>
                 ) : (
                   <>
                     Select{' '}
@@ -398,10 +372,7 @@ export function ConciergePanel({ headingLevel = 'h2' }: ConciergePanelProps = {}
 
                 {turn.searchSuggestions && (
                   <div className="w-full max-w-[92%]">
-                    <SearchSuggestionsBlock
-                      suggestions={turn.searchSuggestions}
-                      turnText={turn.text}
-                    />
+                    <SearchSuggestionsBlock suggestions={turn.searchSuggestions} />
                   </div>
                 )}
               </div>

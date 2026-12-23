@@ -4,21 +4,24 @@ import { useHoldToTalk, MAX_HOLD_MS, MAX_LATCH_MS } from '../agent/useHoldToTalk
 
 function Probe({
   enabled = true,
+  canStart = true,
   allowClickToggle = false,
-  enableSpacebar = true,
+  isCapturing = false,
   onBegin,
   onEnd,
 }: {
   enabled?: boolean
+  canStart?: boolean
   allowClickToggle?: boolean
-  enableSpacebar?: boolean
+  isCapturing?: boolean
   onBegin: () => void
   onEnd: () => void
 }) {
   const hold = useHoldToTalk({
     enabled,
+    canStart,
     allowClickToggle,
-    enableSpacebar,
+    isCapturing,
     onBegin,
     onEnd,
   })
@@ -46,14 +49,25 @@ function pill() {
   return screen.getByTestId('pill')
 }
 
-describe('pointer', () => {
-  it('begins on primary pointerdown and ends on pointerup', () => {
-    render(<Probe onBegin={onBegin} onEnd={onEnd} />)
+describe('pointer press-and-hold', () => {
+  it('begins on primary pointerdown, ends on matching pointerup, ignores non-matching pointerId, and never restarts on trailing pointer click', () => {
+    render(<Probe allowClickToggle onBegin={onBegin} onEnd={onEnd} />)
     fireEvent.pointerDown(pill(), { pointerId: 1, button: 0 })
     expect(onBegin).toHaveBeenCalledTimes(1)
     expect(onEnd).not.toHaveBeenCalled()
+
+    // Second finger pointerDown / pointerUp / pointerCancel must NOT hijack or end pointer 1's hold.
+    fireEvent.pointerDown(pill(), { pointerId: 2, button: 0 })
+    fireEvent.pointerUp(pill(), { pointerId: 2, button: 0 })
+    fireEvent.pointerCancel(pill(), { pointerId: 2 })
+    expect(onBegin).toHaveBeenCalledTimes(1)
+    expect(onEnd).not.toHaveBeenCalled()
+
     fireEvent.pointerUp(pill(), { pointerId: 1, button: 0 })
     expect(onEnd).toHaveBeenCalledTimes(1)
+    // Browser synthesizes a mouse click (detail: 1) after pointerUp; must NEVER toggle capture.
+    fireEvent.click(pill(), { detail: 1 })
+    expect(onBegin).toHaveBeenCalledTimes(1)
   })
 
   it('ignores right-click and middle-click pointerdown so context menus never lock the mic open', () => {
@@ -63,138 +77,121 @@ describe('pointer', () => {
     expect(onBegin).not.toHaveBeenCalled()
   })
 
-  it('ends on pointercancel when dragged off the pill', () => {
-    render(<Probe onBegin={onBegin} onEnd={onEnd} />)
+  it('ends on matching pointercancel when dragged off the pill and respects enabled=false / canStart=false', () => {
+    const { rerender } = render(<Probe onBegin={onBegin} onEnd={onEnd} />)
     fireEvent.pointerDown(pill(), { pointerId: 1 })
     fireEvent.pointerCancel(pill(), { pointerId: 1 })
     expect(onEnd).toHaveBeenCalledTimes(1)
+
+    // canStart=false blocks NEW presses while keeping an active gesture releasable (e.g. paused -> connecting)
+    fireEvent.pointerDown(pill(), { pointerId: 3 })
+    expect(onBegin).toHaveBeenCalledTimes(2)
+    rerender(<Probe enabled canStart={false} onBegin={onBegin} onEnd={onEnd} />)
+    fireEvent.pointerUp(pill(), { pointerId: 3 })
+    expect(onEnd).toHaveBeenCalledTimes(2)
+
+    fireEvent.pointerDown(pill(), { pointerId: 4 })
+    fireEvent.click(pill(), { detail: 0 })
+    expect(onBegin).toHaveBeenCalledTimes(2)
+
+    rerender(<Probe enabled={false} onBegin={onBegin} onEnd={onEnd} />)
+    fireEvent.pointerDown(pill(), { pointerId: 5 })
+    fireEvent.pointerUp(pill(), { pointerId: 5 })
+    expect(onBegin).toHaveBeenCalledTimes(2)
   })
 
-  it('ignores a second pointerdown while already held', () => {
+  it('releases mouse-chord primary button release and lostPointerCapture once with no double release (F33)', () => {
     render(<Probe onBegin={onBegin} onEnd={onEnd} />)
-    fireEvent.pointerDown(pill(), { pointerId: 1 })
-    fireEvent.pointerDown(pill(), { pointerId: 2 })
-    expect(onBegin).toHaveBeenCalledTimes(1)
-  })
 
-  it('does nothing when disabled', () => {
-    render(<Probe enabled={false} onBegin={onBegin} onEnd={onEnd} />)
-    fireEvent.pointerDown(pill(), { pointerId: 1 })
-    fireEvent.pointerUp(pill(), { pointerId: 1 })
-    expect(onBegin).not.toHaveBeenCalled()
+    // 1. Mouse chord with pointerMove: primary down -> secondary down -> primary released (buttons=2) -> final secondary pointerup (button=2)
+    fireEvent.pointerDown(pill(), { pointerId: 10, pointerType: 'mouse', button: 0, buttons: 1 })
+    expect(onBegin).toHaveBeenCalledTimes(1)
+    fireEvent.pointerMove(pill(), { pointerId: 10, pointerType: 'mouse', buttons: 3 })
     expect(onEnd).not.toHaveBeenCalled()
+    fireEvent.pointerMove(pill(), { pointerId: 10, pointerType: 'mouse', buttons: 2 })
+    expect(onEnd).toHaveBeenCalledTimes(1)
+    fireEvent.pointerUp(pill(), { pointerId: 10, pointerType: 'mouse', button: 2, buttons: 0 })
+    expect(onEnd).toHaveBeenCalledTimes(1)
+
+    // 2. Mouse chord without intervening move: primary down -> secondary pointerup (button=2) on matching pointerId releases once
+    fireEvent.pointerDown(pill(), { pointerId: 11, pointerType: 'mouse', button: 0, buttons: 1 })
+    expect(onBegin).toHaveBeenCalledTimes(2)
+    fireEvent.pointerUp(pill(), { pointerId: 11, pointerType: 'mouse', button: 2, buttons: 0 })
+    expect(onEnd).toHaveBeenCalledTimes(2)
+    fireEvent.lostPointerCapture(pill(), { pointerId: 11 })
+    expect(onEnd).toHaveBeenCalledTimes(2)
+
+    // 3. lostPointerCapture on matching pointerId releases once and ignores trailing pointerUp
+    fireEvent.pointerDown(pill(), { pointerId: 12, pointerType: 'mouse', button: 0, buttons: 1 })
+    expect(onBegin).toHaveBeenCalledTimes(3)
+    fireEvent.lostPointerCapture(pill(), { pointerId: 12 })
+    expect(onEnd).toHaveBeenCalledTimes(3)
+    fireEvent.pointerUp(pill(), { pointerId: 12, pointerType: 'mouse', button: 0, buttons: 0 })
+    expect(onEnd).toHaveBeenCalledTimes(3)
   })
 })
 
-describe('spacebar', () => {
-  it('begins on keydown and ends on keyup, ignoring auto-repeat, modifier keys, IME composition, and text inputs', () => {
-    render(
-      <>
-        <input data-testid="field" />
-        <Probe onBegin={onBegin} onEnd={onEnd} />
-      </>,
-    )
-    // Modifiers and IME composition MUST be ignored (WCAG 2.1.4 / M-13)
-    fireEvent.keyDown(window, { code: 'Space', key: ' ', shiftKey: true })
-    fireEvent.keyDown(window, { code: 'Space', key: ' ', ctrlKey: true })
-    fireEvent.keyDown(window, { code: 'Space', key: ' ', altKey: true })
-    fireEvent.keyDown(window, { code: 'Space', key: ' ', metaKey: true })
-    fireEvent.keyDown(window, { code: 'Space', key: ' ', isComposing: true })
+describe('accessible keyboard / synthetic click toggle-to-talk', () => {
+  it('toggles capture strictly on detail === 0 (Enter/Space/AT), ignores physical clicks and global Spacebar', () => {
+    render(<Probe allowClickToggle onBegin={onBegin} onEnd={onEnd} />)
+    // Plain physical mouse click (detail > 0) never toggles capture
+    fireEvent.click(pill(), { detail: 1 })
     expect(onBegin).not.toHaveBeenCalled()
 
+    // Synthetic click (detail === 0 from Enter/Space/AT) toggles capture on and off
+    fireEvent.click(pill(), { detail: 0 })
+    expect(onBegin).toHaveBeenCalledTimes(1)
+    fireEvent.click(pill(), { detail: 0 })
+    expect(onEnd).toHaveBeenCalledTimes(1)
+
+    // Global unfocused Spacebar on window does NOT trigger microphone capture
     fireEvent.keyDown(window, { code: 'Space', key: ' ' })
-    fireEvent.keyDown(window, { code: 'Space', key: ' ', repeat: true })
     expect(onBegin).toHaveBeenCalledTimes(1)
-    fireEvent.keyUp(window, { code: 'Space', key: ' ' })
-    expect(onEnd).toHaveBeenCalledTimes(1)
-
-    const field = screen.getByTestId('field')
-    field.focus()
-    fireEvent.keyDown(field, { code: 'Space', key: ' ', bubbles: true })
-    expect(onBegin).toHaveBeenCalledTimes(1)
-  })
-
-  it('respects enableSpacebar={false} shortcut toggle while keeping pointer PTT active', () => {
-    render(<Probe enableSpacebar={false} onBegin={onBegin} onEnd={onEnd} />)
-    fireEvent.keyDown(window, { code: 'Space', key: ' ' })
-    expect(onBegin).not.toHaveBeenCalled()
-
-    fireEvent.pointerDown(pill(), { pointerId: 1, button: 0 })
-    expect(onBegin).toHaveBeenCalledTimes(1)
-    fireEvent.pointerUp(pill(), { pointerId: 1, button: 0 })
-    expect(onEnd).toHaveBeenCalledTimes(1)
-  })
-
-  it('ignores space on keyboard-focused (:focus-visible) buttons/tabs, while keeping Spacebar active after mouse clicks', () => {
-    render(
-      <>
-        <button type="button" data-testid="other-btn">
-          Other
-        </button>
-        <div role="tab" tabIndex={0} data-testid="other-tab">
-          Tab
-        </div>
-        <Probe onBegin={onBegin} onEnd={onEnd} />
-      </>,
-    )
-    const otherBtn = screen.getByTestId('other-btn')
-    const otherTab = screen.getByTestId('other-tab')
-
-    fireEvent.keyDown(window, { key: 'Tab', code: 'Tab' })
-    otherBtn.focus()
-    fireEvent.keyDown(otherBtn, { code: 'Space', key: ' ', bubbles: true })
-    expect(onBegin).not.toHaveBeenCalled()
-
-    otherTab.focus()
-    fireEvent.keyDown(otherTab, { code: 'Space', key: ' ', bubbles: true })
-    expect(onBegin).not.toHaveBeenCalled()
-
-    fireEvent.pointerDown(otherBtn, { pointerId: 1, bubbles: true })
-    otherBtn.focus()
-    fireEvent.click(otherBtn)
-    fireEvent.keyDown(otherBtn, { code: 'Space', key: ' ', bubbles: true })
-    expect(onBegin).toHaveBeenCalledTimes(1)
-    fireEvent.keyUp(otherBtn, { code: 'Space', key: ' ', bubbles: true })
-    expect(onEnd).toHaveBeenCalledTimes(1)
-
-    fireEvent.keyDown(window, { key: 'Tab', code: 'Tab' })
-    pill().focus()
-    fireEvent.keyDown(pill(), { code: 'Space', key: ' ', bubbles: true })
-    expect(onBegin).toHaveBeenCalledTimes(2)
   })
 })
 
 describe('stuck-mic escape hatches', () => {
-  it('releases on window blur, hidden tab, unmount, 30s MAX_HOLD_MS hold watchdog, and 60s MAX_LATCH_MS latched toggle cap', () => {
+  it('releases on blur, hidden tab, unmount, 30s watchdog, and 60s latch cap without trailing click restart (F7)', () => {
     expect(MAX_LATCH_MS).toBe(60_000)
     vi.useFakeTimers()
     try {
       const { unmount } = render(
         <Probe allowClickToggle onBegin={onBegin} onEnd={onEnd} />,
       )
-      fireEvent.keyDown(window, { code: 'Space', key: ' ' })
+      // Blur release followed by pointerUp + trailing click(detail: 1) MUST NOT restart capture
+      fireEvent.pointerDown(pill(), { pointerId: 1 })
+      expect(onBegin).toHaveBeenCalledTimes(1)
       fireEvent.blur(window)
       expect(onEnd).toHaveBeenCalledTimes(1)
+      fireEvent.pointerUp(pill(), { pointerId: 1 })
+      fireEvent.click(pill(), { detail: 1 })
+      expect(onBegin).toHaveBeenCalledTimes(1)
 
-      fireEvent.pointerDown(pill(), { pointerId: 1 })
+      // Visibility hidden release followed by pointerUp + trailing click MUST NOT restart capture
+      fireEvent.pointerDown(pill(), { pointerId: 2 })
+      expect(onBegin).toHaveBeenCalledTimes(2)
       Object.defineProperty(document, 'hidden', { configurable: true, value: true })
       fireEvent(document, new Event('visibilitychange'))
       expect(onEnd).toHaveBeenCalledTimes(2)
       Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+      fireEvent.pointerUp(pill(), { pointerId: 2 })
+      fireEvent.click(pill(), { detail: 1 })
+      expect(onBegin).toHaveBeenCalledTimes(2)
 
-      // Continuous hold times out at 30,000ms.
-      fireEvent.pointerDown(pill(), { pointerId: 1 })
+      // 30s hold watchdog -> pointerUp over button -> trailing click(detail: 1) MUST NOT restart for 60s!
+      fireEvent.pointerDown(pill(), { pointerId: 3 })
+      expect(onBegin).toHaveBeenCalledTimes(3)
       act(() => {
         vi.advanceTimersByTime(MAX_HOLD_MS + 100)
       })
-      fireEvent.pointerUp(pill(), { pointerId: 1 })
-      act(() => {
-        vi.advanceTimersByTime(1)
-      })
       expect(onEnd).toHaveBeenCalledTimes(3)
+      fireEvent.pointerUp(pill(), { pointerId: 3 })
+      fireEvent.click(pill(), { detail: 1 })
+      expect(onBegin).toHaveBeenCalledTimes(3)
 
       // Latched Enter/synthetic click toggle stays open at 30s and auto-releases at 60,000ms.
       fireEvent.click(pill(), { detail: 0 })
+      expect(onBegin).toHaveBeenCalledTimes(4)
       act(() => {
         vi.advanceTimersByTime(MAX_HOLD_MS + 1_000)
       })
@@ -204,7 +201,7 @@ describe('stuck-mic escape hatches', () => {
       })
       expect(onEnd).toHaveBeenCalledTimes(4)
 
-      fireEvent.pointerDown(pill(), { pointerId: 1 })
+      fireEvent.pointerDown(pill(), { pointerId: 4 })
       unmount()
       expect(onEnd).toHaveBeenCalledTimes(5)
     } finally {

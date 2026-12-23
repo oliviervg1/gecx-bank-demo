@@ -359,6 +359,14 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
   test('supports SkipLink, SegmentedTabs roving tabIndex, PTT toggle-to-talk, ?ptt=0 continuous mode, and sign-out', async ({
     page,
   }) => {
+    let sentAudioFrames = 0
+    page.on('websocket', (ws) => {
+      ws.on('framesent', ({ payload }) => {
+        if (typeof payload === 'string' && payload.includes('"type":"audio"')) {
+          sentAudioFrames += 1
+        }
+      })
+    })
     await page.goto('/')
     const pill = page.locator('[data-concierge-pill="true"]')
     await expect(pill).toContainText('Hold to talk')
@@ -405,12 +413,17 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     await expect(ratesTab).toBeFocused()
     await expect(ratesTab).toHaveAttribute('aria-selected', 'true')
 
-    // 3. Click and Enter toggle-to-talk on ConciergePill toggling aria-pressed;
+    // 3. Pointer press-and-hold and Enter toggle-to-talk on ConciergePill toggling aria-pressed;
     //    spoken replies suppress concierge-turn-announcer so screen readers do not talk over TTS.
-    await pill.click()
+    const pillBox = await pill.boundingBox()
+    expect(pillBox).not.toBeNull()
+    const audioBeforeHold = sentAudioFrames
+    await page.mouse.move(pillBox!.x + pillBox!.width / 2, pillBox!.y + pillBox!.height / 2)
+    await page.mouse.down()
     await expect(pill).toHaveAttribute('aria-pressed', 'true')
     await expect(pill).toContainText('Release to send')
-    await pill.click()
+    await expect.poll(() => sentAudioFrames).toBeGreaterThan(audioBeforeHold)
+    await page.mouse.up()
     await expect(pill).toHaveAttribute('aria-pressed', 'false')
     await expect(pill).toContainText('Hold to talk', { timeout: 10_000 })
     await expect(page.getByTestId('conversation-stream')).toContainText('£4,250.75')
@@ -418,10 +431,12 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
 
     // Wait briefly so the wire audio gap (>450 ms) arms the next voice utterance
     await page.waitForTimeout(550)
+    const audioBeforeEnter = sentAudioFrames
     await pill.focus()
     await page.keyboard.press('Enter')
     await expect(pill).toHaveAttribute('aria-pressed', 'true')
     await expect(pill).toContainText('Release to send')
+    await expect.poll(() => sentAudioFrames).toBeGreaterThan(audioBeforeEnter)
     await page.keyboard.press('Enter')
     await expect(pill).toHaveAttribute('aria-pressed', 'false')
     await expect(pill).toContainText('Hold to talk', { timeout: 10_000 })
@@ -577,11 +592,9 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     const visibleOfferNames = await page.getByTestId('rewards-offer-name').allTextContents()
     expect(visibleOfferNames.length).toBeGreaterThanOrEqual(4)
     const nearbyFormatted = page.getByTestId('assistant-formatted-content').last()
-    const nearbyBoldedVenues = await nearbyFormatted.locator('strong').allTextContents()
-    expect(nearbyBoldedVenues).toHaveLength(4)
-    for (const boldedVenue of nearbyBoldedVenues) {
-      expect(visibleOfferNames).toContain(boldedVenue)
-    }
+    const nearbyReplyText = (await nearbyFormatted.textContent()) ?? ''
+    const mentionedOffers = visibleOfferNames.filter((name) => nearbyReplyText.includes(name))
+    expect(mentionedOffers.length).toBeGreaterThanOrEqual(4)
 
     const requestsBeforeItin = staticUrlRequests.length
     await input.fill('Turn them into a walking itinerary.')
@@ -605,13 +618,12 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     const itineraryFormatted = page.getByTestId('assistant-formatted-content').last()
     await expect(itineraryFormatted).toContainText('Your 4-stop Manchester walk for today:')
     await expect(itineraryFormatted).not.toContainText('Diagnosis context')
-    const itineraryBoldedVenues = await itineraryFormatted.locator('strong').allTextContents()
     for (const stopName of visibleStopNames) {
-      expect(itineraryBoldedVenues).toContain(stopName)
+      await expect(itineraryFormatted).toContainText(stopName)
     }
 
     // Verify intercepted POST /api/maps/static-url received 3dp origin, 4 stops, and 4 route polylines
-    // (1 arrival + 3 inter-stop legs), and SVG fallback mirrors ['arrival', 'leg', 'leg', 'leg'] with chained endpoints!
+    // (1 arrival + 3 inter-stop legs), and the coordinate-free summary card mirrors the 4 stops cleanly.
     const isMatchedItinReq = (r: Record<string, unknown>) =>
       r.mode === 'itinerary' &&
       r.showOriginPin === true &&
@@ -629,52 +641,22 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     expect(Number(reqOrigin.lat.toFixed(3))).toBe(reqOrigin.lat)
     expect(Number(reqOrigin.lng.toFixed(3))).toBe(reqOrigin.lng)
 
-    const svgPolys = page.getByTestId('rewards-svg-polyline')
-    await expect(svgPolys).toHaveCount(4)
-    const segmentMetrics = await page.evaluate(() => {
-      const originEl = document.querySelector('[data-testid="rewards-svg-origin-pin"] circle')
-      const origin = originEl
-        ? { x: Number(originEl.getAttribute('cx')), y: Number(originEl.getAttribute('cy')) }
-        : null
-      const pins = Array.from(document.querySelectorAll('[data-pin-merchant-id] circle')).map(
-        (el) => ({ x: Number(el.getAttribute('cx')), y: Number(el.getAttribute('cy')) }),
-      )
-      const polys = Array.from(document.querySelectorAll('[data-testid="rewards-svg-polyline"]')).map(
-        (el) => {
-          const pts = (el.getAttribute('points') ?? '')
-            .trim()
-            .split(/\s+/)
-            .map((pair) => {
-              const [x = Number.NaN, y = Number.NaN] = pair.split(',').map(Number)
-              return { x, y }
-            })
-          return {
-            role: el.getAttribute('data-segment-role'),
-            first: pts[0],
-            last: pts[pts.length - 1],
-            count: pts.length,
-          }
-        },
-      )
-      return { origin, pins, polys }
-    })
-    expect(segmentMetrics.polys.map((p) => p.role)).toEqual(['arrival', 'leg', 'leg', 'leg'])
-    expect(segmentMetrics.origin).not.toBeNull()
-    expect(segmentMetrics.pins).toHaveLength(4)
-    // Arrival segment connects quantized origin pin to Stop 1; legs chain Stop 1 -> Stop 2 -> Stop 3 -> Stop 4
-    expect(Math.hypot(segmentMetrics.polys[0]!.first!.x - segmentMetrics.origin!.x, segmentMetrics.polys[0]!.first!.y - segmentMetrics.origin!.y)).toBeLessThanOrEqual(2)
-    expect(Math.hypot(segmentMetrics.polys[0]!.last!.x - segmentMetrics.pins[0]!.x, segmentMetrics.polys[0]!.last!.y - segmentMetrics.pins[0]!.y)).toBeLessThanOrEqual(2)
-    expect(Math.hypot(segmentMetrics.polys[1]!.first!.x - segmentMetrics.pins[0]!.x, segmentMetrics.polys[1]!.first!.y - segmentMetrics.pins[0]!.y)).toBeLessThanOrEqual(2)
-    expect(Math.hypot(segmentMetrics.polys[1]!.last!.x - segmentMetrics.pins[1]!.x, segmentMetrics.polys[1]!.last!.y - segmentMetrics.pins[1]!.y)).toBeLessThanOrEqual(2)
-    expect(Math.hypot(segmentMetrics.polys[2]!.first!.x - segmentMetrics.pins[1]!.x, segmentMetrics.polys[2]!.first!.y - segmentMetrics.pins[1]!.y)).toBeLessThanOrEqual(2)
-    expect(Math.hypot(segmentMetrics.polys[2]!.last!.x - segmentMetrics.pins[2]!.x, segmentMetrics.polys[2]!.last!.y - segmentMetrics.pins[2]!.y)).toBeLessThanOrEqual(2)
-    expect(Math.hypot(segmentMetrics.polys[3]!.first!.x - segmentMetrics.pins[2]!.x, segmentMetrics.polys[3]!.first!.y - segmentMetrics.pins[2]!.y)).toBeLessThanOrEqual(2)
-    expect(Math.hypot(segmentMetrics.polys[3]!.last!.x - segmentMetrics.pins[3]!.x, segmentMetrics.polys[3]!.last!.y - segmentMetrics.pins[3]!.y)).toBeLessThanOrEqual(2)
+    const summaryCard = page.getByTestId('rewards-map-summary-card')
+    await expect(summaryCard).toBeVisible()
+    await expect(page.getByTestId('rewards-summary-origin-badge')).toBeVisible()
+    const summaryItems = summaryCard.locator('[data-summary-merchant-id]')
+    await expect(summaryItems).toHaveCount(4)
+    const summaryText = (await summaryCard.textContent()) ?? ''
+    for (const stopName of visibleStopNames) {
+      expect(summaryText).toContain(stopName)
+    }
+    expect(summaryText).not.toMatch(/53\.48|-2\.23/)
 
     await expectNoDesktopDocumentOverflow(page, 'Split Workbench - Rewards Walking Itinerary (Live)')
     await expectZeroAxeViolations(page, 'Split Workbench - Rewards Walking Itinerary (Live)')
 
     // 1a. Additive follow-up ("What about dinner?") at the 4-stop cap keeps 3 existing stops and replaces the 4th slot with Dinner
+    const requestsBeforeDinner = staticUrlRequests.length
     await input.fill('What about dinner?')
     await page.getByRole('button', { name: 'Send message' }).click()
     await expect(page.getByTestId('rewards-itinerary-stop-role')).toHaveCount(4)
@@ -691,7 +673,10 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     expect(afterDinnerNames).toContain(visibleStopNames[1]!)
     expect(visibleStopNames.filter((name) => afterDinnerNames.includes(name))).toHaveLength(3)
     expect(visibleStopNames).not.toContain(afterDinnerNames[3]!)
-    await expect(page.getByTestId('rewards-svg-polyline')).toHaveCount(4)
+    await expect
+      .poll(() => staticUrlRequests.slice(requestsBeforeDinner).find(isMatchedItinReq))
+      .toBeTruthy()
+    await expect(summaryItems).toHaveCount(4)
 
     // 1b. Meal-part itinerary briefing ("lunch and dinner" in London Restaurants) -> Lunch + Dinner roles (no upsell)
     await input.fill('Build a walking itinerary for restaurants in London for lunch and dinner.')
@@ -716,11 +701,23 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     ).toHaveAttribute('aria-pressed', 'true')
     await page.getByRole('tab', { name: 'Walking Itinerary' }).click()
     await expect(page.getByTestId('build-live-itinerary-cta')).toBeVisible()
+    const requestsBeforeBristolCta = staticUrlRequests.length
     await page.getByTestId('build-live-itinerary-cta').click()
     await expect(page.getByTestId('conversation-stream')).toContainText(
       'Build a walking itinerary for Cafes & Bakeries and Independent Shops in Bristol.',
     )
-    await expect(page.getByTestId('rewards-svg-polyline').first()).toBeVisible()
+    await expect
+      .poll(() =>
+        staticUrlRequests
+          .slice(requestsBeforeBristolCta)
+          .find(
+            (r) =>
+              r.mode === 'itinerary' &&
+              Array.isArray(r.encodedPolylines) &&
+              r.encodedPolylines.length > 0,
+          ),
+      )
+      .toBeTruthy()
 
     // 3. Opt-in browser geolocation + revocation check (explicit click only)
     await page.getByRole('button', { name: 'Manchester', exact: true }).click()
@@ -803,15 +800,9 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
 
     const primaryNav = page.getByRole('navigation', { name: 'Primary banking navigation' })
 
-    // 1. Home (including Spacebar shortcut toggle On and Off for WCAG 2.5.3 Label in Name)
+    // 1. Home
     await expectNoDesktopDocumentOverflow(page, 'Split Workbench - Home (Chloe)')
     await expectZeroAxeViolations(page, 'Split Workbench - Home (Chloe)')
-    const spacebarToggle = page.getByTestId('spacebar-shortcut-toggle')
-    await spacebarToggle.click()
-    await expect(spacebarToggle).toHaveAttribute('aria-pressed', 'false')
-    await expectZeroAxeViolations(page, 'Split Workbench - Home (Chloe, Spacebar Off)')
-    await spacebarToggle.click()
-    await expect(spacebarToggle).toHaveAttribute('aria-pressed', 'true')
 
     // 2. Spending: Overview, Subscriptions, 3-Month Trend SVG chart, and Category Drilldown SVG chart
     await primaryNav.getByRole('button', { name: 'Spending' }).click()
@@ -928,6 +919,14 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     expect(missingAssetResp.status()).toBe(404)
 
     // 2. Load SPA directly from proxy.main:app and verify response security headers
+    let prodSentAudioFrames = 0
+    page.on('websocket', (ws) => {
+      ws.on('framesent', ({ payload }) => {
+        if (typeof payload === 'string' && payload.includes('"type":"audio"')) {
+          prodSentAudioFrames += 1
+        }
+      })
+    })
     const rootResp = await page.goto(`${proxyOrigin}/`)
     expect(rootResp).not.toBeNull()
     expect(rootResp?.status()).toBe(200)
@@ -951,10 +950,13 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     await expect(pill).toContainText('Hold to talk')
 
     // 3. Exercise AudioWorklet load + voice utterance over same-origin WebSocket under nosniff + CSP
-    await pill.click()
+    const audioBeforeProdEnter = prodSentAudioFrames
+    await pill.focus()
+    await page.keyboard.press('Enter')
     await expect(pill).toHaveAttribute('aria-pressed', 'true')
     await expect(pill).toContainText('Release to send')
-    await pill.click()
+    await expect.poll(() => prodSentAudioFrames).toBeGreaterThan(audioBeforeProdEnter)
+    await page.keyboard.press('Enter')
     await expect(pill).toHaveAttribute('aria-pressed', 'false')
     await expect(pill).toContainText('Hold to talk', { timeout: 10_000 })
     await expect(page.getByTestId('conversation-stream')).toContainText('£4,250.75')

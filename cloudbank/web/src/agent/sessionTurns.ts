@@ -1,8 +1,52 @@
 // Pure conversation-turn accumulation and finalization helpers.
+// Upstream stream sanitization (Composite v2 tags, diagnosis blocks, and platform envelopes)
+// is owned exclusively by `cloudbank/proxy/src/proxy/relay.py`; this module normalizes
+// prose whitespace while preserving intentional line and paragraph breaks.
 
 import type { ServerSearchSuggestionsMsg } from './protocol'
-import { sanitizeAgentProse } from './streamSanitizer'
 import type { ConversationTurn } from './sessionTypes'
+
+function capEdgeNewlines(count: number): string {
+  if (count >= 2) return '\n\n'
+  if (count === 1) return '\n'
+  return ''
+}
+
+export function normalizeProseWhitespace(raw: string, preserveEdgeNewlines: boolean = false): string {
+  if (!raw) return ''
+  const normalized = raw.replace(/\r\n?/g, '\n')
+  const out: string[] = []
+  let blankPending = false
+  let leadingEmpty = 0
+  let trailingEmpty = 0
+  let seenContent = false
+
+  for (const rawLine of normalized.split('\n')) {
+    const line = rawLine.replace(/[ \t\f\v]+/g, ' ').trim()
+    if (!line) {
+      if (!seenContent) leadingEmpty += 1
+      else {
+        trailingEmpty += 1
+        blankPending = true
+      }
+      continue
+    }
+    seenContent = true
+    trailingEmpty = 0
+    if (blankPending) {
+      out.push('')
+      blankPending = false
+    }
+    out.push(line)
+  }
+
+  if (out.length === 0) {
+    return preserveEdgeNewlines ? capEdgeNewlines(normalized.split('\n').length - 1) : ''
+  }
+  const inner = out.join('\n')
+  if (!preserveEdgeNewlines) return inner
+  return `${capEdgeNewlines(leadingEmpty)}${inner}${capEdgeNewlines(trailingEmpty)}`
+}
 
 export function appendOrUpdateUserTranscript(
   turns: ConversationTurn[],
@@ -28,10 +72,7 @@ export function appendOrUpdateUserTranscript(
 }
 
 function capNewlineBoundary(raw: string): string {
-  const count = (raw.match(/\n/g) ?? []).length
-  if (count >= 2) return '\n\n'
-  if (count === 1) return '\n'
-  return ''
+  return capEdgeNewlines((raw.match(/\n/g) ?? []).length)
 }
 
 export function appendOrUpdateAssistantText(
@@ -40,7 +81,7 @@ export function appendOrUpdateAssistantText(
   partial: boolean,
   hadAudio: boolean = false,
 ): ConversationTurn[] {
-  const clean = sanitizeAgentProse(rawText, { preserveEdgeNewlines: true })
+  const clean = normalizeProseWhitespace(rawText, true)
   if (!clean) return turns
   const core = clean.replace(/^\n+|\n+$/g, '')
   const leadNl = capNewlineBoundary(clean.slice(0, clean.length - clean.replace(/^\n+/, '').length))

@@ -32,9 +32,11 @@ function renderView(view: SpendingView, category?: string, vendor?: string): Rea
 }
 
 export function SpendingPage() {
-  const { view, category, vendor, direction } = useBankingViewState()
+  const {
+    spending: { view, category, vendor },
+  } = useBankingViewState()
   return (
-    <PageTransition pageKey={`${view}-${category ?? ''}-${vendor ?? ''}`} direction={direction}>
+    <PageTransition pageKey={`${view}-${category ?? ''}-${vendor ?? ''}`}>
       {isSpendingTopSubview(view) ? (
         <SegmentedTabPanels
           idPrefix={SPENDING_TAB_ID_PREFIX}

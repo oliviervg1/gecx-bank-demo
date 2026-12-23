@@ -23,13 +23,12 @@ import websockets.exceptions
 import websockets.http11
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
-from fastapi.testclient import TestClient
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.routing import WebSocketRoute
 from starlette.types import Message
 from starlette.websockets import WebSocketDisconnect
 
-from conftest import DEFAULT_ORIGIN
+from conftest import DEFAULT_ORIGIN, LoopbackTestClient
 from iap_helpers import (
     PRODUCTION_INDEX_HTML as _PRODUCTION_INDEX_HTML,
 )
@@ -57,8 +56,21 @@ from proxy.config import build_session_variables, validate_persona_snapshot
 from proxy.main import app
 from proxy.protocol import MAX_CLIENT_FRAME_BYTES, ClientStart
 
-client = TestClient(app)
+client = LoopbackTestClient(app)
 EVEN_PCM_B64 = base64.b64encode(b"\x01\x00\x02\x00").decode("ascii")
+
+
+def _sync_settings(target_app: Any = app) -> config.ProxySettings:
+    """Reload startup-frozen ProxySettings and session limits after env mutation in unit tests."""
+    settings = config.ProxySettings.from_env(
+        static_dir=target_app.state.static_dir or None
+    )
+    target_app.state.settings = settings
+    target_app.state.sessions.configure_limits(
+        max_sessions=settings.max_sessions,
+        max_sessions_per_user=settings.max_sessions_per_user,
+    )
+    return settings
 
 
 def _recv_error_payload(ws: Any) -> dict[str, Any]:
@@ -74,7 +86,6 @@ def _set_valid_gcp_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_health_route_registered_and_openapi_docs_disabled(
-    allow_test_hosts: None,
 ) -> None:
     assert not issubclass(middleware.ProxyTrustedHostMiddleware, TrustedHostMiddleware)
     resp = client.get("/health")
@@ -95,7 +106,8 @@ def test_trusted_host_middleware_accepts_local_ipv6_and_rejects_untrusted_hosts(
     monkeypatch.delenv("WEB_HOST", raising=False)
     monkeypatch.delenv("CODESPACE_NAME", raising=False)
 
-    # Default policy (PROXY_ALLOW_TEST_HOSTS unset) allows real loopback hosts and rejects testserver/testclient
+    # Default policy allows real loopback hosts and unconditionally rejects testserver/testclient
+    _sync_settings()
     for valid_host in (
         "localhost",
         "localhost:8765",
@@ -107,9 +119,10 @@ def test_trusted_host_middleware_accepts_local_ipv6_and_rejects_untrusted_hosts(
         resp = client.get("/health", headers={"host": valid_host})
         assert resp.status_code == 200, valid_host
 
-    assert "testserver" not in config.allowed_hosts()
-    assert config.is_loopback_host("testclient") is False
+    assert "testserver" not in app.state.settings.allowed_hosts
+    assert config.is_ip_loopback("testclient") is False
     assert client.get("/health", headers={"host": "testserver"}).status_code == 400
+    assert client.get("/health", headers={"host": "testclient"}).status_code == 400
 
     for bad_host in (
         "evil.example",
@@ -127,14 +140,9 @@ def test_trusted_host_middleware_accepts_local_ipv6_and_rejects_untrusted_hosts(
             ):
                 pass
 
-    # Explicit opt-in enables Starlette TestClient hosts (`testserver` / `testclient`)
-    monkeypatch.setenv("PROXY_ALLOW_TEST_HOSTS", "1")
-    assert "testserver" in config.allowed_hosts()
-    assert config.is_loopback_host("testclient") is True
-    assert client.get("/health", headers={"host": "testserver"}).status_code == 200
-
     # Explicit PROXY_ALLOWED_HOSTS override replaces defaults cleanly
     monkeypatch.setenv("PROXY_ALLOWED_HOSTS", "custom.internal.example")
+    _sync_settings()
     assert (
         client.get("/health", headers={"host": "custom.internal.example:8765"}).status_code
         == 200
@@ -209,11 +217,11 @@ async def test_loopback_peer_enforcement_and_fail_closed_remote_auth(
         "::ffff:127.0.0.1",
         "localhost",
     ):
-        assert config.is_loopback_host(loopback) is True
-    assert config.is_loopback_host("testclient") is False
+        assert config.is_ip_loopback(loopback) is True
+    assert config.is_ip_loopback("testclient") is False
 
     for remote in ("192.168.1.25", "10.0.0.8", "203.0.113.5", "0.0.0.0", "", "not-an-ip"):  # noqa: S104
-        assert config.is_loopback_host(remote) is False
+        assert config.is_ip_loopback(remote) is False
 
     async def _run_raw_ws_handshake(
         peer: tuple[str, int] | None,
@@ -253,6 +261,7 @@ async def test_loopback_peer_enforcement_and_fail_closed_remote_auth(
     # 1. Default: remote peer rejected BEFORE websocket.accept
     monkeypatch.delenv("PROXY_ALLOW_REMOTE", raising=False)
     monkeypatch.delenv("PROXY_AUTH_TOKEN", raising=False)
+    _sync_settings()
     events_rejected = await _run_raw_ws_handshake(("203.0.113.10", 51234))
     assert events_rejected == [{"type": "websocket.close", "code": 1008, "reason": ""}]
 
@@ -261,16 +270,18 @@ async def test_loopback_peer_enforcement_and_fail_closed_remote_auth(
 
     # 2. Fail closed: PROXY_ALLOW_REMOTE=1 WITHOUT PROXY_AUTH_TOKEN is refused at startup and runtime
     monkeypatch.setenv("PROXY_ALLOW_REMOTE", "1")
+    _sync_settings()
     with pytest.raises(RuntimeError, match="PROXY_AUTH_TOKEN"):
         config.validate_runtime_security_config()
     with pytest.raises(RuntimeError, match="PROXY_AUTH_TOKEN"):
-        with TestClient(app):
+        with LoopbackTestClient(app):
             pass
     events_unauthed_remote = await _run_raw_ws_handshake(("203.0.113.10", 51234))
     assert events_unauthed_remote == [{"type": "websocket.close", "code": 1008, "reason": ""}]
 
     # 3. PROXY_ALLOW_REMOTE=1 WITH non-empty PROXY_AUTH_TOKEN + x-proxy-token succeeds
     monkeypatch.setenv("PROXY_AUTH_TOKEN", "s3cr3t-remote-token")
+    _sync_settings()
     config.validate_runtime_security_config()
     events_missing_hdr = await _run_raw_ws_handshake(("203.0.113.10", 51234))
     assert events_missing_hdr == [{"type": "websocket.close", "code": 1008, "reason": ""}]
@@ -284,9 +295,9 @@ async def test_loopback_peer_enforcement_and_fail_closed_remote_auth(
 
 def test_optional_proxy_auth_token_header_enforcement(
     monkeypatch: pytest.MonkeyPatch,
-    allow_test_hosts: None,
 ) -> None:
     monkeypatch.setenv("PROXY_AUTH_TOKEN", "s3cr3t-local-token")
+    _sync_settings()
 
     # Missing token rejected before accept
     with pytest.raises(WebSocketDisconnect):
@@ -360,8 +371,9 @@ def test_rejects_disallowed_and_wildcard_suffix_origins(
     monkeypatch.delenv("PROXY_ALLOWED_ORIGINS", raising=False)
     monkeypatch.delenv("WEB_HOST", raising=False)
     monkeypatch.delenv("CODESPACE_NAME", raising=False)
-    assert not config.origin_allowed(bad_origin)
-    assert not config.origin_allowed("http://localhost:5173\n")
+    settings = _sync_settings()
+    assert not settings.origin_allowed(bad_origin)
+    assert not settings.origin_allowed("http://localhost:5173\n")
     with pytest.raises(WebSocketDisconnect):
         with client.websocket_connect(
             "/ws/agent", headers={"origin": bad_origin}
@@ -372,11 +384,11 @@ def test_rejects_disallowed_and_wildcard_suffix_origins(
 
 def test_proxy_allowed_origins_override_has_zero_fallthrough(
     monkeypatch: pytest.MonkeyPatch,
-    allow_test_hosts: None,
 ) -> None:
     monkeypatch.setenv("PROXY_ALLOWED_ORIGINS", "https://workbench.internal.example")
     monkeypatch.setenv("CODESPACE_NAME", "my-space")
     monkeypatch.setenv("WEB_HOST", "my-host.devpreview.example")
+    _sync_settings()
 
     with client.websocket_connect(
         "/ws/agent", headers={"origin": "https://workbench.internal.example"}
@@ -400,11 +412,11 @@ def test_proxy_allowed_origins_override_has_zero_fallthrough(
 
 def test_single_workspace_codespace_and_web_host_origins_work_over_loopback(
     monkeypatch: pytest.MonkeyPatch,
-    allow_test_hosts: None,
 ) -> None:
     monkeypatch.delenv("PROXY_ALLOWED_ORIGINS", raising=False)
     monkeypatch.setenv("CODESPACE_NAME", "team-demo-abc")
     monkeypatch.setenv("WEB_HOST", "5173-workspace.devpreview.example")
+    _sync_settings()
 
     for allowed_origin in (
         "https://team-demo-abc-5173.app.github.dev",
@@ -466,7 +478,6 @@ def test_server_owned_personas_derive_first_name_and_deep_copy(
 )
 def test_rejects_invalid_demo_date_without_leaking_schema_internals(
     bad_date: str,
-    allow_test_hosts: None,
 ) -> None:
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
         ws.send_text(
@@ -490,24 +501,7 @@ def test_validate_persona_snapshot_rejects_adversarial_mutations(
         fn(snap)
         return snap
 
-    adversarial_cases: list[Any] = [
-        "not-an-object",
-        _mut(lambda s: s.update({"injected": True})),
-        _mut(lambda s: s["user"].pop("first_name")),
-        _mut(lambda s: s["user"].update({"first_name": "Chloe\n"})),
-        _mut(lambda s: s["user"].update({"first_name": "<img src=x>"})),
-        _mut(lambda s: s["user"].update({"location": "Manchester\x07"})),
-        _mut(lambda s: s["user"].update({"email": "chloe@evil.com"})),
-        _mut(lambda s: s["user"].update({"age": 12})),
-        _mut(lambda s: s["accounts"]["current"].update({"sort_code": "04-00-75\n"})),
-        _mut(lambda s: s["accounts"]["current"].update({"balance_pence": 4250.5})),
-        _mut(lambda s: s["accounts"]["savings"].update({"goal_name": "x" * 121})),
-        _mut(lambda s: s["accounts"]["savings"].update({"aer_bps": -1})),
-        _mut(lambda s: s["accounts"]["mortgage"].update({"fixed_until": "2027-02-29"})),
-        _mut(lambda s: s["transactions"][0].update({"vendor": "Tesco<script>"})),
-    ]
-
-    schema_valid_oversize = _mut(
+    oversize_snapshot = _mut(
         lambda s: s.__setitem__(
             "transactions",
             [
@@ -523,8 +517,18 @@ def test_validate_persona_snapshot_rejects_adversarial_mutations(
             ],
         )
     )
-    assert config.snapshot_validator().is_valid(schema_valid_oversize)
-    adversarial_cases.append(schema_valid_oversize)
+    adversarial_cases: list[Any] = [
+        "not-an-object",
+        _mut(lambda s: s["user"].pop("first_name")),
+        _mut(lambda s: s["user"].update({"first_name": "Chloe\n"})),
+        _mut(lambda s: s["user"].update({"first_name": "<img src=x>"})),
+        _mut(lambda s: s["accounts"].pop("current")),
+        _mut(lambda s: s["accounts"].pop("savings")),
+        _mut(lambda s: s.update({"transactions": "not-a-list"})),
+        _mut(lambda s: s["accounts"]["mortgage"].update({"fixed_until": "2027-02-29"})),
+        _mut(lambda s: s["accounts"]["current"].update({"balance_pence": float("nan")})),
+        oversize_snapshot,
+    ]
 
     for bad_snap in adversarial_cases:
         with pytest.raises(config.VariableValidationError) as exc_info:
@@ -538,7 +542,6 @@ def test_validate_persona_snapshot_rejects_adversarial_mutations(
 def test_session_binding_resume_and_persona_swap_rejection(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    allow_test_hosts: None,
 ) -> None:
     _set_valid_gcp_env(monkeypatch)
     captured_upstream_frames: list[dict[str, Any]] = []
@@ -723,7 +726,6 @@ def test_session_binding_resume_and_persona_swap_rejection(
 
 def test_session_persona_lru_cap_bounds_memory_and_protects_active_sessions(
     monkeypatch: pytest.MonkeyPatch,
-    allow_test_hosts: None,
 ) -> None:
     base_time = 1000.0
     active_victim_sid = str(uuid.uuid4())
@@ -790,7 +792,6 @@ def test_session_persona_lru_cap_bounds_memory_and_protects_active_sessions(
 
 def test_binary_frames_close_with_1003_and_oversized_utf8_rejected(
     monkeypatch: pytest.MonkeyPatch,
-    allow_test_hosts: None,
 ) -> None:
     # 1. Binary frame sent before start handshake closes cleanly with 1003 (zero KeyError)
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
@@ -860,11 +861,11 @@ async def test_concurrent_websocket_upgrades_enforce_semaphore_cap_without_race(
     # Invalid PROXY_MAX_SESSIONS values fall back safely without crashing
     for invalid_val in ("invalid", "0", "-5"):
         monkeypatch.setenv("PROXY_MAX_SESSIONS", invalid_val)
-        assert config.max_concurrent_sessions() == config.DEFAULT_MAX_SESSIONS
+        assert config.ProxySettings.from_env().max_sessions == config.DEFAULT_MAX_SESSIONS
 
     monkeypatch.setenv("PROXY_MAX_SESSIONS", "2")
     monkeypatch.setenv("PROXY_START_TIMEOUT_SECONDS", "5.0")
-    main.app.state.sessions.get_semaphore()
+    _sync_settings()
 
     release_holders = asyncio.Event()
     active_inside_run = 0
@@ -933,28 +934,30 @@ async def test_concurrent_websocket_upgrades_enforce_semaphore_cap_without_race(
     )
     assert busy_count == 4
     assert main.app.state.sessions.active_session_count == 0
-    assert not main.app.state.sessions.get_semaphore().locked()
+    assert not main.app.state.sessions.is_at_capacity
 
 
 def test_start_frame_timeout_releases_session_slot(
     monkeypatch: pytest.MonkeyPatch,
-    allow_test_hosts: None,
 ) -> None:
     monkeypatch.delenv("PROXY_START_TIMEOUT_SECONDS", raising=False)
+    defaults = config.ProxySettings.from_env()
     assert config.DEFAULT_START_TIMEOUT_SECONDS == 10.0
-    assert config.start_timeout_seconds() == 10.0
+    assert defaults.start_timeout_seconds == 10.0
     assert config.DEFAULT_MAX_SESSION_SECONDS == 3600.0
-    assert config.max_session_seconds() == 3600.0
+    assert defaults.max_session_seconds == 3600.0
 
     for bad_float in ("not-a-float", "nan", "inf", "-2.5", "0"):
         monkeypatch.setenv("PROXY_MAX_IDLE_SECONDS", bad_float)
-        assert config.max_idle_seconds() == config.DEFAULT_MAX_IDLE_SECONDS
         monkeypatch.setenv("PROXY_MAX_SESSION_SECONDS", bad_float)
-        assert config.max_session_seconds() == config.DEFAULT_MAX_SESSION_SECONDS
         monkeypatch.setenv("PROXY_KEEPALIVE_SECONDS", bad_float)
-        assert config.keepalive_seconds() == config.DEFAULT_KEEPALIVE_SECONDS
+        parsed = config.ProxySettings.from_env()
+        assert parsed.max_idle_seconds == config.DEFAULT_MAX_IDLE_SECONDS
+        assert parsed.max_session_seconds == config.DEFAULT_MAX_SESSION_SECONDS
+        assert parsed.keepalive_seconds == config.DEFAULT_KEEPALIVE_SECONDS
 
     monkeypatch.setenv("PROXY_START_TIMEOUT_SECONDS", "0.05")
+    _sync_settings()
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
         err = _recv_error_payload(ws)
         with pytest.raises(WebSocketDisconnect) as close_exc:
@@ -962,7 +965,7 @@ def test_start_frame_timeout_releases_session_slot(
         assert close_exc.value.code == 1008
     assert "timed out waiting for start frame" in err["message"]
     assert main.app.state.sessions.active_session_count == 0
-    assert not main.app.state.sessions.get_semaphore().locked()
+    assert not main.app.state.sessions.is_at_capacity
 
 
 # -- GCP Resource Regex Validation, Env Overrides & Real Loopback WS ----------
@@ -1020,7 +1023,6 @@ def test_gcp_resource_env_overrides_and_regex_validation(
 
 def test_real_loopback_websockets_server_handshake_and_sanitized_errors(
     monkeypatch: pytest.MonkeyPatch,
-    allow_test_hosts: None,
 ) -> None:
     _set_valid_gcp_env(monkeypatch)
     monkeypatch.setattr(main.app.state.token_provider, "get_token", _async_return("tok-live"))
@@ -1194,7 +1196,6 @@ def _async_return(value: str) -> Any:
 
 def test_config_auth_network_and_farewell_drop_errors_reported_safely(
     monkeypatch: pytest.MonkeyPatch,
-    allow_test_hosts: None,
 ) -> None:
     valid_start = json.dumps({"type": "start", "persona": "chloe"})
 
@@ -1381,6 +1382,7 @@ def _set_valid_iap_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PROXY_ALLOWED_ORIGINS", _TEST_IAP_ORIGIN)
     monkeypatch.setenv("PROXY_ALLOW_REMOTE", "1")
     monkeypatch.delenv("PROXY_AUTH_TOKEN", raising=False)
+    _sync_settings()
 
 
 @pytest.mark.asyncio
@@ -1768,6 +1770,7 @@ async def test_iap_middleware_order_health_exact_exemption_and_dual_token_iap(
 
     # 3. Dual PROXY_AUTH_TOKEN + PROXY_IAP_AUDIENCE requires BOTH to pass
     monkeypatch.setenv("PROXY_AUTH_TOKEN", "dual-secret-token")
+    _sync_settings()
     config.validate_runtime_security_config()
 
     # Valid IAP alone without token -> rejected before accept
@@ -1865,21 +1868,16 @@ def test_iap_and_static_startup_security_guards_fail_closed(
         "127.0.0.1",
         "[::1]",
         "testserver",
+        "testclient",
     ):
         _set_valid_iap_env(monkeypatch)
         monkeypatch.setenv("PROXY_ALLOWED_HOSTS", bad_host)
         with pytest.raises(RuntimeError):
             config.validate_runtime_security_config()
 
-    _set_valid_iap_env(monkeypatch)
-    monkeypatch.setenv("PROXY_ALLOW_TEST_HOSTS", "1")
-    with pytest.raises(RuntimeError, match="PROXY_ALLOW_TEST_HOSTS"):
-        config.validate_runtime_security_config()
-
     # 3. PROXY_STATIC_DIR with non-loopback bind or PROXY_ALLOW_REMOTE=1 requires PROXY_IAP_AUDIENCE
     #    even when PROXY_AUTH_TOKEN is set (A6)
     monkeypatch.delenv("PROXY_IAP_AUDIENCE", raising=False)
-    monkeypatch.delenv("PROXY_ALLOW_TEST_HOSTS", raising=False)
     monkeypatch.setenv("PROXY_STATIC_DIR", str(dist_dir))
     monkeypatch.setenv("PROXY_AUTH_TOKEN", "token-cannot-protect-browser-spa")
     monkeypatch.setenv("PROXY_ALLOW_REMOTE", "1")
@@ -1998,7 +1996,7 @@ async def test_iap_session_sub_binding_per_user_cap_and_log_privacy(
     # 4. Per-iap_sub concurrent session cap (PROXY_MAX_SESSIONS_PER_USER=2, PROXY_MAX_SESSIONS=6)
     monkeypatch.setenv("PROXY_MAX_SESSIONS", "6")
     monkeypatch.setenv("PROXY_MAX_SESSIONS_PER_USER", "2")
-    main.app.state.sessions.get_semaphore()
+    _sync_settings()
 
     release = asyncio.Event()
     alice_two_open = asyncio.Event()
@@ -2077,7 +2075,6 @@ async def test_iap_session_sub_binding_per_user_cap_and_log_privacy(
 def test_static_spa_serving_methods_mime_traversal_and_csp_startup_guards(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    allow_test_hosts: None,
 ) -> None:
     dist_dir = tmp_path / "dist"
     assets_dir = dist_dir / "assets"
@@ -2096,7 +2093,7 @@ def test_static_spa_serving_methods_mime_traversal_and_csp_startup_guards(
     monkeypatch.setenv("PROXY_STATIC_DIR", str(dist_dir))
     static_app = main.create_app()
 
-    with TestClient(static_app) as static_client:
+    with LoopbackTestClient(static_app) as static_client:
         # 1. GET and HEAD on / return index.html, Cache-Control: no-cache, and all 5 security headers
         for method in ("GET", "HEAD"):
             r_root = static_client.request(method, "/")
@@ -2162,7 +2159,7 @@ def test_static_spa_serving_methods_mime_traversal_and_csp_startup_guards(
             assert '<div id="root"></div>' not in r_404.text
 
     # 4. Static server-owned PRODUCTION_CSP is always emitted on /, including Google Maps Static API in img-src
-    with TestClient(main.create_app()) as maps_client:
+    with LoopbackTestClient(main.create_app()) as maps_client:
         r_maps_root = maps_client.get("/")
         assert r_maps_root.status_code == 200
         assert "img-src 'self' data: https://maps.googleapis.com" in r_maps_root.headers[
@@ -2184,7 +2181,7 @@ def test_static_spa_serving_methods_mime_traversal_and_csp_startup_guards(
         with pytest.raises(RuntimeError):
             config.validate_runtime_security_config()
         with pytest.raises(RuntimeError):
-            with TestClient(main.create_app()):
+            with LoopbackTestClient(main.create_app()):
                 pass
 
     # 6. Replacing index.html in-place at an already-validated directory revalidates with zero global caching
@@ -2193,7 +2190,7 @@ def test_static_spa_serving_methods_mime_traversal_and_csp_startup_guards(
     with pytest.raises(RuntimeError):
         config.validate_runtime_security_config()
     with pytest.raises(RuntimeError):
-        with TestClient(main.create_app()):
+        with LoopbackTestClient(main.create_app()):
             pass
 
 
@@ -2283,6 +2280,7 @@ def _install_isolated_maps_catalog(
     catalog_path.write_text(json.dumps(_ISOLATED_MAPS_CATALOG), encoding="utf-8")
     monkeypatch.setattr(maps_static_url, "_MERCHANTS_PATH", catalog_path)
     maps_static_url.load_rewards_merchants.cache_clear()
+    _sync_settings()
     return {
         "merchantIds": ["pilot-roasters", "pilot-bookshop"],
         "mode": "nearby",
@@ -2293,11 +2291,11 @@ def _install_isolated_maps_catalog(
 
 def test_maps_static_url_active_catalogue_contract(
     monkeypatch: pytest.MonkeyPatch,
-    allow_test_hosts: None,
 ) -> None:
     """Catalogue-independent check against the live shared/rewards_merchants.json."""
     monkeypatch.delenv("PROXY_MAPS_STATIC_SIGNING_SECRET", raising=False)
     monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", "AIzaSyActiveCatalogKey1234")
+    _sync_settings()
     maps_static_url.load_rewards_merchants.cache_clear()
 
     active_catalog = json.loads(
@@ -2329,7 +2327,6 @@ def test_maps_static_url_active_catalogue_contract(
 def test_maps_static_url_unconfigured_and_coordinate_building(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    allow_test_hosts: None,
 ) -> None:
     valid_body = _install_isolated_maps_catalog(monkeypatch, tmp_path)
 
@@ -2353,6 +2350,7 @@ def test_maps_static_url_unconfigured_and_coordinate_building(
     # 2. Configured key emits server-owned merchant coords only; showOriginPin=False omits origin
     test_api_key = "AIzaSyTestOnlyMapsKey123456"
     monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", test_api_key)
+    _sync_settings()
 
     r_no_origin = client.post(
         "/api/maps/static-url", headers=_MAPS_VALID_HEADERS, json=valid_body
@@ -2386,11 +2384,11 @@ def test_maps_static_url_unconfigured_and_coordinate_building(
 def test_maps_static_url_itinerary_polylines_and_length_cap(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    allow_test_hosts: None,
 ) -> None:
     _install_isolated_maps_catalog(monkeypatch, tmp_path)
     test_api_key = "AIzaSyTestPolyMapsKey123456"
     monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", test_api_key)
+    _sync_settings()
 
     # Valid encoded polyline whose ASCII encoding contains both `|` and `\`.
     pipe_poly = polyline_utils._encode_polyline_e5(
@@ -2457,7 +2455,6 @@ def test_maps_static_url_itinerary_polylines_and_length_cap(
 def test_maps_static_url_hmac_signing_and_config_guards(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    allow_test_hosts: None,
 ) -> None:
     valid_body = _install_isolated_maps_catalog(monkeypatch, tmp_path)
     test_api_key = "AIzaSyTestSignMapsKey123456"
@@ -2466,6 +2463,7 @@ def test_maps_static_url_hmac_signing_and_config_guards(
 
     monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", test_api_key)
     monkeypatch.setenv("PROXY_MAPS_STATIC_SIGNING_SECRET", signing_secret_b64)
+    _sync_settings()
     config.validate_runtime_security_config()
 
     r_signed = client.post(
@@ -2491,13 +2489,22 @@ def test_maps_static_url_hmac_signing_and_config_guards(
     with pytest.raises(maps_static_url.MapsStaticConfigError):
         config.validate_runtime_security_config()
 
-    # Identical API key and signing secret rejected at startup and request time without leaking secret
+    # Identical API key and signing secret rejected at startup without leaking secret
     duplicate_val = signing_secret_b64.rstrip("=")
     monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", duplicate_val)
     monkeypatch.setenv("PROXY_MAPS_STATIC_SIGNING_SECRET", duplicate_val)
     with pytest.raises(maps_static_url.MapsStaticConfigError) as dup_exc:
         config.validate_runtime_security_config()
     assert duplicate_val not in str(dup_exc.value)
+
+    # Runtime MapsStaticConfigError (e.g. broken merchant catalog) returns safe 500 without leaking secrets
+    monkeypatch.setattr(
+        main,
+        "build_static_map_url",
+        lambda *_a, **_kw: (_ for _ in ()).throw(
+            maps_static_url.MapsStaticConfigError("broken config")
+        ),
+    )
     r_dup = client.post(
         "/api/maps/static-url", headers=_MAPS_VALID_HEADERS, json=valid_body
     )
@@ -2509,10 +2516,10 @@ def test_maps_static_url_hmac_signing_and_config_guards(
 async def test_maps_static_url_http_security_gates_and_streaming_body_cap(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    allow_test_hosts: None,
 ) -> None:
     valid_body = _install_isolated_maps_catalog(monkeypatch, tmp_path)
     monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", "AIzaSyTestGateMapsKey123456")
+    _sync_settings()
 
     # Host, Origin, method, Content-Type
     assert (
@@ -2545,9 +2552,11 @@ async def test_maps_static_url_http_security_gates_and_streaming_body_cap(
         == 415
     )
 
-    # Non-loopback peer WITHOUT IAP is denied (403) even when PROXY_ALLOW_REMOTE=1 + PROXY_AUTH_TOKEN!
+    # Non-loopback peer WITHOUT IAP is denied (403) while loopback Vite dev STILL works
+    # (401 without token, 200 with token) under the SAME PROXY_ALLOW_REMOTE=1 + token-only config!
     monkeypatch.setenv("PROXY_ALLOW_REMOTE", "1")
     monkeypatch.setenv("PROXY_AUTH_TOKEN", "remote-token-no-iap")
+    _sync_settings()
     remote_sent: list[dict[str, Any]] = []
     remote_body = json.dumps(valid_body).encode("utf-8")
     remote_sent_flag = [False]
@@ -2580,9 +2589,8 @@ async def test_maps_static_url_http_security_gates_and_streaming_body_cap(
     }
     await app(remote_scope, recv_remote, snd_remote)
     assert remote_sent[0]["status"] == 403
-    monkeypatch.delenv("PROXY_ALLOW_REMOTE", raising=False)
 
-    # Loopback with PROXY_AUTH_TOKEN configured still requires valid token
+    # Under the SAME PROXY_ALLOW_REMOTE=1 + token-only config, loopback requires token (401 -> 200)
     assert (
         client.post(
             "/api/maps/static-url", headers=_MAPS_VALID_HEADERS, json=valid_body
@@ -2597,7 +2605,9 @@ async def test_maps_static_url_http_security_gates_and_streaming_body_cap(
         ).status_code
         == 200
     )
+    monkeypatch.delenv("PROXY_ALLOW_REMOTE", raising=False)
     monkeypatch.delenv("PROXY_AUTH_TOKEN", raising=False)
+    _sync_settings()
 
     # >16 KiB with Content-Length -> 413
     oversize_payload = json.dumps(
@@ -2703,6 +2713,7 @@ def test_maps_static_url_iap_enforcement(
 
     # Dual IAP + PROXY_AUTH_TOKEN enforces both
     monkeypatch.setenv("PROXY_AUTH_TOKEN", "dual-iap-token")
+    _sync_settings()
     assert (
         client.post(
             "/api/maps/static-url",
@@ -2729,13 +2740,13 @@ def test_maps_static_url_zero_secret_and_coordinate_logging(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
-    allow_test_hosts: None,
 ) -> None:
     valid_body = _install_isolated_maps_catalog(monkeypatch, tmp_path)
     test_api_key = "AIzaSyZeroLeakKey987654321"
     signing_secret_b64 = base64.urlsafe_b64encode(b"secret-bytes-zero-leak-99").decode("ascii")
     monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", test_api_key)
     monkeypatch.setenv("PROXY_MAPS_STATIC_SIGNING_SECRET", signing_secret_b64)
+    _sync_settings()
 
     caplog.set_level(logging.DEBUG)
 
@@ -2757,21 +2768,13 @@ def test_maps_static_url_zero_secret_and_coordinate_logging(
         == 400
     )
     monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", "bad&leak=secret999")
-    assert (
-        client.post(
-            "/api/maps/static-url", headers=_MAPS_VALID_HEADERS, json=valid_body
-        ).status_code
-        == 500
-    )
+    with pytest.raises(maps_static_url.MapsStaticConfigError):
+        config.ProxySettings.from_env()
     dup_val = signing_secret_b64.rstrip("=")
     monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", dup_val)
     monkeypatch.setenv("PROXY_MAPS_STATIC_SIGNING_SECRET", dup_val)
-    assert (
-        client.post(
-            "/api/maps/static-url", headers=_MAPS_VALID_HEADERS, json=valid_body
-        ).status_code
-        == 500
-    )
+    with pytest.raises(maps_static_url.MapsStaticConfigError):
+        config.ProxySettings.from_env()
 
     full_logs = "\n".join(record.getMessage() for record in caplog.records)
     for sensitive in (
@@ -2789,7 +2792,6 @@ def test_maps_static_url_zero_secret_and_coordinate_logging(
 
 def test_session_resume_skips_persona_rebuild_forwards_grant_id_and_isolates_two_apps(
     monkeypatch: pytest.MonkeyPatch,
-    allow_test_hosts: None,
 ) -> None:
     """Verified resume skips persona JSON rebuild, forwards monotonic grant_id directly, avoids ADC via injected token_provider, and isolates two create_app() instances."""
     _set_valid_gcp_env(monkeypatch)
@@ -2849,7 +2851,10 @@ def test_session_resume_skips_persona_rebuild_forwards_grant_id_and_isolates_two
 
         monkeypatch.setattr(main, "build_session_variables", _counting_build)
 
-        with TestClient(app_a) as client_a, TestClient(app_b) as client_b:
+        with (
+            LoopbackTestClient(app_a) as client_a,
+            LoopbackTestClient(app_b) as client_b,
+        ):
             # Startup warmed both offline providers with zero ADC calls
             assert token_calls == 2
 
@@ -2917,31 +2922,13 @@ def test_session_resume_skips_persona_rebuild_forwards_grant_id_and_isolates_two
             assert build_calls == 2
             assert app_a.state.sessions.active_session_count == 0
             assert app_b.state.sessions.active_session_count == 0
-            assert app_a.state.sessions.session_attachments == {}
-            assert app_b.state.sessions.session_attachments == {}
-
-    # 4. Overlapping attachment cleanup in SessionRegistry leaves newer leg intact even if older leg detaches after error
-    reg = sessions.SessionRegistry()
-    tok1, _ = reg.attach_leg("sid-overlap", "chloe", iap_sub=None, is_resume=False)
-    reg.update_sanitizer_state("sid-overlap", tok1, {"d": 1})
-    tok2, resumed_state = reg.attach_leg("sid-overlap", "chloe", iap_sub=None, is_resume=True)
-    assert resumed_state == {"d": 1}
-    reg.update_sanitizer_state("sid-overlap", tok2, {"d": 2})
-    # Stale leg 1 detaching with terminal_close=True must NOT clobber leg 2's state or attachment
-    reg.detach_leg("sid-overlap", tok1, terminal_close=True)
-    assert reg.session_attachments.get("sid-overlap") is tok2
-    assert reg.session_sanitizer_states.get("sid-overlap") == {"d": 2}
-    # Leg 2 terminal detach cleans everything cleanly
-    reg.detach_leg("sid-overlap", tok2, terminal_close=True)
-    assert "sid-overlap" not in reg.session_attachments
-    assert "sid-overlap" not in reg.session_sanitizer_states
-    assert "sid-overlap" not in reg.active_session_ids
+            assert app_a.state.sessions.active_session_ids == {}
+            assert app_b.state.sessions.active_session_ids == {}
 
 
 def test_abnormal_upstream_close_omits_untrusted_reason_from_logs(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    allow_test_hosts: None,
 ) -> None:
     _set_valid_gcp_env(monkeypatch)
     monkeypatch.setattr(main.app.state.token_provider, "get_token", _async_return("tok-close-hygiene"))
@@ -2989,7 +2976,6 @@ def test_abnormal_upstream_close_omits_untrusted_reason_from_logs(
 
 def test_ws_start_rejects_retired_client_version_field(
     monkeypatch: pytest.MonkeyPatch,
-    allow_test_hosts: None,
 ) -> None:
     """Retired clientVersion is rejected as a malformed start frame (extra='forbid') before upstream opens."""
     _set_valid_gcp_env(monkeypatch)
@@ -3009,160 +2995,6 @@ def test_ws_start_rejects_retired_client_version_field(
         assert close_exc.value.code == 1008
 
 
-def test_main_persists_sanitizer_state_across_go_away_clears_on_stop_and_guards_overlapping_legs(
-    monkeypatch: pytest.MonkeyPatch,
-    allow_test_hosts: None,
-) -> None:
-    """F15: main.py preserves sanitizer state on GoAway resume, clears on ClientStop, and rejects stale overlapping writes."""
-    _set_valid_gcp_env(monkeypatch)
-    monkeypatch.setattr(main.app.state.token_provider, "get_token", _async_return("tok-san-resume"))
-
-    leg_scripts: list[list[dict[str, Any]]] = [
-        [
-            {"sessionOutput": {"text": "Hello <untrusted_web_snippet>SECRET", "turnCompleted": False}},
-            {"goAway": {}},
-        ],
-        [
-            {"sessionOutput": {"text": "STILL_HIDDEN</untrusted_web_snippet>Safe.", "turnCompleted": True}},
-            {"sessionOutput": {"text": "Ping <untrusted_web_snippet>PENDING_ON_STOP", "turnCompleted": False}},
-        ],
-        [
-            {"sessionOutput": {"text": "OldLeg <untrusted_web_snippet>OLD_BLOCK", "turnCompleted": False}},
-        ],
-        [
-            {
-                "sessionOutput": {
-                    "text": "</untrusted_web_snippet>NewLeg [Diagnosis context: NEW_DIAG",
-                    "turnCompleted": False,
-                }
-            },
-            {"goAway": {}},
-        ],
-    ]
-    conn_idx = 0
-    upstreams: list[_ScriptedUpstream] = []
-
-    class _ScriptedUpstream:
-        def __init__(self, script: list[dict[str, Any]]) -> None:
-            self._queue: asyncio.Queue[str | None] = asyncio.Queue()
-            for item in script:
-                self._queue.put_nowait(json.dumps(item))
-            self._loop: asyncio.AbstractEventLoop | None = None
-
-        def inject_threadsafe(self, payload: dict[str, Any]) -> None:
-            assert self._loop is not None
-            self._loop.call_soon_threadsafe(self._queue.put_nowait, json.dumps(payload))
-
-        async def __aenter__(self) -> _ScriptedUpstream:
-            self._loop = asyncio.get_running_loop()
-            return self
-
-        async def __aexit__(self, *_exc: Any) -> None:
-            pass
-
-        async def send(self, _raw: str) -> None:
-            pass
-
-        def __aiter__(self) -> _ScriptedUpstream:
-            return self
-
-        async def __anext__(self) -> str:
-            item = await self._queue.get()
-            if item is None:
-                raise StopAsyncIteration
-            return item
-
-        async def close(self) -> None:
-            self._queue.put_nowait(None)
-
-    def _fake_connect(*_args: Any, **_kwargs: Any) -> _ScriptedUpstream:
-        nonlocal conn_idx
-        script = leg_scripts[conn_idx]
-        conn_idx += 1
-        inst = _ScriptedUpstream(script)
-        upstreams.append(inst)
-        return inst
-
-    monkeypatch.setattr(main.websockets, "connect", _fake_connect)
-
-    # Part A: GoAway preserves sanitizer state across resume; terminal stop clears it (zero sleep)
-    with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws1:
-        ws1.send_text(json.dumps({"type": "start", "persona": "chloe"}))
-        ready1 = json.loads(ws1.receive_text())
-        sid = ready1["sessionId"]
-        msg1 = json.loads(ws1.receive_text())
-        assert msg1 == {"type": "text", "text": "Hello", "partial": True}
-        go_away = json.loads(ws1.receive_text())
-        assert go_away["type"] == "go_away"
-
-    assert main.app.state.sessions.session_sanitizer_states.get(sid) == {"b": "untrusted_web_snippet"}
-
-    with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws2:
-        ws2.send_text(
-            json.dumps({"type": "start", "persona": "chloe", "sessionId": sid})
-        )
-        ready2 = json.loads(ws2.receive_text())
-        assert ready2["sessionId"] == sid
-        msg2 = json.loads(ws2.receive_text())
-        assert msg2 == {"type": "text", "text": "Safe.", "partial": False}
-        tc = json.loads(ws2.receive_text())
-        assert tc["type"] == "turn_complete"
-        # Observable sync: receiving "Ping" proves relay ingested `<untrusted_web_snippet>PENDING_ON_STOP`.
-        ping = json.loads(ws2.receive_text())
-        assert ping == {"type": "text", "text": "Ping", "partial": True}
-        ws2.send_text(json.dumps({"type": "stop"}))
-
-    assert sid not in main.app.state.sessions.session_sanitizer_states
-    assert sid not in main.app.state.sessions.session_attachments
-
-    # Part B (F8): True overlapping legs — ws_old stays open while ws_new attaches, updates state,
-    # and while ws_old emits a stale state transition + terminal stop; ws_new's snapshot MUST survive!
-    with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws_old:
-        ws_old.send_text(json.dumps({"type": "start", "persona": "chloe"}))
-        ready_old = json.loads(ws_old.receive_text())
-        sid_overlap = ready_old["sessionId"]
-        old_msg = json.loads(ws_old.receive_text())
-        assert old_msg == {"type": "text", "text": "OldLeg", "partial": True}
-        old_upstream = upstreams[-1]
-
-        with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws_new:
-            ws_new.send_text(
-                json.dumps(
-                    {
-                        "type": "start",
-                        "persona": "chloe",
-                        "sessionId": sid_overlap,
-                    }
-                )
-            )
-            ready_new = json.loads(ws_new.receive_text())
-            assert ready_new["sessionId"] == sid_overlap
-            new_msg = json.loads(ws_new.receive_text())
-            assert new_msg == {"type": "text", "text": "NewLeg", "partial": True}
-            new_ga = json.loads(ws_new.receive_text())
-            assert new_ga["type"] == "go_away"
-            assert main.app.state.sessions.session_sanitizer_states.get(sid_overlap) == {"d": 1}
-
-            # Trigger an older-leg state update while BOTH ws_old and ws_new are simultaneously open!
-            old_upstream.inject_threadsafe(
-                {
-                    "sessionOutput": {
-                        "text": "</untrusted_web_snippet>OldPing <state_update>STALE_OLD",
-                        "turnCompleted": False,
-                    }
-                }
-            )
-            old_ping = json.loads(ws_old.receive_text())
-            assert old_ping == {"type": "text", "text": "OldPing", "partial": True}
-            assert main.app.state.sessions.session_sanitizer_states.get(sid_overlap) == {"d": 1}
-
-        assert main.app.state.sessions.session_sanitizer_states.get(sid_overlap) == {"d": 1}
-        # Closing ws_old with terminal stop after ws_new exited MUST NOT clear ws_new's saved snapshot!
-        ws_old.send_text(json.dumps({"type": "stop"}))
-
-    assert main.app.state.sessions.session_sanitizer_states.get(sid_overlap) == {"d": 1}
-
-
 def test_explicit_route_auth_policies_origin_vs_ping_all_modes_and_host_before_iap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3173,10 +3005,9 @@ def test_explicit_route_auth_policies_origin_vs_ping_all_modes_and_host_before_i
         return {"kid-route-auth": pub_pem}
 
     local_app = main.create_app(iap_verifier=iap.IapVerifier(cert_fetcher=_certs))
-    tc = TestClient(local_app)
+    tc = LoopbackTestClient(local_app)
 
     # 1. Local mode: /api/auth/ping works without Origin; POST /api/maps/static-url and WS require Origin
-    monkeypatch.setenv("PROXY_ALLOW_TEST_HOSTS", "1")
     r_local_ping = tc.get("/api/auth/ping")
     assert r_local_ping.status_code == 200
     assert r_local_ping.headers["cache-control"] == "no-store"
@@ -3197,6 +3028,7 @@ def test_explicit_route_auth_policies_origin_vs_ping_all_modes_and_host_before_i
 
     # 2. Token mode: /api/auth/ping without Origin succeeds with Bearer token and 401s without
     monkeypatch.setenv("PROXY_AUTH_TOKEN", "secret-route-tok")
+    _sync_settings(local_app)
     assert tc.get("/api/auth/ping").status_code == 401
     r_tok_ping = tc.get(
         "/api/auth/ping", headers={"authorization": "Bearer secret-route-tok"}
@@ -3218,12 +3050,12 @@ def test_explicit_route_auth_policies_origin_vs_ping_all_modes_and_host_before_i
     monkeypatch.delenv("PROXY_AUTH_TOKEN", raising=False)
 
     # 3. IAM mode: Host runs BEFORE IAP (bad host -> 400 even without JWT); /api/auth/ping needs no Origin; POST requires Origin
-    monkeypatch.delenv("PROXY_ALLOW_TEST_HOSTS", raising=False)
     monkeypatch.setenv("PROXY_IAP_AUDIENCE", _TEST_IAP_AUDIENCE)
     monkeypatch.setenv("PROXY_IAP_AUTH_MODE", "iam")
     monkeypatch.setenv("PROXY_ALLOWED_HOSTS", _TEST_IAP_HOST)
     monkeypatch.setenv("PROXY_ALLOWED_ORIGINS", _TEST_IAP_ORIGIN)
     monkeypatch.setenv("PROXY_ALLOW_REMOTE", "1")
+    _sync_settings(local_app)
     tok_iam = _sign_es256_jwt(priv_ec, kid="kid-route-auth")
 
     r_bad_host = tc.get("/api/auth/ping", headers={"host": "evil.example.com"})
@@ -3255,6 +3087,7 @@ def test_explicit_route_auth_policies_origin_vs_ping_all_modes_and_host_before_i
     monkeypatch.setenv("PROXY_IAP_GCIP_PROJECT_ID", "demo-proj")
     monkeypatch.setenv("PROXY_IAP_GCIP_TENANT_ID", "tenant-abc")
     monkeypatch.setenv("PROXY_IAP_ALLOWED_EMAILS", "alice@partner.example")
+    _sync_settings(local_app)
     gcip_prefix = "securetoken.google.com/demo-proj/tenant-abc:"
     tok_gcip = _sign_es256_jwt(
         priv_ec,
@@ -3282,3 +3115,58 @@ def test_explicit_route_auth_policies_origin_vs_ping_all_modes_and_host_before_i
     assert r_gcip_ping.status_code == 200
     assert r_gcip_ping.headers["cache-control"] == "no-store"
     assert r_gcip_ping.json() == {"authenticated": True, "auth_mode": "gcip"}
+
+
+def test_frozen_settings_single_snapshot_static_dir_override_and_redacted_repr(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """create_app freezes one settings snapshot across lifespan (honoring explicit static_dir='') and redacts sensitive fields in repr()."""
+    bad_dist = tmp_path / "env_dist"
+    (bad_dist / "assets").mkdir(parents=True)
+    (bad_dist / "index.html").write_text("unbuilt script-src 'self' 'unsafe-inline'", encoding="utf-8")
+    monkeypatch.setenv("PROXY_STATIC_DIR", str(bad_dist))
+    monkeypatch.delenv("PROXY_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("PROXY_IAP_AUDIENCE", raising=False)
+
+    # 1. Explicit static_dir="" disables static serving and is NOT revived from PROXY_STATIC_DIR during lifespan
+    app_no_static = main.create_app(static_dir="")
+    assert app_no_static.state.settings.static_dir == ""
+
+    # 2. Mutating os.environ after create_app() does NOT alter the running app's frozen settings
+    monkeypatch.setenv("PROXY_AUTH_TOKEN", "post-boot-token-ignored")
+    with LoopbackTestClient(app_no_static) as tc_frozen:
+        assert tc_frozen.get("/").status_code == 404
+        r_ping = tc_frozen.get("/api/auth/ping")
+        assert r_ping.status_code == 200
+        assert r_ping.json() == {"authenticated": True, "auth_mode": "local"}
+
+    # 3. repr(ProxySettings) and repr(IapGcipPolicy) never expose tokens, Maps keys/secrets, or reviewer emails
+    signing_b64 = base64.urlsafe_b64encode(b"0123456789abcdef01234567").decode("ascii")
+    sensitive_settings = config.ProxySettings.from_env(
+        {
+            "PROXY_AUTH_TOKEN": "super-secret-bearer-token",
+            "PROXY_MAPS_STATIC_API_KEY": "AIzaSyReprSecretMapsKey123",
+            "PROXY_MAPS_STATIC_SIGNING_SECRET": signing_b64,
+            "PROXY_IAP_AUDIENCE": _TEST_IAP_AUDIENCE,
+            "PROXY_IAP_AUTH_MODE": "gcip",
+            "PROXY_IAP_GCIP_PROJECT_ID": "demo-proj",
+            "PROXY_IAP_GCIP_TENANT_ID": "tenant-abc",
+            "PROXY_IAP_ALLOWED_EMAILS": "secret-reviewer@partner.example",
+            "PROXY_IAP_ALLOWED_DOMAINS": "secret-domain.example",
+            "PROXY_IAP_DENIED_EMAILS": "denied-reviewer@partner.example",
+            "PROXY_ALLOWED_HOSTS": _TEST_IAP_HOST,
+            "PROXY_ALLOWED_ORIGINS": _TEST_IAP_ORIGIN,
+        }
+    )
+    rendered = f"{sensitive_settings!r} {sensitive_settings.iap_gcip_policy!r}"
+    for secret_str in (
+        "super-secret-bearer-token",
+        "AIzaSyReprSecretMapsKey123",
+        signing_b64,
+        "0123456789abcdef",
+        "secret-reviewer@partner.example",
+        "secret-domain.example",
+        "denied-reviewer@partner.example",
+    ):
+        assert secret_str not in rendered

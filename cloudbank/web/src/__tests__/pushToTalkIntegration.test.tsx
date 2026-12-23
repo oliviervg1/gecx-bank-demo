@@ -7,7 +7,9 @@ import {
   PTT_MIC_IDLE_RELEASE_MS,
   useAgent,
 } from '../agent/AgentProvider'
+import { MAX_LATCH_MS } from '../agent/useHoldToTalk'
 import { BankingViewStateProvider } from '../agent/BankingViewStateProvider'
+import { ConciergePill } from '../components/ConciergePill'
 import { PersonaProvider } from '../personas/PersonaProvider'
 
 interface FakeTrack {
@@ -154,6 +156,7 @@ function Probe() {
     <div>
       <span data-testid="phase">{a.phase}</span>
       <span data-testid="ptt">{String(a.pushToTalk)}</span>
+      <ConciergePill />
       <button data-testid="begin" onClick={() => void a.beginTalking()}>
         begin
       </button>
@@ -162,6 +165,9 @@ function Probe() {
       </button>
       <button data-testid="stop" onClick={a.stopMic}>
         stop
+      </button>
+      <button data-testid="submit-text" onClick={() => a.submitText('Show my balance')}>
+        submit-text
       </button>
     </div>
   )
@@ -307,6 +313,198 @@ describe('push-to-talk over the wire', () => {
     })
     expect(screen.getByTestId('phase').textContent).toBe('capturing')
     expect(sentSilence(ws)).toBe(false)
+  })
+
+  it('stops active keyboard-latched PTT mic before sending text so non-silent PCM never leaks while thinking (F8)', async () => {
+    const ws = await mount()
+    const pill = screen.getByRole('button', { name: 'Hold to talk' })
+
+    // Keyboard Enter (detail === 0) latches PTT capture open
+    await act(async () => {
+      fireEvent.click(pill, { detail: 0 })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('phase').textContent).toBe('capturing')
+    expect(sentSilence(ws)).toBe(false)
+
+    // Submitting text while latched MUST stop hardware mic before sending text frame
+    const beforeSubmit = ws.sent.length
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('submit-text'))
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('phase').textContent).toBe('thinking')
+    expect(tracks[0]!.stop).toHaveBeenCalledTimes(1)
+    const sentAfter = ws.sent.slice(beforeSubmit).map((s) => JSON.parse(s) as { type: string; text?: string })
+    expect(sentAfter).toEqual([{ type: 'text', text: 'Show my balance' }])
+
+    // Even if a late worklet tick arrives while phase === 'thinking', zero audio frames escape
+    const countBeforeLateTick = ws.sent.length
+    act(() => {
+      workletPort?.onmessage?.({ data: new Float32Array(160).fill(0.7) })
+    })
+    expect(ws.sent.length).toBe(countBeforeLateTick)
+  })
+
+  it('preserves real pill hold across paused -> connecting -> ready and cancels queued capture if released early (F9)', async () => {
+    const ws1 = await mount()
+    // Idle expiry pauses session
+    await act(async () => {
+      ws1.deliver({ type: 'session_expired', message: 'Session paused due to inactivity' })
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('phase').textContent).toBe('paused')
+
+    // Case A: press from paused, keep holding through connecting -> ready -> capture starts!
+    const pill = screen.getByRole('button', { name: /Session paused/i })
+    await act(async () => {
+      fireEvent.pointerDown(pill, { pointerId: 10, button: 0 })
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('phase').textContent).toBe('connecting')
+    const ws2 = sockets[sockets.length - 1]!
+    await act(async () => {
+      ws2.open()
+      ws2.deliver({ type: 'ready', sessionId: 'sess-resumed-hold' })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('phase').textContent).toBe('capturing')
+    expect(sentSilence(ws2)).toBe(false)
+
+    await act(async () => {
+      fireEvent.pointerUp(pill, { pointerId: 10, button: 0 })
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('phase').textContent).toBe('thinking')
+
+    // Case B: pause again, press from paused, release BEFORE ready -> capture NEVER starts!
+    await act(async () => {
+      ws2.deliver({ type: 'session_expired', message: 'Session paused due to inactivity' })
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('phase').textContent).toBe('paused')
+    const pausedPill = screen.getByRole('button', { name: /Session paused/i })
+    await act(async () => {
+      fireEvent.pointerDown(pausedPill, { pointerId: 11, button: 0 })
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('phase').textContent).toBe('connecting')
+    await act(async () => {
+      fireEvent.pointerUp(pausedPill, { pointerId: 11, button: 0 })
+      await Promise.resolve()
+    })
+    const ws3 = sockets[sockets.length - 1]!
+    await act(async () => {
+      ws3.open()
+      ws3.deliver({ type: 'ready', sessionId: 'sess-released-early' })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('phase').textContent).toBe('ready')
+  })
+
+  it('cancels keyboard-latched capture across go_away on blur or second Enter and preserves original 60s latch deadline on uninterrupted resume (F14)', async () => {
+    vi.useFakeTimers()
+    try {
+      const ws1 = await mount()
+      const pill = screen.getByRole('button', { name: 'Hold to talk' })
+
+      // 1. Keyboard latch -> go_away -> window blur during connecting -> ready MUST NOT reopen mic!
+      await act(async () => {
+        fireEvent.click(pill, { detail: 0 })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('capturing')
+
+      await act(async () => {
+        ws1.deliver({ type: 'go_away', sessionId: 'sess-ptt' })
+        await Promise.resolve()
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('connecting')
+
+      await act(async () => {
+        fireEvent.blur(window)
+        await Promise.resolve()
+      })
+      const ws2 = sockets[sockets.length - 1]!
+      await act(async () => {
+        ws2.open()
+        ws2.deliver({ type: 'ready', sessionId: 'sess-ptt' })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('ready')
+
+      // 2. Keyboard latch -> go_away -> second Enter during connecting -> ready MUST NOT reopen mic!
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Hold to talk' }), { detail: 0 })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('capturing')
+      await act(async () => {
+        ws2.deliver({ type: 'go_away', sessionId: 'sess-ptt' })
+        await Promise.resolve()
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('connecting')
+      const cancelBtn = screen.getByRole('button', { name: 'Connecting… · Cancel microphone' })
+      expect(cancelBtn).not.toHaveAttribute('aria-disabled')
+      await act(async () => {
+        fireEvent.click(cancelBtn, { detail: 0 })
+        await Promise.resolve()
+      })
+      // Once cancelled while still connecting, pill reverts to ordinary disabled Connecting… button
+      const ordinaryConnectingBtn = screen.getByRole('button', { name: 'Connecting…' })
+      expect(ordinaryConnectingBtn).toHaveAttribute('aria-disabled', 'true')
+      const ws3 = sockets[sockets.length - 1]!
+      await act(async () => {
+        ws3.open()
+        ws3.deliver({ type: 'ready', sessionId: 'sess-ptt' })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('ready')
+
+      // 3. Uninterrupted keyboard latch -> 40s elapsed -> go_away -> ready retains original 60s deadline (fires at +20s, not +60s)!
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Hold to talk' }), { detail: 0 })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('capturing')
+
+      await act(async () => {
+        vi.advanceTimersByTime(40_000)
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('capturing')
+
+      await act(async () => {
+        ws3.deliver({ type: 'go_away', sessionId: 'sess-ptt' })
+        await Promise.resolve()
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('connecting')
+
+      const ws4 = sockets[sockets.length - 1]!
+      await act(async () => {
+        ws4.open()
+        ws4.deliver({ type: 'ready', sessionId: 'sess-ptt' })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('capturing')
+
+      // Advancing remaining 20s + 100ms hits the original 60s latch cap (not reset to another 60s!)
+      await act(async () => {
+        vi.advanceTimersByTime(MAX_LATCH_MS - 40_000 + 100)
+        await Promise.resolve()
+      })
+      expect(screen.getByTestId('phase').textContent).not.toBe('capturing')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

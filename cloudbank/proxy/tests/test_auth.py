@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import TEST_BASE_URL, TEST_CLIENT_ADDR
 from proxy import main
 from proxy.auth import GoogleTokenProvider
 
@@ -102,28 +103,30 @@ async def test_raises_when_refresh_leaves_token_none() -> None:
 
 def test_lifespan_warms_credentials_when_enabled_and_tolerates_missing_adc(
     monkeypatch: pytest.MonkeyPatch,
-    allow_test_hosts: None,
 ) -> None:
     # 1. Default (unset PROXY_WARM_CREDENTIALS) warms app.state.token_provider without PYTEST_CURRENT_TEST magic.
     monkeypatch.delenv("PROXY_WARM_CREDENTIALS", raising=False)
+    app_default = main.create_app()
     warm_mock = AsyncMock(return_value="warm-token")
-    monkeypatch.setattr(main.app.state.token_provider, "get_token", warm_mock)
-    with TestClient(main.app) as tc:
+    monkeypatch.setattr(app_default.state.token_provider, "get_token", warm_mock)
+    with TestClient(app_default, base_url=TEST_BASE_URL, client=TEST_CLIENT_ADDR) as tc:
         assert tc.get("/health").status_code == 200
     assert warm_mock.await_count == 1
 
     # 2. Missing local ADC during startup does not crash lifespan.
     monkeypatch.setenv("PROXY_WARM_CREDENTIALS", "1")
+    app_failing = main.create_app()
     failing_mock = AsyncMock(side_effect=RuntimeError("no local ADC"))
-    monkeypatch.setattr(main.app.state.token_provider, "get_token", failing_mock)
-    with TestClient(main.app) as tc:
+    monkeypatch.setattr(app_failing.state.token_provider, "get_token", failing_mock)
+    with TestClient(app_failing, base_url=TEST_BASE_URL, client=TEST_CLIENT_ADDR) as tc:
         assert tc.get("/health").status_code == 200
     assert failing_mock.await_count == 1
 
     # 3. Explicitly disabled via PROXY_WARM_CREDENTIALS=0: skips ADC warm-up cleanly.
     monkeypatch.setenv("PROXY_WARM_CREDENTIALS", "0")
+    app_skipped = main.create_app()
     skipped_mock = AsyncMock(return_value="unused")
-    monkeypatch.setattr(main.app.state.token_provider, "get_token", skipped_mock)
-    with TestClient(main.app) as tc:
+    monkeypatch.setattr(app_skipped.state.token_provider, "get_token", skipped_mock)
+    with TestClient(app_skipped, base_url=TEST_BASE_URL, client=TEST_CLIENT_ADDR) as tc:
         assert tc.get("/health").status_code == 200
     assert skipped_mock.await_count == 0

@@ -5,7 +5,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import os
 from collections.abc import AsyncIterator, Mapping
 from typing import Any, cast
 
@@ -19,16 +18,11 @@ from .auth import GoogleTokenProvider
 from .config import (
     MAX_UPSTREAM_FRAME_BYTES,
     VALID_PERSONAS,
+    ProxySettings,
     VariableValidationError,
     build_session_variables,
-    keepalive_seconds,
     load_app_resource,
     load_persona_snapshot,
-    max_idle_seconds,
-    max_session_seconds,
-    should_warm_credentials,
-    start_timeout_seconds,
-    validate_runtime_security_config,
     validate_start_params,
 )
 from .iap import IapVerifier
@@ -71,14 +65,13 @@ _NO_STORE_JSON_HEADERS: Mapping[str, str] = {
 
 @contextlib.asynccontextmanager
 async def _lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
-    fastapi_app.state.static_bundle = validate_runtime_security_config(
-        static_dir=fastapi_app.state.static_dir or None
-    )
+    settings: ProxySettings = fastapi_app.state.settings
+    fastapi_app.state.static_bundle = settings.validate_security()
     warm_shared_assets()
     for persona in VALID_PERSONAS:
         load_persona_snapshot(persona)
     load_rewards_merchants()
-    if should_warm_credentials():
+    if settings.warm_credentials:
         try:
             async with asyncio.timeout(2.0):
                 token_provider: GoogleTokenProvider = fastapi_app.state.token_provider
@@ -151,11 +144,12 @@ async def _ws_agent_handler(ws: WebSocket) -> None:
 
 
 async def _run_session(ws: WebSocket, *, iap_sub: str | None = None) -> None:
+    settings: ProxySettings = ws.app.state.settings
     sessions: SessionRegistry = ws.app.state.sessions
     token_provider: GoogleTokenProvider = ws.app.state.token_provider
 
     try:
-        async with asyncio.timeout(start_timeout_seconds()):
+        async with asyncio.timeout(settings.start_timeout_seconds):
             start_raw = await _receive_ws_text(ws)
     except WebSocketDisconnect:
         return
@@ -250,18 +244,10 @@ async def _run_session(ws: WebSocket, *, iap_sub: str | None = None) -> None:
             additional_headers=upstream_headers,
             max_size=MAX_UPSTREAM_FRAME_BYTES,
         ) as upstream:
-            attachment_token, initial_sanitizer_state = sessions.attach_leg(
-                resolved_session_id,
-                start.persona,
-                iap_sub=iap_sub,
-                is_resume=is_resume,
+            sessions.record_session_binding(
+                resolved_session_id, start.persona, iap_sub=iap_sub
             )
-
-            def _update_sanitizer_state(state: dict[str, Any] | None) -> None:
-                sessions.update_sanitizer_state(
-                    resolved_session_id, attachment_token, state
-                )
-
+            sessions.mark_session_active(resolved_session_id)
             try:
                 relay = Relay(
                     browser=_FastApiBrowserAdapter(ws),
@@ -270,19 +256,13 @@ async def _run_session(ws: WebSocket, *, iap_sub: str | None = None) -> None:
                     session_id=resolved_session_id,
                     persona_variables=persona_variables,
                     is_resume=is_resume,
-                    keepalive_interval_seconds=keepalive_seconds(),
-                    max_idle_seconds=max_idle_seconds(),
-                    max_session_seconds=max_session_seconds(),
-                    initial_sanitizer_state=initial_sanitizer_state,
-                    on_sanitizer_state_change=_update_sanitizer_state,
+                    keepalive_interval_seconds=settings.keepalive_seconds,
+                    max_idle_seconds=settings.max_idle_seconds,
+                    max_session_seconds=settings.max_session_seconds,
                 )
                 await relay.run(start=start)
             finally:
-                sessions.detach_leg(
-                    resolved_session_id,
-                    attachment_token,
-                    terminal_close=bool(relay is not None and relay.terminal_close),
-                )
+                sessions.mark_session_inactive(resolved_session_id)
     except BinaryFrameError:
         log.warning("closing session after unsupported binary client frame")
         await _fail(ws, "binary frames are not supported", code=1003)
@@ -354,9 +334,14 @@ async def _post_maps_static_url(request: Request) -> Response:
         body_chunks.append(chunk)
     raw_body = b"".join(body_chunks)
 
+    settings: ProxySettings = request.app.state.settings
     try:
         parsed_req = StaticMapUrlRequest.model_validate_json(raw_body)
-        url = build_static_map_url(parsed_req)
+        url = build_static_map_url(
+            parsed_req,
+            api_key=settings.maps_static_api_key,
+            signing_secret=settings.maps_static_signing_secret,
+        )
     except (ValidationError, UnknownMerchantError, UnicodeDecodeError):
         return JSONResponse(
             {"detail": "invalid maps static url request"},
@@ -389,11 +374,13 @@ def _auth_ping(request: Request) -> Response:
 
 def create_app(
     *,
+    settings: ProxySettings | None = None,
     static_dir: str | None = None,
     iap_verifier: IapVerifier | None = None,
     token_provider: GoogleTokenProvider | None = None,
 ) -> FastAPI:
-    """Construct the FastAPI proxy application with Host -> IAP middleware ordering."""
+    """Construct the FastAPI proxy application with frozen ProxySettings and Host -> IAP middleware ordering."""
+    effective_settings = settings or ProxySettings.from_env(static_dir=static_dir)
     fastapi_app = FastAPI(
         title="Cloudbank BidiRunSession proxy",
         lifespan=_lifespan,
@@ -402,10 +389,14 @@ def create_app(
         openapi_url=None,
         redirect_slashes=False,
     )
-    fastapi_app.state.sessions = SessionRegistry()
+    fastapi_app.state.settings = effective_settings
+    fastapi_app.state.sessions = SessionRegistry(
+        max_sessions=effective_settings.max_sessions,
+        max_sessions_per_user=effective_settings.max_sessions_per_user,
+    )
     fastapi_app.state.iap_verifier = iap_verifier or IapVerifier()
     fastapi_app.state.token_provider = token_provider or GoogleTokenProvider()
-    fastapi_app.state.static_dir = ""
+    fastapi_app.state.static_dir = effective_settings.static_dir
     fastapi_app.state.static_bundle = None
 
     # Starlette's `add_middleware` wraps LIFO: `ProxyTrustedHostMiddleware` added
@@ -431,14 +422,8 @@ def create_app(
     )
     fastapi_app.add_api_websocket_route("/ws/agent", _ws_agent_handler)
 
-    effective_static_dir = (
-        static_dir
-        if static_dir is not None
-        else os.environ.get("PROXY_STATIC_DIR", "").strip()
-    )
-    fastapi_app.state.static_dir = effective_static_dir
-    if effective_static_dir:
-        register_static_spa_routes(fastapi_app, effective_static_dir)
+    if effective_settings.static_dir:
+        register_static_spa_routes(fastapi_app, effective_settings.static_dir)
 
     return fastapi_app
 

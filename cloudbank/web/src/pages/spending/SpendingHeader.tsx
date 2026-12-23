@@ -34,7 +34,11 @@ export function isSpendingTopSubview(view: SpendingView): view is SpendingTopTab
 }
 
 export function SpendingHeader({ breadcrumb, showPeriodSelector = true }: Props) {
-  const { view, period, setView, setPeriod } = useBankingViewState()
+  const {
+    spending: { view, period },
+    setView,
+    setPeriod,
+  } = useBankingViewState()
   const { demoDate } = usePersona()
 
   const periodOptions: Array<{ id: SpendingPeriod; label: string }> = [

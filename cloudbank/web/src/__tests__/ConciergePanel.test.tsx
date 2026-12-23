@@ -208,7 +208,7 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
       ws.deliver({
         type: 'text',
         partial: true,
-        text: '<neutral> Your spend is £77.15 HIGHER than October and Netflix was FLAGGED.',
+        text: 'Your spend is £77.15 HIGHER than October and Netflix was FLAGGED.',
       })
     })
     const stream = screen.getByTestId('conversation-stream')
@@ -222,20 +222,19 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
       ws.deliver({
         type: 'text',
         partial: false,
-        text: '<warm><positive> To cancel Netflix in the UK, open Account settings or FREEZE your card (4.50% AER, no ERC via BACS or CHAPS). [Diagnosis context: internal [nested] search payload]',
+        text: 'To cancel Netflix in the UK, open Account settings or FREEZE your card (4.50% AER, no ERC via BACS or CHAPS).',
       })
       ws.deliver({
         type: 'search_suggestions',
         htmls: ['<div class="chip">how to cancel Netflix UK</div>'],
         webSearchQueries: ['how to cancel Netflix subscription UK'],
         citations: [
-          { title: 'youtube.com', uri: 'https://www.youtube.com/shorts/BgZfIYTa-cA' },
-          { title: 'thenational.scot', uri: 'https://www.thenational.scot/cancel-netflix/' },
-          { title: 'subsorted.co.uk', uri: 'https://subsorted.co.uk/cancel-netflix.html' },
+          { title: 'Evil URI', uri: 'javascript:alert(1)' },
           { title: 'Netflix Help Centre', uri: 'https://help.netflix.com/cancel' },
           { title: 'Duplicate Netflix', uri: 'https://help.netflix.com/en/node/407' },
-          { title: 'emma-app.com', uri: 'https://emma-app.com/how-to-cancel/netflix' },
-          { title: 'Evil URI', uri: 'javascript:alert(1)' },
+          { title: 'Spotify Support', uri: 'https://support.spotify.com/uk/article/close-account/' },
+          { title: 'Apple Support', uri: 'https://support.apple.com/en-gb/118428' },
+          { title: 'Extra Help Page', uri: 'https://help.disneyplus.com/article/cancel' },
         ],
       })
       ws.deliver({
@@ -251,8 +250,6 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
       'Cloudbank Concierge: To cancel Netflix in the UK, open Account settings or FREEZE your card (4.50% AER, no ERC via BACS or CHAPS).',
     )
     expect(stream.textContent).toContain('4.50% AER')
-    expect(stream.textContent).not.toContain('Diagnosis context')
-    expect(stream.textContent).not.toContain('<positive>')
 
     const suggestionsBlock = screen.getByTestId('search-suggestions-block')
     expect(suggestionsBlock).toHaveTextContent(/Web search results/i)
@@ -262,7 +259,11 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     expect(iframe?.getAttribute('sandbox')).toBe('allow-popups allow-popups-to-escape-sandbox')
     const citationLinks = Array.from(suggestionsBlock.querySelectorAll('a'))
     expect(citationLinks).toHaveLength(3)
-    expect(citationLinks[0]).toHaveTextContent('Netflix Help Centre')
+    expect(citationLinks.map((a) => ({ label: a.textContent, href: a.getAttribute('href') }))).toEqual([
+      { label: 'Netflix Help Centre', href: 'https://help.netflix.com/cancel' },
+      { label: 'Spotify Support', href: 'https://support.spotify.com/uk/article/close-account/' },
+      { label: 'Apple Support', href: 'https://support.apple.com/en-gb/118428' },
+    ])
 
     // 4. Savings, Mortgage, Profile, and Home sync
     await act(async () => {
@@ -520,7 +521,7 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     }
   })
 
-  it('preserves WCAG 2.1 SC 2.5.3 Label in Name across spacebar and responsive concierge toggles', async () => {
+  it('preserves WCAG 2.1 SC 2.5.3 Label in Name on the responsive concierge toggle', async () => {
     render(<App />)
     const ws = sockets[sockets.length - 1]!
     await act(async () => {
@@ -543,14 +544,7 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
       }
     }
 
-    const spacebarToggle = screen.getByTestId('spacebar-shortcut-toggle')
-    expect(spacebarToggle).toHaveAttribute('aria-pressed', 'true')
-    expect(spacebarToggle).toHaveAccessibleName('Spacebar: On (hold-to-talk shortcut)')
-    assertVisibleTextInAriaLabels()
-
-    fireEvent.click(spacebarToggle)
-    expect(spacebarToggle).toHaveAttribute('aria-pressed', 'false')
-    expect(spacebarToggle).toHaveAccessibleName('Spacebar: Off (hold-to-talk shortcut)')
+    expect(screen.queryByTestId('spacebar-shortcut-toggle')).toBeNull()
     assertVisibleTextInAriaLabels()
 
     const responsiveToggle = screen.getByTestId('responsive-concierge-toggle')
@@ -617,7 +611,7 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     ).toHaveAttribute('href', 'https://www.google.com/search?q=weather+Manchester')
   })
 
-  it('highlights known venues in Wave 2 concise prose, renders explicit bullets and inline **bold** cleanly, and surfaces ServerSessionExpired across empty and populated transcripts', async () => {
+  it('renders explicit bullets and inline **bold** cleanly and surfaces ServerSessionExpired across empty and populated transcripts', async () => {
     render(<App />)
     const ws = sockets[sockets.length - 1]!
     await act(async () => {
@@ -637,7 +631,7 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     // Reconnect fresh to test populated transcript formatting + populated paused banner
     await act(async () => {
       const input = screen.getByLabelText('Ask your Cloudbank concierge')
-      fireEvent.change(input, { target: { value: 'food' } })
+      fireEvent.change(input, { target: { value: 'balance' } })
       fireEvent.submit(input.closest('form')!)
     })
     const ws3 = sockets[sockets.length - 1]!
@@ -647,27 +641,9 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
       ws3.deliver({
         type: 'text',
         partial: false,
-        text: "Near Northern Quarter, Manchester today: Evelyn's Cafe Bar, open ten till ten, for 15% off brunch and lunch dishes; Foundation Coffee House for 12% cashback on artisan coffee and breakfast bowls; Bundobust Manchester for £5 off Indian street food; and Siop Shop for a free doughnut. This uses Google Maps data, with full hours and source links in the Rewards panel.",
-      })
-      ws3.deliver({ type: 'turn_complete', turnIndex: 1 })
-    })
-
-    const formatted = screen.getByTestId('assistant-formatted-content')
-    expect(Array.from(formatted.querySelectorAll('strong')).map((el) => el.textContent)).toEqual([
-      "Evelyn's Cafe Bar",
-      'Foundation Coffee House',
-      'Bundobust Manchester',
-      'Siop Shop',
-    ])
-
-    await act(async () => {
-      ws3.deliver({ type: 'transcript', text: 'balance', isFinal: true })
-      ws3.deliver({
-        type: 'text',
-        partial: false,
         text: 'Your balance is **£4,250.75** today.',
       })
-      ws3.deliver({ type: 'turn_complete', turnIndex: 2 })
+      ws3.deliver({ type: 'turn_complete', turnIndex: 1 })
     })
 
     let allFormatted = screen.getAllByTestId('assistant-formatted-content')
@@ -675,7 +651,7 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     expect(latest.querySelector('strong')?.textContent).toBe('£4,250.75')
     expect(latest.textContent).not.toContain('**')
     expect(screen.getByTestId('concierge-turn-announcer').textContent).toBe(
-      'Cloudbank Concierge: Your balance is £4,250.75 today.\u200B',
+      'Cloudbank Concierge: Your balance is £4,250.75 today.',
     )
 
     await act(async () => {
@@ -683,9 +659,9 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
       ws3.deliver({
         type: 'text',
         partial: false,
-        text: 'Balances:\n- **Current account** -£50.00\n- **Current account: £50** available\n- Unitom for **15% off** books\n- Stop 1 (Morning): **Siop Shop** (Free doughnut)',
+        text: 'Balances:\n- **Current account** -£50.00\n- **Current account: £50** available\n- **Unitom** for **15% off** books\n- Stop 1 (Morning): **Siop Shop** (Free doughnut)',
       })
-      ws3.deliver({ type: 'turn_complete', turnIndex: 3 })
+      ws3.deliver({ type: 'turn_complete', turnIndex: 2 })
     })
 
     allFormatted = screen.getAllByTestId('assistant-formatted-content')
@@ -701,8 +677,7 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     ).toEqual(['Unitom', '15% off'])
     expect(
       Array.from(summaryItems[3]!.querySelectorAll('strong')).map((el) => el.textContent),
-    ).toEqual(['Stop 1 (Morning): Siop Shop'])
-    expect(summaryItems[3]!.querySelector('strong strong')).toBeNull()
+    ).toEqual(['Siop Shop'])
     expect(latest.textContent).not.toContain('**')
 
     // 2. Populated transcript: idle expiry shows paused banner (no reload button)

@@ -44,7 +44,7 @@ afterEach(() => {
 })
 
 describe('RewardsMap', () => {
-  it('omits origin when showOriginPin is false, quantizes exact half-up 3dp (including negative ties) when true, and falls back to SVG on error', async () => {
+  it('omits origin when showOriginPin is false, forwards origin when enabled, and falls back to a coordinate-free stop summary card on image error', async () => {
     const staticUrl =
       'https://maps.googleapis.com/maps/api/staticmap?size=640x320&scale=2&key=TEST_KEY'
     const fetchMock = vi.fn().mockResolvedValue({
@@ -74,7 +74,7 @@ describe('RewardsMap', () => {
     expect(bodyWithoutPin.showOriginPin).toBe(false)
     expect(bodyWithoutPin).not.toHaveProperty('origin')
 
-    // Enabling showOriginPin sends exact Decimal half-up 3dp coords (51.3825 -> 51.383, -2.3605 -> -2.361)
+    // Enabling showOriginPin forwards origin to our same-origin proxy (which performs canonical 3dp quantization)
     rerender(
       <RewardsMap
         merchants={SYNTHETIC_PAIR}
@@ -82,7 +82,7 @@ describe('RewardsMap', () => {
         travelMode="WALK"
         arrivalLeg={null}
         itineraryLegs={[]}
-        selectedMerchantId=""
+        selectedMerchantId="synth-venue-2"
         originCoords={{ lat: 51.3825, lng: -2.3605 }}
         showOriginPin={true}
         areaLabel="Bath Centre"
@@ -92,50 +92,28 @@ describe('RewardsMap', () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
     const bodyWithPin = JSON.parse(String((fetchMock.mock.calls[1]![1] as RequestInit).body))
     expect(bodyWithPin.showOriginPin).toBe(true)
-    expect(bodyWithPin.origin).toEqual({ lat: 51.383, lng: -2.361 })
+    expect(bodyWithPin.origin).toEqual({ lat: 51.3825, lng: -2.3605 })
 
-    // On <img> error, falls back cleanly to non-interactive accessible editorial SVG schematic
-    // plotting the exact same 3dp quantized origin (zero raw GPS precision leak in SVG coords!)
-    // Because SYNTHETIC_PAIR spans (51.382, -2.360)..(51.383, -2.361) in Bath, an unquantized
-    // midpoint (51.3825, -2.3605) would land at the SVG centre (320, 160), whereas the 3dp
-    // quantized origin (51.383, -2.361) lands exactly on Stop 2's pin (~68 px away!).
+    // On <img> error, falls back cleanly to a coordinate-free stop summary card (zero SVG/GPS coordinates in DOM)
     const liveImg = await screen.findByTestId('rewards-google-static-map')
     fireEvent.error(liveImg)
-    const svg = await screen.findByTestId('rewards-svg-fallback-map')
-    expect(svg).toBeInTheDocument()
-    expect(svg.querySelectorAll('[onclick]')).toHaveLength(0)
-    const rawOriginCircle = svg.querySelector('[data-testid="rewards-svg-origin-pin"] circle')!
-    const rawOriginCx = rawOriginCircle.getAttribute('cx')
-    const rawOriginCy = rawOriginCircle.getAttribute('cy')
-    const stop2Circle = svg.querySelector('[data-pin-merchant-id="synth-venue-2"] circle')!
-    expect(rawOriginCx).toBe(stop2Circle.getAttribute('cx'))
-    expect(rawOriginCy).toBe(stop2Circle.getAttribute('cy'))
-    expect(rawOriginCx).not.toBe('320')
-    expect(rawOriginCy).not.toBe('160')
-
-    // Re-render with pre-quantized 3dp coords (51.383, -2.361) -> identical SVG pin coordinates
-    rerender(
-      <RewardsMap
-        merchants={SYNTHETIC_PAIR}
-        mode="nearby"
-        travelMode="WALK"
-        arrivalLeg={null}
-        itineraryLegs={[]}
-        selectedMerchantId=""
-        originCoords={{ lat: 51.383, lng: -2.361 }}
-        showOriginPin={true}
-        areaLabel="Bath Centre"
-        hasLiveRoutes={true}
-      />,
+    const card = await screen.findByRole('region', {
+      name: 'Summary of 2 local rewards venues around Bath Centre',
+    })
+    expect(card).toHaveAttribute('data-testid', 'rewards-map-summary-card')
+    expect(screen.getByTestId('rewards-summary-origin-badge')).toHaveTextContent(
+      /Start area included/i,
     )
-    const quantizedCircle = screen
-      .getByTestId('rewards-svg-fallback-map')
-      .querySelector('[data-testid="rewards-svg-origin-pin"] circle')!
-    expect(quantizedCircle.getAttribute('cx')).toBe(rawOriginCx)
-    expect(quantizedCircle.getAttribute('cy')).toBe(rawOriginCy)
+    expect(card.textContent).toContain('Synthetic Venue 1')
+    expect(card.textContent).toContain('Synthetic Venue 2')
+    expect(card.textContent).not.toMatch(/51\.38|-2\.36/)
+    expect(card.querySelector('[data-summary-merchant-id="synth-venue-2"]')).toHaveAttribute(
+      'data-selected',
+      'true',
+    )
   })
 
-  it('orders [arrivalPoly, ...adjacentLegPolys] for POST /api/maps/static-url and SVG fallback, withholds arrival when pin is off, and surfaces incomplete-route guidance without fabricating chords', async () => {
+  it('orders [arrivalPoly, ...adjacentLegPolys] for POST /api/maps/static-url, withholds arrival when pin is off, and surfaces incomplete-route guidance honestly', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({ url: null }),
@@ -182,25 +160,21 @@ describe('RewardsMap', () => {
     )
 
     await waitFor(() => {
-      expect(screen.getByTestId('rewards-svg-fallback-map')).toBeInTheDocument()
+      expect(
+        screen.getByRole('region', {
+          name: 'Summary of 3 local itinerary stops around Bath Centre',
+        }),
+      ).toBeInTheDocument()
     })
     const sentOrdered = JSON.parse(String((fetchMock.mock.calls[0]![1] as RequestInit).body))
     expect(sentOrdered.showOriginPin).toBe(true)
     expect(sentOrdered.origin).toEqual({ lat: 51.38, lng: -2.358 })
     expect(sentOrdered.encodedPolylines).toEqual([ARRIVAL_POLY, LEG1_POLY, LEG2_POLY])
-
-    const svgPolys = screen.getAllByTestId('rewards-svg-polyline')
-    expect(svgPolys).toHaveLength(3)
-    expect(svgPolys.map((el) => el.getAttribute('data-segment-role'))).toEqual([
-      'arrival',
-      'leg',
-      'leg',
-    ])
     expect(screen.queryByTestId('rewards-incomplete-route-caption')).toBeNull()
     expect(screen.getByTestId('rewards-walking-beta-notice')).toBeInTheDocument()
 
     // With showOriginPin=false (browser pin off), arrival polyline and origin are both withheld,
-    // while complete inter-stop legs stay rendered cleanly without a false incomplete warning!
+    // while complete inter-stop legs stay sent cleanly without a false incomplete warning!
     rerender(
       <RewardsMap
         merchants={SYNTHETIC_TRIPLE}
@@ -244,9 +218,9 @@ describe('RewardsMap', () => {
     expect(sentNoOrigin).not.toHaveProperty('origin')
     expect(sentNoOrigin.encodedPolylines).toEqual([LEG1_POLY, LEG2_POLY])
     expect(screen.queryByTestId('rewards-incomplete-route-caption')).toBeNull()
+    expect(screen.queryByTestId('rewards-summary-origin-badge')).toBeNull()
 
-    // Partial missing geometry on a live itinerary renders honest incomplete-route guidance,
-    // and NEVER draws a fake dashed chord!
+    // Partial missing geometry on a live itinerary renders honest incomplete-route guidance
     rerender(
       <RewardsMap
         merchants={SYNTHETIC_TRIPLE}
@@ -286,10 +260,8 @@ describe('RewardsMap', () => {
     expect(screen.getByTestId('rewards-incomplete-route-caption')).toHaveTextContent(
       /Part of the street walking path could not be loaded\. Open the route links below for directions\./i,
     )
-    expect(screen.queryByTestId('rewards-svg-illustrative-line')).toBeNull()
-    expect(screen.queryByTestId('retry-walking-route-btn')).toBeNull()
 
-    // Manual itinerary (hasLiveRoutes=false) shows dashed stop-order preview & caption
+    // Manual itinerary (hasLiveRoutes=false) shows stop-order summary caption
     rerender(
       <RewardsMap
         merchants={SYNTHETIC_PAIR}
@@ -311,10 +283,9 @@ describe('RewardsMap', () => {
     expect(screen.getByTestId('rewards-illustrative-caption')).toHaveTextContent(
       /Suggested stop order/i,
     )
-    expect(screen.getByTestId('rewards-svg-illustrative-line')).toBeInTheDocument()
   })
 
-  it('caps merchantIds and SVG pins at 6 even when given 7 venues', async () => {
+  it('caps merchantIds and summary items at 6 even when given 7 venues', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({ url: null }),
@@ -340,7 +311,7 @@ describe('RewardsMap', () => {
     const sentBody = JSON.parse(String((fetchMock.mock.calls[0]![1] as RequestInit).body))
     expect(sentBody.merchantIds).toHaveLength(6)
     expect(
-      screen.getByTestId('rewards-svg-fallback-map').querySelectorAll('[data-pin-merchant-id]'),
+      screen.getByTestId('rewards-map-summary-card').querySelectorAll('[data-summary-merchant-id]'),
     ).toHaveLength(6)
   })
 })

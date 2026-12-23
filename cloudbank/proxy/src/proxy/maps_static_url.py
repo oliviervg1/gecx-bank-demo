@@ -6,8 +6,8 @@ ToS & security invariants:
   `PROXY_MAPS_STATIC_API_KEY` is unset) so the browser loads the image directly
   from Google with the official watermark intact.
 - Resolves merchant coordinates strictly from server-owned
-  `cloudbank/shared/rewards_merchants.json` validated against
-  `cloudbank/shared/rewards_merchants.schema.json`.
+  `cloudbank/shared/rewards_merchants.json` (CI validates the full Draft-7
+  schema; startup verifies unique IDs, city references, and finite coordinates).
 - Rounds optional user `origin` to 3 decimal places (~110 m) and includes it
   ONLY when `showOriginPin` is explicitly `True`.
 - Enforces an 8,192-character application cap (including `&signature=...` when
@@ -36,7 +36,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from jsonschema.validators import validator_for
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -61,7 +60,6 @@ from proxy.polyline_utils import (
 _CLOUDBANK_DIR = Path(__file__).resolve().parents[3]
 _SHARED_DIR = _CLOUDBANK_DIR / "shared"
 _MERCHANTS_PATH = _SHARED_DIR / "rewards_merchants.json"
-_MERCHANTS_SCHEMA_PATH = _SHARED_DIR / "rewards_merchants.schema.json"
 
 MAX_STATIC_MAP_REQUEST_BYTES = 16 * 1024
 MAX_STATIC_MAP_URL_LEN = 8192
@@ -153,43 +151,43 @@ class StaticMapUrlRequest(BaseModel):
         return self
 
 
-@functools.lru_cache(maxsize=1)
-def _merchants_schema_validator() -> Any:
-    schema = json.loads(_MERCHANTS_SCHEMA_PATH.read_text(encoding="utf-8"))
-    validator_cls = validator_for(schema)
-    validator_cls.check_schema(schema)
-    return validator_cls(schema)
-
-
 def validate_rewards_merchants_catalog(raw: Any) -> dict[str, MerchantCoords]:
-    """Validate rewards_merchants.json against schema + referential integrity."""
+    """Lightweight startup structural check on rewards_merchants.json (full Draft-7 schema runs in CI)."""
     if not isinstance(raw, dict):
         raise MapsStaticConfigError("rewards_merchants.json root must be an object")
 
-    errors = sorted(
-        _merchants_schema_validator().iter_errors(raw), key=lambda e: list(e.path)
-    )
-    if errors:
-        err = errors[0]
-        loc = ".".join(str(p) for p in err.path) or "root"
-        raise MapsStaticConfigError(
-            f"rewards_merchants.json schema violation at {loc}: {err.message}"
-        )
+    cities = raw.get("cities")
+    merchants = raw.get("merchants")
+    if not isinstance(cities, dict) or not cities:
+        raise MapsStaticConfigError("rewards_merchants.json must define a non-empty cities object")
+    if not isinstance(merchants, list):
+        raise MapsStaticConfigError("rewards_merchants.json must define a merchants list")
 
-    cities = raw.get("cities") or {}
-    merchants = raw.get("merchants") or []
     by_id: dict[str, MerchantCoords] = {}
     for item in merchants:
-        mid = str(item["id"])
-        city_slug = str(item["city"])
-        if mid in by_id:
-            raise MapsStaticConfigError(f"duplicate merchant id {mid!r}")
-        if city_slug not in cities:
+        if not isinstance(item, dict):
+            raise MapsStaticConfigError("merchant entry must be an object")
+        raw_mid = item.get("id")
+        raw_city = item.get("city")
+        if not isinstance(raw_mid, str) or not _MERCHANT_ID_RE.fullmatch(raw_mid):
+            raise MapsStaticConfigError(f"invalid merchant id {raw_mid!r}")
+        if raw_mid in by_id:
+            raise MapsStaticConfigError(f"duplicate merchant id {raw_mid!r}")
+        if not isinstance(raw_city, str) or raw_city not in cities:
             raise MapsStaticConfigError(
-                f"merchant {mid!r} references unknown city {city_slug!r}"
+                f"merchant {raw_mid!r} references unknown city {raw_city!r}"
             )
-        lat = float(item["lat"])
-        lng = float(item["lng"])
+        raw_lat = item.get("lat")
+        raw_lng = item.get("lng")
+        if (
+            isinstance(raw_lat, bool)
+            or isinstance(raw_lng, bool)
+            or not isinstance(raw_lat, (int, float))
+            or not isinstance(raw_lng, (int, float))
+        ):
+            raise MapsStaticConfigError(f"merchant {raw_mid!r} has non-numeric coords")
+        lat = float(raw_lat)
+        lng = float(raw_lng)
         if (
             not math.isfinite(lat)
             or not math.isfinite(lng)
@@ -198,14 +196,14 @@ def validate_rewards_merchants_catalog(raw: Any) -> dict[str, MerchantCoords]:
             or lng < -180.0
             or lng > 180.0
         ):
-            raise MapsStaticConfigError(f"merchant {mid!r} has out-of-range coords")
-        by_id[mid] = MerchantCoords(id=mid, lat=lat, lng=lng)
+            raise MapsStaticConfigError(f"merchant {raw_mid!r} has out-of-range coords")
+        by_id[raw_mid] = MerchantCoords(id=raw_mid, lat=lat, lng=lng)
     return by_id
 
 
 @functools.lru_cache(maxsize=1)
 def load_rewards_merchants() -> Mapping[str, MerchantCoords]:
-    """Load and schema-validate the server-owned rewards merchant allowlist once."""
+    """Load and structurally verify the server-owned rewards merchant allowlist once."""
     try:
         raw = json.loads(_MERCHANTS_PATH.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -213,8 +211,8 @@ def load_rewards_merchants() -> Mapping[str, MerchantCoords]:
     return validate_rewards_merchants_catalog(raw)
 
 
-def _read_api_key() -> str | None:
-    raw = os.environ.get("PROXY_MAPS_STATIC_API_KEY")
+def _read_api_key(env: Mapping[str, str]) -> str | None:
+    raw = env.get("PROXY_MAPS_STATIC_API_KEY")
     if raw is None or raw == "":
         return None
     if not _API_KEY_RE.fullmatch(raw):
@@ -222,8 +220,8 @@ def _read_api_key() -> str | None:
     return raw
 
 
-def _read_signing_secret_pair() -> tuple[str, bytes] | None:
-    raw = os.environ.get("PROXY_MAPS_STATIC_SIGNING_SECRET")
+def _read_signing_secret_pair(env: Mapping[str, str]) -> tuple[str, bytes] | None:
+    raw = env.get("PROXY_MAPS_STATIC_SIGNING_SECRET")
     if raw is None or raw == "":
         return None
     if not _B64URL_RE.fullmatch(raw):
@@ -240,10 +238,13 @@ def _read_signing_secret_pair() -> tuple[str, bytes] | None:
     return raw, decoded
 
 
-def _read_validated_credentials() -> tuple[str | None, bytes | None]:
+def read_validated_maps_credentials(
+    environ: Mapping[str, str] | None = None,
+) -> tuple[str | None, bytes | None]:
     """Read and cross-validate optional Maps Static API key and signing secret."""
-    api_key = _read_api_key()
-    signing_pair = _read_signing_secret_pair()
+    env = os.environ if environ is None else environ
+    api_key = _read_api_key(env)
+    signing_pair = _read_signing_secret_pair(env)
     if signing_pair is None:
         return api_key, None
     signing_raw, signing_bytes = signing_pair
@@ -259,11 +260,6 @@ def _read_validated_credentials() -> tuple[str | None, bytes | None]:
             "PROXY_MAPS_STATIC_API_KEY and PROXY_MAPS_STATIC_SIGNING_SECRET must be distinct"
         )
     return api_key, signing_bytes
-
-
-def validate_maps_static_env_config() -> None:
-    """Fail closed at startup if optional Maps Static env vars are malformed."""
-    _read_validated_credentials()
 
 
 def _assemble_url(
@@ -283,7 +279,12 @@ def _assemble_url(
     return f"{_STATIC_MAP_HOST}{path_and_query}"
 
 
-def build_static_map_url(req: StaticMapUrlRequest) -> str | None:
+def build_static_map_url(
+    req: StaticMapUrlRequest,
+    *,
+    api_key: str | None,
+    signing_secret: bytes | None = None,
+) -> str | None:
     """Build a direct Google Static Map URL from server-owned coordinates, or None."""
     catalog = load_rewards_merchants()
     resolved_merchants: list[MerchantCoords] = []
@@ -293,9 +294,10 @@ def build_static_map_url(req: StaticMapUrlRequest) -> str | None:
             raise UnknownMerchantError("unknown merchantId")
         resolved_merchants.append(coords)
 
-    api_key, signing_secret = _read_validated_credentials()
     if api_key is None:
         return None
+    resolved_key = api_key
+    resolved_secret = signing_secret
 
     base_params: list[tuple[str, str]] = [
         ("size", "640x320"),
@@ -327,8 +329,8 @@ def build_static_map_url(req: StaticMapUrlRequest) -> str | None:
                 for poly in req.encodedPolylines
             ]
             url_with_paths = _assemble_url(
-                [*base_params, *path_params, ("key", api_key)],
-                signing_secret,
+                [*base_params, *path_params, ("key", resolved_key)],
+                resolved_secret,
             )
             if len(url_with_paths) <= MAX_STATIC_MAP_URL_LEN:
                 return url_with_paths
@@ -348,12 +350,12 @@ def build_static_map_url(req: StaticMapUrlRequest) -> str | None:
                     for poly in compacted
                 ]
                 candidate_url = _assemble_url(
-                    [*base_params, *compacted_paths, ("key", api_key)],
-                    signing_secret,
+                    [*base_params, *compacted_paths, ("key", resolved_key)],
+                    resolved_secret,
                 )
                 if len(candidate_url) <= MAX_STATIC_MAP_URL_LEN:
                     return candidate_url
 
     # Markers-only fallback when polylines are absent, un-decodable,
     # or still exceed MAX_STATIC_MAP_URL_LEN at the maximum bounded RDP tolerance.
-    return _assemble_url([*base_params, ("key", api_key)], signing_secret)
+    return _assemble_url([*base_params, ("key", resolved_key)], resolved_secret)
