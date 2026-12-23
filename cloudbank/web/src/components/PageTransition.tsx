@@ -2,11 +2,10 @@ import { useEffect, useRef, type FocusEvent, type ReactNode } from 'react'
 
 interface Props {
   pageKey: string
-  direction?: 'forward' | 'back'
   children: ReactNode
 }
 
-export function PageTransition({ pageKey, direction = 'forward', children }: Props) {
+export function PageTransition({ pageKey, children }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const prevPageKeyRef = useRef(pageKey)
   const hadFocusInsideRef = useRef(false)
@@ -71,7 +70,6 @@ export function PageTransition({ pageKey, direction = 'forward', children }: Pro
   return (
     <div
       ref={containerRef}
-      data-direction={direction}
       onFocusCapture={handleFocusCapture}
       onBlurCapture={handleBlurCapture}
       className="h-full"

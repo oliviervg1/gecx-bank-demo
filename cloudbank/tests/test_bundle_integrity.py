@@ -195,17 +195,12 @@ def test_composite_v2_voice_guidelines_and_shared_tag_vocabulary_cover_all_promp
                 f"{path.relative_to(BUNDLE_DIR)}: inline tag '<{body}>' has unknown words {unknown}"
             )
 
-    # Cross-layer parity: relay.py and streamSanitizer.ts share composite_v2_tags.json directly
+    # Proxy loads composite_v2_tags.json directly as the single stream-sanitization owner
     relay_src = (
         CLOUDBANK_DIR / "proxy" / "src" / "proxy" / "relay.py"
     ).read_text(encoding="utf-8")
     assert '"composite_v2_tags.json"' in relay_src
     assert "_FALLBACK_COMPOSITE_TAG_WORDS" not in relay_src
-    sanitizer_ts = (
-        CLOUDBANK_DIR / "web" / "src" / "agent" / "streamSanitizer.ts"
-    ).read_text(encoding="utf-8")
-    assert "../../../shared/composite_v2_tags.json" in sanitizer_ts
-    assert "new Set(compositeV2Tags.words)" in sanitizer_ts
 
 
 def _registrable_domain(host: str) -> str:

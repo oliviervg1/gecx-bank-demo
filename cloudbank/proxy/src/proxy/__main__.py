@@ -6,7 +6,7 @@ import os
 
 import uvicorn
 
-from .config import DEFAULT_BIND_HOST, validate_runtime_security_config
+from .config import DEFAULT_BIND_HOST, ProxySettings
 from .protocol import MAX_CLIENT_FRAME_BYTES
 
 DEFAULT_HOST = DEFAULT_BIND_HOST
@@ -36,7 +36,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO)
     host = os.environ.get("PROXY_HOST", DEFAULT_HOST).strip() or DEFAULT_HOST
     port = _resolve_port()
-    validate_runtime_security_config(bind_host=host)
+    ProxySettings.from_env(bind_host=host).validate_security()
     uvicorn.run(
         "proxy.main:app",
         host=host,

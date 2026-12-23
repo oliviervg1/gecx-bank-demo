@@ -17,7 +17,10 @@ interface Props {
 export function VendorHistoryView({ vendor }: Props) {
   const fixture = useFixture()
   const { demoDate } = usePersona()
-  const { period, getVendorAnomalyStatus } = useBankingViewState()
+  const {
+    spending: { period },
+    getVendorAnomalyStatus,
+  } = useBankingViewState()
   const transactions = fixture?.transactions ?? EMPTY
 
   const {

@@ -73,7 +73,10 @@ function SubscriptionRow({
 export function SubscriptionsAuditView() {
   const fixture = useFixture()
   const { demoDate } = usePersona()
-  const { period, highlightVendor, getVendorAnomalyStatus } = useBankingViewState()
+  const {
+    spending: { period, highlightVendor },
+    getVendorAnomalyStatus,
+  } = useBankingViewState()
   const transactions = fixture?.transactions ?? EMPTY
 
   const { items: subs, total_pence, monthName } = useMemo(

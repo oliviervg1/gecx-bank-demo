@@ -2,10 +2,8 @@ import { describe, it, expect } from 'vitest'
 import {
   REWARDS_CATALOG,
   buildGoogleMapsDirectionsUrl,
-  decodeGooglePolyline,
   estimateCombinedSavingsPence,
   findCitySlug,
-  formatCoord3dp,
   formatOfferBadge,
   formatOfferSummary,
   formatTravelDuration,
@@ -16,7 +14,6 @@ import {
   getOpenMerchantsForCity,
   getTodayRewardsDayKey,
   merchantSavingPence,
-  quantizeCoord3dp,
   resolveDisplayedHours,
   resolveMerchantMapsLink,
   type CatalogueSummaryMerchant,
@@ -268,16 +265,6 @@ const CATALOGUE_SUMMARY_CASES: Array<{
   },
 ]
 
-const COORD_3DP_VECTORS = [
-  { id: 'positive_even_half_tie', raw: 53.4805, expected_float: 53.481, expected_str: '53.481' },
-  { id: 'positive_odd_half_tie', raw: 53.4815, expected_float: 53.482, expected_str: '53.482' },
-  { id: 'negative_odd_half_tie', raw: -2.0035, expected_float: -2.004, expected_str: '-2.004' },
-  { id: 'negative_even_half_tie', raw: -2.0025, expected_float: -2.003, expected_str: '-2.003' },
-  { id: 'raw_below_half_no_double_round', raw: 53.48049, expected_float: 53.48, expected_str: '53.480' },
-  { id: 'negative_near_zero_no_minus_zero', raw: -0.0004, expected_float: 0.0, expected_str: '0.000' },
-  { id: 'negative_half_near_zero', raw: -0.0005, expected_float: -0.001, expected_str: '-0.001' },
-]
-
 describe('rewardsCatalog helpers', () => {
   it.each(SAVING_AND_BADGE_CASES)('computes saving & badge for $id', (row) => {
     expect(merchantSavingPence(row.merchant)).toBe(row.expected_saving_pence)
@@ -288,13 +275,6 @@ describe('rewardsCatalog helpers', () => {
     expect(formatOfferSummary({ catalog_mode: row.catalog_mode }, row.merchants)).toBe(
       row.expected_header,
     )
-  })
-
-  it.each(COORD_3DP_VECTORS)('quantizes 3dp half-up coord $id ($raw -> $expected_str)', (row) => {
-    const qVal = quantizeCoord3dp(row.raw)
-    expect(qVal).toBe(row.expected_float)
-    expect(Object.is(qVal, -0)).toBe(false)
-    expect(formatCoord3dp(row.raw)).toBe(row.expected_str)
   })
 
   it('loads the active catalog and computes exact integer-pence savings and summary headers', () => {
@@ -420,21 +400,6 @@ describe('rewardsCatalog helpers', () => {
     expect(
       getOpenMerchantsForCity('york', [], { ...yorkCatalog, merchants: allClosed }, 'sunday'),
     ).toEqual([])
-  })
-
-  it('decodes Google encoded polylines accurately and rejects malformed or oversized inputs', () => {
-    const pts = decodeGooglePolyline('_p~iF~ps|U_ulLnnqC_mqNvxq`@')
-    expect(pts).toHaveLength(3)
-    expect(pts[0]!.lat).toBeCloseTo(38.5, 4)
-    expect(pts[0]!.lng).toBeCloseTo(-120.2, 4)
-    expect(pts[1]!.lat).toBeCloseTo(40.7, 4)
-    expect(pts[1]!.lng).toBeCloseTo(-120.95, 4)
-    expect(pts[2]!.lat).toBeCloseTo(43.252, 4)
-    expect(pts[2]!.lng).toBeCloseTo(-126.453, 4)
-
-    expect(decodeGooglePolyline('')).toEqual([])
-    expect(decodeGooglePolyline('bad space')).toEqual([])
-    expect(decodeGooglePolyline('a'.repeat(1801))).toEqual([])
   })
 
   it('maps Europe/London dates to weekday, saturday, and sunday day keys cleanly including BST midnight boundaries', () => {

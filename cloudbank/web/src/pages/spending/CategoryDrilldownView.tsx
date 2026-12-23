@@ -18,7 +18,9 @@ interface Props {
 export function CategoryDrilldownView({ category }: Props) {
   const fixture = useFixture()
   const { demoDate } = usePersona()
-  const { period, highlightVendor } = useBankingViewState()
+  const {
+    spending: { period, highlightVendor },
+  } = useBankingViewState()
   const transactions = fixture?.transactions ?? EMPTY
 
   const { rows: filtered, total_pence, byVendorPence, monthName } = useMemo(

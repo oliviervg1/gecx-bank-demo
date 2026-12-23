@@ -244,7 +244,11 @@ def test_static_map_request_allows_six_polylines_and_compacts_signed_urls_under_
         showOriginPin=True,
         origin=OriginCoords(lat=55.95029, lng=-3.18839),
     )
-    signed_url = build_static_map_url(req)
+    signed_url = build_static_map_url(
+        req,
+        api_key="AIzaSyTestStaticKey12345678",
+        signing_secret=signing_secret_bytes,
+    )
     assert signed_url is not None
     assert len(signed_url) <= MAX_STATIC_MAP_URL_LEN
 
@@ -287,7 +291,11 @@ def test_static_map_request_allows_six_polylines_and_compacts_signed_urls_under_
         mode="itinerary",
         encodedPolylines=["~~"],
     )
-    bad_poly_url = build_static_map_url(bad_poly_req)
+    bad_poly_url = build_static_map_url(
+        bad_poly_req,
+        api_key="AIzaSyTestStaticKey12345678",
+        signing_secret=signing_secret_bytes,
+    )
     assert bad_poly_url is not None
     assert "path" not in urllib.parse.parse_qs(urllib.parse.urlsplit(bad_poly_url).query)
 
@@ -299,7 +307,11 @@ def test_static_map_request_allows_six_polylines_and_compacts_signed_urls_under_
         showOriginPin=True,
         origin=OriginCoords(lat=55.95029, lng=-3.18839),
     )
-    mixed_url = build_static_map_url(mixed_req)
+    mixed_url = build_static_map_url(
+        mixed_req,
+        api_key="AIzaSyTestStaticKey12345678",
+        signing_secret=signing_secret_bytes,
+    )
     assert mixed_url is not None
     assert len(mixed_url) <= MAX_STATIC_MAP_URL_LEN
     mixed_qs = urllib.parse.parse_qs(urllib.parse.urlsplit(mixed_url).query)
@@ -337,7 +349,7 @@ def test_coord_3dp_half_up_vectors_match_static_map_origin_pin(
         showOriginPin=True,
         origin=OriginCoords(lat=53.4805, lng=-2.0035),
     )
-    tie_url = build_static_map_url(tie_req)
+    tie_url = build_static_map_url(tie_req, api_key="AIzaSyTestCoordTieKey123456")
     assert tie_url is not None
     tie_qs = urllib.parse.parse_qs(urllib.parse.urlsplit(tie_url).query)
     assert tie_qs["markers"][0] == "color:0x141413|size:mid|53.481,-2.004"

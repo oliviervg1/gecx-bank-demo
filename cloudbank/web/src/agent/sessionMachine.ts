@@ -16,7 +16,7 @@ import {
   hasLiveSessionConnection,
   type ConversationTurn,
   type InputMode,
-  type LocationStatus,
+  type LocationConsent,
   type PendingPostConnectAction,
   type SessionEffect,
   type SessionEvent,
@@ -34,7 +34,7 @@ export {
   createInitialSessionState,
   type ConversationTurn,
   type InputMode,
-  type LocationStatus,
+  type LocationConsent,
   type PendingPostConnectAction,
   type SessionEffect,
   type SessionEvent,
@@ -43,59 +43,43 @@ export {
   type TransitionResult,
 }
 
-function buildPendingLocationSyncEffect(state: SessionMachineState): {
-  effects: SessionEffect[]
-  nextPendingSync: boolean
-} {
-  if (!state.pendingLocationSync) {
-    return { effects: [], nextPendingSync: false }
-  }
-  if (state.locationStatus === 'set' && state.locationCoords && state.locationGrantId !== null) {
-    return {
-      effects: [
-        {
-          type: 'SEND_CLIENT_LOCATION',
-          lat: state.locationCoords.lat,
-          lng: state.locationCoords.lng,
-          grantId: state.locationGrantId,
-        },
-      ],
-      nextPendingSync: false,
-    }
-  }
-  if (state.locationStatus === 'revoked') {
-    return {
-      effects: [{ type: 'SEND_CLIENT_LOCATION', lat: null, lng: null }],
-      nextPendingSync: false,
-    }
-  }
-  return { effects: [], nextPendingSync: false }
-}
-
-function fatalLocationSyncTransition(state: SessionMachineState): TransitionResult {
+function resumeDeferredGoAwayWithAction(
+  state: SessionMachineState,
+  resumeId: string,
+  pendingPostConnect: NonNullable<PendingPostConnectAction>,
+  turns: ConversationTurn[],
+  micActive: boolean,
+): TransitionResult {
+  const nextEpoch = state.connectionEpoch + 1
   return {
     state: {
       ...state,
-      phase: 'error',
-      micActive: false,
+      phase: 'connecting',
+      micActive,
       hasCapturedAudioInTurn: false,
-      ...clearLocationConsentFields(),
-      ...clearBrowserDerivedUiState(state),
-      sessionId: null,
-      resumeSessionId: null,
+      currentTurnHadAudio: false,
+      locationRequestPending: false,
+      connectionEpoch: nextEpoch,
+      playbackEpoch: state.playbackEpoch + 1,
+      resumeSessionId: resumeId,
       resumeAttempts: 0,
       playerActive: false,
-      pendingPostConnect: null,
+      turnCompletedWhileSpeaking: false,
+      pendingGoAwaySessionId: null,
+      pendingPostConnect,
       userHasFloor: false,
-      errorMessage: 'Connection lost while updating location. Select Reconnect to try again.',
-      sessionExpiredMessage: null,
+      micDenied: false,
+      errorMessage: null,
+      turns,
     },
     effects: [
       { type: 'CLEAR_RECONNECT_TIMER' },
       { type: 'CLEAR_THINKING_WATCHDOG' },
       { type: 'STOP_TRAILING_SILENCE' },
       { type: 'STOP_MIC_CAPTURE' },
+      { type: 'FLUSH_PLAYER' },
       { type: 'CLOSE_WS' },
+      buildOpenWsEffect(nextEpoch, state.persona, resumeId, state.seenUiSeqKey),
     ],
   }
 }
@@ -113,7 +97,6 @@ function reducePttPress(state: SessionMachineState): TransitionResult {
     state.phase === 'error'
   ) {
     if (state.phase === 'error' && state.micDenied && state.sessionId !== null) {
-      const pendingLoc = buildPendingLocationSyncEffect(state)
       return {
         state: {
           ...state,
@@ -121,13 +104,12 @@ function reducePttPress(state: SessionMachineState): TransitionResult {
           micActive: true,
           hasCapturedAudioInTurn: false,
           currentTurnHadAudio: false,
-          pendingLocationSync: pendingLoc.nextPendingSync,
           micDenied: false,
           errorMessage: null,
           sessionExpiredMessage: null,
           userHasFloor: false,
         },
-        effects: [...pendingLoc.effects, { type: 'START_MIC_CAPTURE' }],
+        effects: [{ type: 'START_MIC_CAPTURE' }],
       }
     }
 
@@ -187,9 +169,20 @@ function reducePttPress(state: SessionMachineState): TransitionResult {
     }
   }
 
+  // Deliberate barge-in while a GoAway reconnect is deferred behind TTS playback:
+  // stop/flush playback and transition once into the pending resume with capture queued.
+  if (state.pendingGoAwaySessionId) {
+    return resumeDeferredGoAwayWithAction(
+      state,
+      state.pendingGoAwaySessionId,
+      { kind: 'capture' },
+      markActiveAssistantInterrupted(state.turns),
+      true,
+    )
+  }
+
   // Deliberate barge-in during agentSpeaking flushes player, bumps playbackEpoch, and claims floor.
   if (state.phase === 'agentSpeaking') {
-    const pendingLoc = buildPendingLocationSyncEffect(state)
     return {
       state: {
         ...state,
@@ -197,7 +190,6 @@ function reducePttPress(state: SessionMachineState): TransitionResult {
         micActive: true,
         hasCapturedAudioInTurn: false,
         currentTurnHadAudio: false,
-        pendingLocationSync: pendingLoc.nextPendingSync,
         playbackEpoch: state.playbackEpoch + 1,
         playerActive: false,
         turnCompletedWhileSpeaking: false,
@@ -205,7 +197,6 @@ function reducePttPress(state: SessionMachineState): TransitionResult {
         turns: markActiveAssistantInterrupted(state.turns),
       },
       effects: [
-        ...pendingLoc.effects,
         { type: 'CLEAR_THINKING_WATCHDOG' },
         { type: 'FLUSH_PLAYER' },
         { type: 'START_MIC_CAPTURE' },
@@ -215,7 +206,6 @@ function reducePttPress(state: SessionMachineState): TransitionResult {
 
   // Pressing PTT during `thinking` claims the floor so arriving audio cannot mute the user.
   if (state.phase === 'thinking') {
-    const pendingLoc = buildPendingLocationSyncEffect(state)
     return {
       state: {
         ...state,
@@ -223,7 +213,6 @@ function reducePttPress(state: SessionMachineState): TransitionResult {
         micActive: true,
         hasCapturedAudioInTurn: false,
         currentTurnHadAudio: false,
-        pendingLocationSync: pendingLoc.nextPendingSync,
         playbackEpoch: state.playbackEpoch + 1,
         playerActive: false,
         turnCompletedWhileSpeaking: false,
@@ -232,7 +221,6 @@ function reducePttPress(state: SessionMachineState): TransitionResult {
         errorMessage: null,
       },
       effects: [
-        ...pendingLoc.effects,
         { type: 'CLEAR_THINKING_WATCHDOG' },
         { type: 'STOP_TRAILING_SILENCE' },
         { type: 'START_MIC_CAPTURE' },
@@ -240,7 +228,6 @@ function reducePttPress(state: SessionMachineState): TransitionResult {
     }
   }
 
-  const pendingLoc = buildPendingLocationSyncEffect(state)
   return {
     state: {
       ...state,
@@ -248,16 +235,11 @@ function reducePttPress(state: SessionMachineState): TransitionResult {
       micActive: true,
       hasCapturedAudioInTurn: false,
       currentTurnHadAudio: false,
-      pendingLocationSync: pendingLoc.nextPendingSync,
       userHasFloor: false,
       micDenied: false,
       errorMessage: null,
     },
-    effects: [
-      ...pendingLoc.effects,
-      { type: 'CLEAR_THINKING_WATCHDOG' },
-      { type: 'START_MIC_CAPTURE' },
-    ],
+    effects: [{ type: 'CLEAR_THINKING_WATCHDOG' }, { type: 'START_MIC_CAPTURE' }],
   }
 }
 
@@ -312,6 +294,7 @@ function reduceTextSubmit(state: SessionMachineState, rawText: string): Transiti
         sessionId: null,
         resumeSessionId: null,
         resumeAttempts: 0,
+        pendingGoAwaySessionId: null,
         playerActive: false,
         pendingPostConnect: { kind: 'text', text: clean },
         userHasFloor: false,
@@ -326,19 +309,42 @@ function reduceTextSubmit(state: SessionMachineState, rawText: string): Transiti
   }
 
   if (state.phase === 'connecting') {
+    const cancelPendingPtt =
+      state.inputMode === 'ptt' &&
+      (state.micActive || state.pendingPostConnect?.kind === 'capture')
     return {
       state: {
         ...state,
+        micActive: cancelPendingPtt ? false : state.micActive,
+        hasCapturedAudioInTurn: false,
+        userHasFloor: cancelPendingPtt ? false : state.userHasFloor,
         currentTurnHadAudio: false,
         pendingPostConnect: { kind: 'text', text: clean },
         turns: updatedTurns,
       },
-      effects: [],
+      effects: cancelPendingPtt ? [{ type: 'STOP_MIC_CAPTURE' }] : [],
     }
   }
 
-  const pendingLoc = buildPendingLocationSyncEffect(state)
-  const effects: SessionEffect[] = [...pendingLoc.effects, { type: 'STOP_TRAILING_SILENCE' }]
+  // Deliberate text barge-in while a GoAway reconnect is deferred behind TTS playback:
+  // stop/flush playback and transition once into the pending resume with this text queued.
+  if (state.pendingGoAwaySessionId) {
+    const cancelPtt = state.inputMode === 'ptt' && state.micActive
+    return resumeDeferredGoAwayWithAction(
+      state,
+      state.pendingGoAwaySessionId,
+      { kind: 'text', text: clean },
+      updatedTurns,
+      cancelPtt ? false : state.micActive,
+    )
+  }
+
+  const stopActivePtt =
+    state.inputMode === 'ptt' && (state.phase === 'capturing' || state.micActive)
+  const effects: SessionEffect[] = [{ type: 'STOP_TRAILING_SILENCE' }]
+  if (stopActivePtt) {
+    effects.push({ type: 'STOP_MIC_CAPTURE' })
+  }
   let nextPlaybackEpoch = state.playbackEpoch
   if (state.phase === 'agentSpeaking') {
     nextPlaybackEpoch += 1
@@ -355,9 +361,9 @@ function reduceTextSubmit(state: SessionMachineState, rawText: string): Transiti
     state: {
       ...state,
       phase: 'thinking',
+      micActive: stopActivePtt ? false : state.micActive,
       hasCapturedAudioInTurn: false,
       currentTurnHadAudio: false,
-      pendingLocationSync: pendingLoc.nextPendingSync,
       playbackEpoch: nextPlaybackEpoch,
       playerActive: false,
       turnCompletedWhileSpeaking: false,
@@ -376,8 +382,6 @@ function reduceLocationEvent(
     | { type: 'LOCATION_REQUEST_STARTED' }
     | { type: 'LOCATION_SET' }
     | { type: 'LOCATION_CLEARED' }
-    | { type: 'LOCATION_SYNC_SUCCEEDED' }
-    | { type: 'LOCATION_SYNC_FAILED' }
     | { type: 'LOCATION_REQUEST_FAILED' }
   >,
 ): TransitionResult {
@@ -397,13 +401,13 @@ function reduceLocationEvent(
         state: {
           ...state,
           ...clearBrowserDerivedUiState(state),
-          locationStatus: 'set',
-          locationCoords: coords,
-          locationSessionId: activeSid,
+          location: {
+            kind: 'set',
+            coords,
+            grantId: nextGrantSeq,
+            sessionId: activeSid,
+          },
           locationGrantSeq: nextGrantSeq,
-          locationGrantId: nextGrantSeq,
-          locationSyncAttempts: 0,
-          pendingLocationSync: !connected,
           locationRequestPending: false,
           locationError: null,
         },
@@ -422,7 +426,8 @@ function reduceLocationEvent(
 
     case 'LOCATION_CLEARED': {
       const connected = hasLiveSessionConnection(state)
-      const activeSid = state.sessionId ?? state.resumeSessionId ?? state.locationSessionId
+      const existingLocSid = state.location.kind === 'unchanged' ? null : state.location.sessionId
+      const activeSid = state.sessionId ?? state.resumeSessionId ?? existingLocSid
       if (!connected && activeSid === null) {
         return {
           state: {
@@ -437,12 +442,10 @@ function reduceLocationEvent(
         state: {
           ...state,
           ...clearBrowserDerivedUiState(state),
-          locationStatus: 'revoked',
-          locationCoords: null,
-          locationSessionId: activeSid,
-          locationGrantId: null,
-          locationSyncAttempts: 0,
-          pendingLocationSync: !connected,
+          location:
+            activeSid !== null
+              ? { kind: 'revoked', sessionId: activeSid }
+              : { kind: 'unchanged' },
           locationRequestPending: false,
           locationError: null,
         },
@@ -450,74 +453,10 @@ function reduceLocationEvent(
       }
     }
 
-    case 'LOCATION_SYNC_SUCCEEDED':
-      if (state.locationSyncAttempts === 0) return { state, effects: [] }
-      return { state: { ...state, locationSyncAttempts: 0 }, effects: [] }
-
-    case 'LOCATION_SYNC_FAILED': {
-      if (state.locationStatus === 'unchanged') return { state, effects: [] }
-      const nextSyncAttempts = state.locationSyncAttempts + 1
-      if (state.locationSyncAttempts >= MAX_RESUME_ATTEMPTS) {
-        return fatalLocationSyncTransition(state)
-      }
-      if (event.suppressedAction) {
-        const candidateResumeId = state.resumeSessionId ?? state.sessionId
-        if (!candidateResumeId) return fatalLocationSyncTransition(state)
-        const baseDelayMs = RESUME_BACKOFF_DELAYS_MS[nextSyncAttempts - 1] ?? 1000
-        const nextEpoch = state.connectionEpoch + 1
-        return {
-          state: {
-            ...state,
-            phase: 'connecting',
-            micActive:
-              event.suppressedAction.kind === 'capture' ||
-              (state.inputMode === 'continuous' && state.micActive),
-            hasCapturedAudioInTurn: false,
-            locationRequestPending: false,
-            locationSyncAttempts: nextSyncAttempts,
-            pendingLocationSync: true,
-            connectionEpoch: nextEpoch,
-            resumeSessionId: candidateResumeId,
-            resumeAttempts: nextSyncAttempts,
-            playerActive: false,
-            turnCompletedWhileSpeaking: false,
-            pendingGoAwaySessionId: null,
-            pendingPostConnect: event.suppressedAction,
-            userHasFloor: false,
-          },
-          effects: [
-            { type: 'CLEAR_RECONNECT_TIMER' },
-            { type: 'CLEAR_THINKING_WATCHDOG' },
-            { type: 'STOP_TRAILING_SILENCE' },
-            { type: 'STOP_MIC_CAPTURE' },
-            { type: 'CLOSE_WS' },
-            {
-              type: 'SCHEDULE_RECONNECT',
-              epoch: nextEpoch,
-              attempt: nextSyncAttempts,
-              baseDelayMs,
-            },
-          ],
-        }
-      }
-      return {
-        state: {
-          ...state,
-          locationSyncAttempts: nextSyncAttempts,
-          pendingLocationSync: true,
-        },
-        effects: [],
-      }
-    }
-
     case 'LOCATION_REQUEST_FAILED': {
-      const hadActiveGrant =
-        state.locationStatus === 'set' ||
-        state.locationCoords !== null ||
-        state.locationGrantId !== null
-      if (event.permissionDenied && hadActiveGrant) {
+      if (event.permissionDenied && state.location.kind === 'set') {
         const connected = hasLiveSessionConnection(state)
-        const activeSid = state.sessionId ?? state.resumeSessionId ?? state.locationSessionId
+        const activeSid = state.sessionId ?? state.resumeSessionId ?? state.location.sessionId
         if (!connected && activeSid === null) {
           return {
             state: {
@@ -533,12 +472,10 @@ function reduceLocationEvent(
           state: {
             ...state,
             ...clearBrowserDerivedUiState(state),
-            locationStatus: 'revoked',
-            locationCoords: null,
-            locationSessionId: activeSid,
-            locationGrantId: null,
-            locationSyncAttempts: 0,
-            pendingLocationSync: !connected,
+            location:
+              activeSid !== null
+                ? { kind: 'revoked', sessionId: activeSid }
+                : { kind: 'unchanged' },
             locationRequestPending: false,
             locationError: event.message,
           },
@@ -576,6 +513,7 @@ export function reduceSessionMachine(
           connectionEpoch: nextEpoch,
           locationRequestPending: false,
           resumeAttempts: 0,
+          pendingGoAwaySessionId: null,
           authExpired: false,
           errorMessage: null,
           sessionExpiredMessage: null,
@@ -786,8 +724,6 @@ export function reduceSessionMachine(
     case 'LOCATION_REQUEST_STARTED':
     case 'LOCATION_SET':
     case 'LOCATION_CLEARED':
-    case 'LOCATION_SYNC_SUCCEEDED':
-    case 'LOCATION_SYNC_FAILED':
     case 'LOCATION_REQUEST_FAILED':
       return reduceLocationEvent(state, event)
 
@@ -808,6 +744,7 @@ export function reduceSessionMachine(
             sessionId: null,
             resumeSessionId: null,
             resumeAttempts: 0,
+            pendingGoAwaySessionId: null,
             ...clearLocationConsentFields(),
             ...clearBrowserDerivedUiState(state),
           },

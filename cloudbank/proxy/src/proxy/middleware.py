@@ -1,8 +1,7 @@
-"""ASGI Host/IAP security middleware and explicit per-route authorization checks."""
+"""ASGI Host/IAP security middleware and unified per-route authorization checks."""
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -11,18 +10,7 @@ from starlette.datastructures import Headers
 from starlette.responses import HTMLResponse, PlainTextResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from .config import (
-    DEFAULT_BIND_HOST,
-    allowed_hosts,
-    auth_token_valid,
-    configured_auth_token,
-    extract_host_header_name,
-    has_valid_iap_config,
-    is_ip_loopback,
-    is_loopback_host,
-    origin_allowed,
-    remote_peers_allowed,
-)
+from .config import ProxySettings
 from .iap import (
     IapAuthError,
     IapAuthMode,
@@ -31,8 +19,6 @@ from .iap import (
     IapPrincipal,
     IapVerifier,
     extract_iap_jwt_from_scope,
-    parse_gcip_policy_from_env,
-    parse_iap_audiences,
 )
 
 log = logging.getLogger("proxy")
@@ -74,6 +60,16 @@ _FORBIDDEN_GCIP_HEADERS: Mapping[str, str] = {
 }
 
 
+def resolve_app_settings(scope: Scope) -> ProxySettings:
+    """Read startup-frozen ProxySettings from the ASGI scope's FastAPI app."""
+    fastapi_app = scope.get("app")
+    if isinstance(fastapi_app, FastAPI):
+        settings = fastapi_app.state.settings
+        if isinstance(settings, ProxySettings):
+            return settings
+    return ProxySettings()
+
+
 async def reject_asgi_websocket(
     scope: Scope,
     send: Send,
@@ -107,7 +103,7 @@ async def reject_asgi_websocket(
 
 
 class ProxyTrustedHostMiddleware:
-    """Standalone ASGI Host-header validator for HTTP and WebSocket scopes."""
+    """Standalone ASGI Host-header validator using startup-frozen ProxySettings."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -118,10 +114,9 @@ class ProxyTrustedHostMiddleware:
             await self.app(scope, receive, send)
             return
 
+        settings = resolve_app_settings(scope)
         headers = Headers(scope=scope)
-        hostname = extract_host_header_name(headers.get("host", ""))
-        allowed = allowed_hosts()
-        if hostname is not None and hostname in allowed:
+        if settings.host_allowed(headers.get("host", "")):
             await self.app(scope, receive, send)
             return
 
@@ -163,7 +158,7 @@ def _is_top_level_browser_navigation(scope: Scope) -> bool:
 
 
 class ProxyIapMiddleware:
-    """Pure ASGI IAP ES256 JWT validator reading the app-owned IapVerifier."""
+    """Pure ASGI IAP ES256 JWT validator using startup-frozen ProxySettings and IapVerifier."""
 
     def __init__(
         self, app: ASGIApp, *, fallback_verifier: IapVerifier | None = None
@@ -194,18 +189,9 @@ class ProxyIapMiddleware:
             await self.app(scope, receive, send)
             return
 
-        try:
-            auth_mode, gcip_policy = parse_gcip_policy_from_env()
-        except ValueError:
-            log.warning("rejecting request: malformed IAP auth mode or GCIP policy")
-            await self._deny(
-                scope_type, scope, receive, send, status=401, body=b"Unauthorized"
-            )
-            return
-
-        raw_iap = os.environ.get("PROXY_IAP_AUDIENCE")
-        if raw_iap is None or raw_iap == "":
-            if auth_mode == "gcip":
+        settings = resolve_app_settings(scope)
+        if not settings.has_iap:
+            if settings.iap_auth_mode == "gcip":
                 log.warning(
                     "rejecting request: PROXY_IAP_AUTH_MODE=gcip requires PROXY_IAP_AUDIENCE"
                 )
@@ -217,22 +203,13 @@ class ProxyIapMiddleware:
             return
 
         try:
-            audiences = parse_iap_audiences(raw_iap)
-        except ValueError:
-            log.warning("rejecting request: malformed PROXY_IAP_AUDIENCE configuration")
-            await self._deny(
-                scope_type, scope, receive, send, status=401, body=b"Unauthorized"
-            )
-            return
-
-        try:
             jwt_token = extract_iap_jwt_from_scope(scope)
             verifier = self._resolve_verifier(scope)
             principal = await verifier.verify_token(
                 jwt_token,
-                audiences,
-                auth_mode=auth_mode,
-                gcip_policy=gcip_policy,
+                settings.iap_audiences,
+                auth_mode=settings.iap_auth_mode,
+                gcip_policy=settings.iap_gcip_policy,
             )
         except IapCertUnavailableError as exc:
             log.warning("rejecting request: IAP public keys unavailable (%s)", exc)
@@ -255,7 +232,7 @@ class ProxyIapMiddleware:
                 send,
                 status=403,
                 body=b"Forbidden",
-                auth_mode=auth_mode,
+                auth_mode=settings.iap_auth_mode,
             )
             return
         except IapAuthError as exc:
@@ -265,7 +242,8 @@ class ProxyIapMiddleware:
             )
             return
 
-        if configured_auth_token() and not auth_token_valid(Headers(scope=scope)):
+        # Keep dual IAP + proxy auth token enforcement when both are configured.
+        if settings.has_token and not settings.auth_token_valid(Headers(scope=scope)):
             log.warning("rejecting IAP request missing required proxy auth token")
             await self._deny(
                 scope_type, scope, receive, send, status=401, body=b"Unauthorized"
@@ -275,7 +253,7 @@ class ProxyIapMiddleware:
         state_map = scope.setdefault("state", {})
         if isinstance(state_map, dict):
             state_map["iap_principal"] = principal
-            state_map["iap_auth_mode"] = auth_mode
+            state_map["iap_auth_mode"] = settings.iap_auth_mode
 
         await self.app(scope, receive, send)
 
@@ -320,38 +298,6 @@ class ProxyIapMiddleware:
         await response(scope, receive, send)
 
 
-def static_peer_allowed(request: Request) -> bool:
-    if remote_peers_allowed() and has_valid_iap_config():
-        return True
-    if request.client is None or not request.client.host:
-        return False
-    return is_loopback_host(request.client.host)
-
-
-def ws_peer_allowed(ws: WebSocket) -> bool:
-    effective_bind = (
-        os.environ.get("PROXY_HOST", DEFAULT_BIND_HOST).strip() or DEFAULT_BIND_HOST
-    )
-    has_token = bool(configured_auth_token())
-    has_iap = has_valid_iap_config()
-    has_static = bool(os.environ.get("PROXY_STATIC_DIR", "").strip())
-
-    if not is_ip_loopback(effective_bind):
-        if has_static and not has_iap:
-            return False
-        if not (has_token or has_iap):
-            return False
-    if remote_peers_allowed():
-        if has_static and not has_iap:
-            return False
-        if not (has_token or has_iap):
-            return False
-        return True
-    if ws.client is None or not ws.client.host:
-        return False
-    return is_loopback_host(ws.client.host)
-
-
 @dataclass(frozen=True, slots=True)
 class RequestAuthResult:
     ok: bool
@@ -361,104 +307,91 @@ class RequestAuthResult:
     principal: IapPrincipal | None = None
 
 
-def authorize_http_request(
-    request: Request, *, require_origin: bool
+def _authorize_request(
+    scope: Scope,
+    headers: Mapping[str, str],
+    client_host: str | None,
+    *,
+    require_origin: bool,
+    require_iap_for_remote: bool,
 ) -> RequestAuthResult:
-    """Authorize HTTP API routes with explicit Origin policy (`POST` requires Origin; `GET/HEAD` ping does not)."""
-    if require_origin:
-        if not static_peer_allowed(request):
-            return RequestAuthResult(ok=False, status_code=403, detail="Forbidden")
-        if not origin_allowed(request.headers.get("origin")):
-            return RequestAuthResult(ok=False, status_code=403, detail="Forbidden")
-        if not auth_token_valid(request.headers):
-            return RequestAuthResult(ok=False, status_code=401, detail="Unauthorized")
-        raw_iap = os.environ.get("PROXY_IAP_AUDIENCE")
-        state_map = request.scope.get("state")
-        principal = (
-            state_map.get("iap_principal") if isinstance(state_map, Mapping) else None
-        )
-        if raw_iap is not None and raw_iap != "" and not isinstance(principal, IapPrincipal):
-            return RequestAuthResult(ok=False, status_code=401, detail="Unauthorized")
-        active_mode = (
-            state_map.get("iap_auth_mode") if isinstance(state_map, Mapping) else None
-        )
-        resolved_mode = (
-            str(active_mode)
-            if isinstance(principal, IapPrincipal) and active_mode in ("iam", "gcip")
-            else ("token" if configured_auth_token() else "local")
-        )
-        return RequestAuthResult(ok=True, auth_mode=resolved_mode, principal=principal)
-
-    # No-Origin GET/HEAD auth probe (/api/auth/ping) preserves exact mode semantics.
-    raw_iap = os.environ.get("PROXY_IAP_AUDIENCE")
-    has_iap = raw_iap is not None and raw_iap != ""
-    has_token = bool(configured_auth_token())
-
-    if has_iap:
-        state_map = request.scope.get("state")
-        principal = (
-            state_map.get("iap_principal") if isinstance(state_map, Mapping) else None
-        )
-        active_mode = (
-            state_map.get("iap_auth_mode") if isinstance(state_map, Mapping) else None
-        )
-        if not isinstance(principal, IapPrincipal) or active_mode not in ("iam", "gcip"):
-            return RequestAuthResult(ok=False, status_code=401, detail="Unauthorized")
-        if has_token and not auth_token_valid(request.headers):
-            return RequestAuthResult(ok=False, status_code=401, detail="Unauthorized")
-        return RequestAuthResult(ok=True, auth_mode=str(active_mode), principal=principal)
-
-    if has_token:
-        peer_ok = remote_peers_allowed() or (
-            request.client is not None
-            and bool(request.client.host)
-            and is_loopback_host(request.client.host)
-        )
-        if not peer_ok:
-            return RequestAuthResult(ok=False, status_code=403, detail="Forbidden")
-        if not auth_token_valid(request.headers):
-            return RequestAuthResult(ok=False, status_code=401, detail="Unauthorized")
-        return RequestAuthResult(ok=True, auth_mode="token")
-
-    effective_bind = (
-        os.environ.get("PROXY_HOST", DEFAULT_BIND_HOST).strip() or DEFAULT_BIND_HOST
-    )
-    if not is_ip_loopback(effective_bind) or remote_peers_allowed():
-        return RequestAuthResult(ok=False, status_code=403, detail="Forbidden")
-    if (
-        request.client is None
-        or not request.client.host
-        or not is_loopback_host(request.client.host)
-    ):
-        return RequestAuthResult(ok=False, status_code=403, detail="Forbidden")
-    return RequestAuthResult(ok=True, auth_mode="local")
-
-
-def authorize_ws_request(ws: WebSocket) -> tuple[bool, IapPrincipal | None]:
-    """Enforce peer, Origin, auth token, and verified IAP principal on WebSocket upgrade."""
-    if not ws_peer_allowed(ws):
-        peer_host = ws.client.host if ws.client is not None else None
-        log.warning(
-            "rejecting disallowed or unauthenticated websocket peer %r", peer_host
-        )
-        return False, None
-
-    origin = ws.headers.get("origin")
-    if not origin_allowed(origin):
-        log.warning("rejecting websocket from missing or disallowed origin %r", origin)
-        return False, None
-
-    if not auth_token_valid(ws.headers):
-        log.warning("rejecting websocket with missing or invalid proxy auth token")
-        return False, None
-
-    state_map = ws.scope.get("state")
+    """Unified peer, Origin, IAP principal, and proxy auth-token gate for HTTP and WS routes."""
+    settings = resolve_app_settings(scope)
+    state_map = scope.get("state")
     raw_principal = (
         state_map.get("iap_principal") if isinstance(state_map, Mapping) else None
     )
     principal = raw_principal if isinstance(raw_principal, IapPrincipal) else None
-    raw_iap = os.environ.get("PROXY_IAP_AUDIENCE")
-    if raw_iap is not None and raw_iap != "" and principal is None:
-        log.warning("rejecting websocket missing verified IAP principal")
+    active_mode = (
+        state_map.get("iap_auth_mode") if isinstance(state_map, Mapping) else None
+    )
+
+    if settings.has_iap:
+        if require_origin and not settings.is_peer_allowed(
+            client_host, require_iap_for_remote=require_iap_for_remote
+        ):
+            return RequestAuthResult(ok=False, status_code=403, detail="Forbidden")
+        if require_origin and not settings.origin_allowed(headers.get("origin")):
+            return RequestAuthResult(ok=False, status_code=403, detail="Forbidden")
+        if principal is None or active_mode not in ("iam", "gcip"):
+            return RequestAuthResult(ok=False, status_code=401, detail="Unauthorized")
+        if settings.has_token and not settings.auth_token_valid(headers):
+            return RequestAuthResult(ok=False, status_code=401, detail="Unauthorized")
+        return RequestAuthResult(
+            ok=True, auth_mode=str(active_mode), principal=principal
+        )
+
+    if not settings.is_peer_allowed(
+        client_host, require_iap_for_remote=require_iap_for_remote
+    ):
+        return RequestAuthResult(ok=False, status_code=403, detail="Forbidden")
+    if require_origin and not settings.origin_allowed(headers.get("origin")):
+        return RequestAuthResult(ok=False, status_code=403, detail="Forbidden")
+    if settings.has_token and not settings.auth_token_valid(headers):
+        return RequestAuthResult(ok=False, status_code=401, detail="Unauthorized")
+    return RequestAuthResult(
+        ok=True, auth_mode="token" if settings.has_token else "local"
+    )
+
+
+def static_peer_allowed(request: Request) -> bool:
+    """Verify peer eligibility for static SPA routes (remote requires IAP)."""
+    client_host = request.client.host if request.client is not None else None
+    return resolve_app_settings(request.scope).is_peer_allowed(
+        client_host, require_iap_for_remote=True
+    )
+
+
+def authorize_http_request(
+    request: Request, *, require_origin: bool
+) -> RequestAuthResult:
+    """Authorize HTTP API routes (`POST /api/maps/static-url` requires Origin; `/api/auth/ping` does not)."""
+    client_host = request.client.host if request.client is not None else None
+    return _authorize_request(
+        request.scope,
+        request.headers,
+        client_host,
+        require_origin=require_origin,
+        require_iap_for_remote=require_origin,
+    )
+
+
+def authorize_ws_request(ws: WebSocket) -> tuple[bool, IapPrincipal | None]:
+    """Enforce peer, Origin, auth token, and verified IAP principal on WebSocket upgrade."""
+    client_host = ws.client.host if ws.client is not None else None
+    res = _authorize_request(
+        ws.scope,
+        ws.headers,
+        client_host,
+        require_origin=True,
+        require_iap_for_remote=False,
+    )
+    if not res.ok:
+        log.warning(
+            "rejecting websocket peer=%r origin=%r status=%d",
+            client_host,
+            ws.headers.get("origin"),
+            res.status_code,
+        )
         return False, None
-    return True, principal
+    return True, res.principal

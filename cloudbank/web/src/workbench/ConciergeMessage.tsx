@@ -66,62 +66,18 @@ export function buildSandboxedSuggestionDoc(htmlSnippet: string): string {
   ].join('')
 }
 
-const GENERIC_DOMAIN_PARTS = new Set([
-  'com',
-  'co',
-  'uk',
-  'org',
-  'net',
-  'gov',
-  'help',
-  'support',
-  'www',
-  'app',
-])
-
-const VIDEO_HOSTS = new Set(['youtube.com', 'm.youtube.com', 'youtu.be'])
-
 export function selectTopCitations(
   citations: Array<Record<string, unknown>>,
-  turnText: string,
 ): Array<{ href: string; label: string }> {
-  const turnWords = new Set(turnText.toLowerCase().match(/[a-z0-9]{3,}/g) ?? [])
-  const candidates: Array<{
-    href: string
-    label: string
-    domain: string
-    rank: number
-    idx: number
-  }> = []
-
-  citations.forEach((cit, idx) => {
-    const rawHref = cit.uri ?? cit.url
-    if (!isSafeHttpUrl(rawHref)) return
-    const parsed = new URL(rawHref)
-    const domain = parsed.hostname.toLowerCase().replace(/^www\./, '')
-    const domainTokens = domain
-      .split('.')
-      .filter((part) => part.length >= 3 && !GENERIC_DOMAIN_PARTS.has(part))
-    const matchesVendor = domainTokens.some((tok) => turnWords.has(tok))
-    const isVideo = VIDEO_HOSTS.has(domain)
-    const rank = matchesVendor ? 0 : isVideo ? 2 : 1
-    candidates.push({
-      href: rawHref,
-      label: String(cit.title || domain),
-      domain,
-      rank,
-      idx,
-    })
-  })
-
-  candidates.sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
-
   const seenDomains = new Set<string>()
   const picked: Array<{ href: string; label: string }> = []
-  for (const cand of candidates) {
-    if (seenDomains.has(cand.domain)) continue
-    seenDomains.add(cand.domain)
-    picked.push({ href: cand.href, label: cand.label })
+  for (const cit of citations) {
+    const rawHref = cit.uri ?? cit.url
+    if (!isSafeHttpUrl(rawHref)) continue
+    const domain = new URL(rawHref).hostname.toLowerCase().replace(/^www\./, '')
+    if (seenDomains.has(domain)) continue
+    seenDomains.add(domain)
+    picked.push({ href: rawHref, label: String(cit.title || domain) })
     if (picked.length >= 3) break
   }
   return picked
@@ -129,14 +85,12 @@ export function selectTopCitations(
 
 export function SearchSuggestionsBlock({
   suggestions,
-  turnText,
 }: {
   suggestions: ServerSearchSuggestionsMsg
-  turnText: string
 }) {
   const safeCitations = useMemo(
-    () => selectTopCitations(suggestions.citations, turnText),
-    [suggestions.citations, turnText],
+    () => selectTopCitations(suggestions.citations),
+    [suggestions.citations],
   )
   const fallbackQueries =
     suggestions.htmls.length === 0 ? suggestions.webSearchQueries : []
@@ -231,19 +185,7 @@ export function FormattedAssistantMessage({ text }: { text: string }) {
                   className="w-1.5 h-1.5 rounded-full bg-brand-green mt-[0.55rem] shrink-0"
                 />
                 <span className="min-w-0">
-                  {item.lead ? (
-                    <>
-                      <strong className="font-semibold text-brand-text">{item.lead}</strong>
-                      {item.body ? (
-                        <>
-                          {item.body.startsWith('(') ? ' ' : ' · '}
-                          {renderInlineFormattedText(item.body, `li-${blockIdx}-${itemIdx}`)}
-                        </>
-                      ) : null}
-                    </>
-                  ) : (
-                    renderInlineFormattedText(item.body, `li-${blockIdx}-${itemIdx}`)
-                  )}
+                  {renderInlineFormattedText(item, `li-${blockIdx}-${itemIdx}`)}
                 </span>
               </li>
             ))}

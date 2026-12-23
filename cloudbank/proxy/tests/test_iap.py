@@ -569,6 +569,7 @@ async def test_asgi_mutual_isolation_and_html_403_recovery_page(
 
     # IAM mode rejects signed GCIP assertions on /, /api/auth/ping, and /ws/agent
     _set_iam_env(monkeypatch)
+    local_app.state.settings = config.ProxySettings.from_env(static_dir=str(static_dir))
     assert client.get(
         "/", headers={"host": TEST_IAP_HOST, "x-goog-iap-jwt-assertion": tok_gcip_allowed}
     ).status_code == 401
@@ -590,6 +591,7 @@ async def test_asgi_mutual_isolation_and_html_403_recovery_page(
 
     # GCIP mode rejects signed IAM assertions on /, /api/auth/ping, and /ws/agent
     _set_gcip_env(monkeypatch)
+    local_app.state.settings = config.ProxySettings.from_env(static_dir=str(static_dir))
     assert client.get(
         "/", headers={"host": TEST_IAP_HOST, "x-goog-iap-jwt-assertion": tok_iam}
     ).status_code == 401
@@ -676,6 +678,7 @@ async def test_asgi_mutual_isolation_and_html_403_recovery_page(
 
     # IAP + token dual enforcement on /api/auth/ping
     monkeypatch.setenv("PROXY_AUTH_TOKEN", "dual-secret-token")
+    local_app.state.settings = config.ProxySettings.from_env(static_dir=str(static_dir))
     assert client.get(
         "/api/auth/ping",
         headers={"host": TEST_IAP_HOST, "x-goog-iap-jwt-assertion": tok_gcip_allowed},
@@ -761,11 +764,13 @@ async def test_auth_ping_local_and_token_only_modes(
     assert hdrs_rem["cache-control"] == "no-store"
 
     monkeypatch.setenv("PROXY_HOST", "198.51.100.10")
+    local_app.state.settings = config.ProxySettings.from_env(static_dir="")
     status_bind, _, _ = await call_ping("127.0.0.1")
     assert status_bind == 403
     monkeypatch.delenv("PROXY_HOST", raising=False)
 
     monkeypatch.setenv("PROXY_AUTH_TOKEN", "dev-only-token")
+    local_app.state.settings = config.ProxySettings.from_env(static_dir="")
     status_no_tok, hdrs_no_tok, _ = await call_ping("127.0.0.1")
     assert status_no_tok == 401
     assert hdrs_no_tok["cache-control"] == "no-store"
@@ -786,4 +791,5 @@ async def test_auth_ping_local_and_token_only_modes(
 
     assert (await call_ping("203.0.113.10", [(b"x-proxy-token", b"dev-only-token")]))[0] == 403
     monkeypatch.setenv("PROXY_ALLOW_REMOTE", "1")
+    local_app.state.settings = config.ProxySettings.from_env(static_dir="")
     assert (await call_ping("203.0.113.10", [(b"x-proxy-token", b"dev-only-token")]))[0] == 200

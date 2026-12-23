@@ -11,7 +11,7 @@ import {
 import { MAX_CLIENT_TEXT_CHARS, type UiViewStatePayload } from './protocol'
 import type {
   ConversationTurn,
-  LocationStatus,
+  LocationConsent,
   SessionPhase,
 } from './sessionMachine'
 import {
@@ -36,18 +36,15 @@ export interface AgentContextValue {
   errorMessage: string | null
   sessionExpiredMessage?: string | null
   micDenied: boolean
+  captureQueued?: boolean
   authExpired?: boolean
   authMode?: AuthMode | null
   pushToTalk: boolean
-  locationStatus?: LocationStatus
-  locationCoords?: { lat: number; lng: number } | null
-  locationGrantId?: number | null
+  location?: LocationConsent
   locationRequestPending?: boolean
   locationError?: string | null
   requestBrowserLocation?: () => void
   clearBrowserLocation?: () => void
-  spacebarShortcutEnabled?: boolean
-  setSpacebarShortcutEnabled?: (enabled: boolean) => void
   beginTalking: () => Promise<void>
   endTalking: () => void
   stopMic: () => void
@@ -69,7 +66,6 @@ export function AgentProvider({
   const { persona, demoDate } = usePersona()
   const { applyServerUiState, resetUiState, invalidateLiveRewardsForLocationChange } =
     useBankingViewState()
-  const [spacebarShortcutEnabled, setSpacebarShortcutEnabled] = useState(true)
 
   const [runtime] = useState<SessionRuntime>(() =>
     createSessionRuntime(persona, demoDate, {
@@ -167,18 +163,17 @@ export function AgentProvider({
       errorMessage: machineState.errorMessage,
       sessionExpiredMessage: machineState.sessionExpiredMessage,
       micDenied: machineState.micDenied,
+      captureQueued:
+        machineState.phase === 'connecting' &&
+        machineState.pendingPostConnect?.kind === 'capture',
       authExpired: machineState.authExpired,
       authMode,
       pushToTalk: runtime.pushToTalk,
-      locationStatus: machineState.locationStatus,
-      locationCoords: machineState.locationCoords,
-      locationGrantId: machineState.locationGrantId,
+      location: machineState.location,
       locationRequestPending: machineState.locationRequestPending,
       locationError: machineState.locationError,
       requestBrowserLocation,
       clearBrowserLocation,
-      spacebarShortcutEnabled,
-      setSpacebarShortcutEnabled,
       beginTalking,
       endTalking,
       stopMic,
@@ -193,7 +188,6 @@ export function AgentProvider({
     runtime.pushToTalk,
     requestBrowserLocation,
     clearBrowserLocation,
-    spacebarShortcutEnabled,
     beginTalking,
     endTalking,
     stopMic,

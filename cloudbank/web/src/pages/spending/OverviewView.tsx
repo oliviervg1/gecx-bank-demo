@@ -15,7 +15,11 @@ import { formatCategoryLabel, vendorsEqual } from '../../util/spendingViews'
 export function OverviewView() {
   const fixture = useFixture()
   const { demoDate } = usePersona()
-  const { period, highlightVendor, getVendorAnomalyStatus, setView } = useBankingViewState()
+  const {
+    spending: { period, highlightVendor },
+    getVendorAnomalyStatus,
+    setView,
+  } = useBankingViewState()
 
   const offset = PERIOD_TO_OFFSET[period]
   const monthName = monthNameForOffset(demoDate, offset)

@@ -5,7 +5,7 @@ import { PageTransition } from '../components/PageTransition'
 describe('PageTransition (CSS @starting-style & focus management)', () => {
   it('renders its children with zero JS animation runtime', () => {
     render(
-      <PageTransition pageKey="home" direction="forward">
+      <PageTransition pageKey="home">
         <div>Home content</div>
       </PageTransition>,
     )
@@ -16,7 +16,7 @@ describe('PageTransition (CSS @starting-style & focus management)', () => {
     const { rerender } = render(
       <div>
         <input aria-label="External input" />
-        <PageTransition pageKey="home" direction="forward">
+        <PageTransition pageKey="home">
           <h1 tabIndex={-1}>Home Heading</h1>
           <button type="button">Home Action</button>
         </PageTransition>
@@ -31,7 +31,7 @@ describe('PageTransition (CSS @starting-style & focus management)', () => {
     rerender(
       <div>
         <input aria-label="External input" />
-        <PageTransition pageKey="mortgage" direction="forward">
+        <PageTransition pageKey="mortgage">
           <h1 tabIndex={-1}>Mortgage Heading</h1>
           <button type="button">Mortgage Action</button>
         </PageTransition>
@@ -47,7 +47,7 @@ describe('PageTransition (CSS @starting-style & focus management)', () => {
     rerender(
       <div>
         <input aria-label="External input" />
-        <PageTransition pageKey="savings" direction="back">
+        <PageTransition pageKey="savings">
           <h1 tabIndex={-1}>Savings Heading</h1>
         </PageTransition>
       </div>,

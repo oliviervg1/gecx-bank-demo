@@ -14,7 +14,6 @@ interface FakeSocketInstance {
   readyState: number
   setReadyState: (next: number) => void
   setThrowOnSend: (shouldThrow: boolean) => void
-  setThrowOnLocationSend: (shouldThrow: boolean) => void
   openFromServer: () => void
   deliver: (msg: Record<string, unknown>) => void
   closeFromServer: () => void
@@ -29,7 +28,6 @@ function installWebSocketSpy() {
     static readonly CLOSED = 3
     readyState = FakeSocket.CONNECTING
     throwOnSend = false
-    throwOnLocationSend = false
     onopen: (() => void) | null = null
     onclose: (() => void) | null = null
     onerror: (() => void) | null = null
@@ -49,9 +47,6 @@ function installWebSocketSpy() {
         setThrowOnSend: (shouldThrow: boolean) => {
           this.throwOnSend = shouldThrow
         },
-        setThrowOnLocationSend: (shouldThrow: boolean) => {
-          this.throwOnLocationSend = shouldThrow
-        },
         openFromServer: () => {
           this.readyState = FakeSocket.OPEN
           this.onopen?.()
@@ -69,9 +64,6 @@ function installWebSocketSpy() {
     send(data: string): void {
       if (this.throwOnSend) {
         throw new Error('Simulated broken socket send')
-      }
-      if (this.throwOnLocationSend && JSON.parse(data).type === 'location') {
-        throw new Error('Simulated broken location send')
       }
       this.sent.push(data)
     }
@@ -97,8 +89,7 @@ function Probe() {
     authExpired,
     authMode,
     errorMessage,
-    locationStatus,
-    locationGrantId,
+    location,
     locationRequestPending,
     locationError,
     requestBrowserLocation,
@@ -117,13 +108,13 @@ function Probe() {
       <span data-testid="auth-expired">{authExpired ? 'true' : 'false'}</span>
       <span data-testid="auth-mode">{authMode ?? 'none'}</span>
       <span data-testid="error">{errorMessage ?? ''}</span>
-      <span data-testid="loc-status">{locationStatus}</span>
-      <span data-testid="loc-grant-id">{locationGrantId ?? ''}</span>
+      <span data-testid="loc-status">{location?.kind ?? 'unchanged'}</span>
+      <span data-testid="loc-grant-id">{location?.kind === 'set' ? location.grantId : ''}</span>
       <span data-testid="loc-pending">{locationRequestPending ? 'true' : 'false'}</span>
       <span data-testid="loc-error">{locationError ?? ''}</span>
-      <span data-testid="rewards-live">{view.rewardsHasLiveAgentData ? 'true' : 'false'}</span>
-      <span data-testid="rewards-area">{view.rewardsAreaLabel}</span>
-      <span data-testid="rewards-sources-count">{view.rewardsMapsSources.length}</span>
+      <span data-testid="rewards-live">{view.rewards.hasLiveAgentData ? 'true' : 'false'}</span>
+      <span data-testid="rewards-area">{view.rewards.areaLabel}</span>
+      <span data-testid="rewards-sources-count">{view.rewards.mapsSources.length}</span>
       <button onClick={requestBrowserLocation}>use-location</button>
       <button onClick={clearBrowserLocation}>clear-location</button>
       <button onClick={() => void beginTalking()}>begin-talking</button>
@@ -934,40 +925,152 @@ describe('AgentProvider (sessionMachine integration)', () => {
     }
   })
 
-  it('preserves grantId on CLOSING initial set (F1), recovers suppressed text and capture on failed ready send (F2), invalidates on expiry & proxy location errors (F3)', () => {
+  it('preserves grantId and queued text/PTT across CLOSING-before-onclose gap (F18), invalidates in-flight geolocation on replacement ready while retaining same-ID and initial requests (F17), and invalidates on proxy location errors & expiry', async () => {
     vi.useFakeTimers()
     const spy = installWebSocketSpy()
     const origGeo = navigator.geolocation
-    const pendingCallbacks: PositionCallback[] = []
-    const getCurrentPosition = vi.fn((success: PositionCallback) => {
-      pendingCallbacks.push(success)
+    const origMedia = navigator.mediaDevices
+    const origAudioCtx = globalThis.AudioContext
+    const origWorkletNode = globalThis.AudioWorkletNode
+    const getUserMedia = vi.fn().mockImplementation(async () => ({
+      getTracks: () => [
+        { stop: vi.fn(), enabled: true, addEventListener: vi.fn(), removeEventListener: vi.fn() },
+      ],
+      getAudioTracks: () => [
+        { stop: vi.fn(), enabled: true, addEventListener: vi.fn(), removeEventListener: vi.fn() },
+      ],
+    }))
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia },
     })
+    ;(globalThis as unknown as { AudioContext: unknown }).AudioContext = class {
+      audioWorklet = { addModule: vi.fn().mockResolvedValue(undefined) }
+      createMediaStreamSource = vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() }))
+      close = vi.fn().mockResolvedValue(undefined)
+    }
+    ;(globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = class {
+      port = { onmessage: null as ((e: MessageEvent) => void) | null, postMessage: vi.fn() }
+      disconnect = vi.fn()
+    }
+    const pendingCallbacks: Array<{
+      success: PositionCallback
+      error?: PositionErrorCallback | null
+    }> = []
+    const getCurrentPosition = vi.fn(
+      (success: PositionCallback, error?: PositionErrorCallback | null) => {
+        pendingCallbacks.push({ success, error })
+      },
+    )
     Object.defineProperty(navigator, 'geolocation', {
       configurable: true,
       value: { getCurrentPosition },
     })
     try {
       renderWithProviders()
+
+      // F17 (initial pre-ready opt-in control): geolocation request started during initial connecting
+      // keeps loc-pending truthful across initial ready and binds/sends cleanly when resolved after ready.
+      act(() => {
+        fireEvent.click(screen.getByText('use-location'))
+      })
+      expect(screen.getByTestId('loc-pending').textContent).toBe('true')
       act(() => {
         spy.instances[0]!.openFromServer()
-        spy.instances[0]!.deliver({ type: 'ready', sessionId: 'sess-r3' })
+        spy.instances[0]!.deliver({ type: 'ready', sessionId: 'sess-init' })
+      })
+      expect(screen.getByTestId('loc-pending').textContent).toBe('true')
+      act(() => {
+        pendingCallbacks[pendingCallbacks.length - 1]?.success({
+          coords: { latitude: 53.4824, longitude: -2.2356 },
+        } as GeolocationPosition)
+      })
+      expect(screen.getByTestId('loc-pending').textContent).toBe('false')
+      expect(screen.getByTestId('loc-status').textContent).toBe('set')
+      expect(screen.getByTestId('loc-grant-id').textContent).toBe('1')
+      expect(JSON.parse(spy.instances[0]!.sent[1]!)).toEqual({
+        type: 'location',
+        lat: 53.4824,
+        lng: -2.2356,
+        grantId: 1,
       })
 
-      // F1: Socket is CLOSING during explicit initial set -> grantId MUST survive to same-ID resume before text!
-      spy.instances[0]!.setReadyState(2)
+      // F17 (same-ID resume control): update requested during GoAway connecting stays pending across
+      // same-ID ready and sends updated grant once callback resolves.
+      act(() => {
+        spy.instances[0]!.deliver({ type: 'go_away', sessionId: 'sess-init' })
+      })
+      act(() => {
+        fireEvent.click(screen.getByText('use-location'))
+      })
+      expect(screen.getByTestId('loc-pending').textContent).toBe('true')
+      act(() => {
+        spy.instances[1]!.openFromServer()
+        spy.instances[1]!.deliver({ type: 'ready', sessionId: 'sess-init' })
+      })
+      expect(screen.getByTestId('loc-pending').textContent).toBe('true')
+      act(() => {
+        pendingCallbacks[pendingCallbacks.length - 1]?.success({
+          coords: { latitude: 53.4831, longitude: -2.2361 },
+        } as GeolocationPosition)
+      })
+      expect(screen.getByTestId('loc-pending').textContent).toBe('false')
+      expect(screen.getByTestId('loc-grant-id').textContent).toBe('2')
+      expect(JSON.parse(spy.instances[1]!.sent[spy.instances[1]!.sent.length - 1]!)).toEqual({
+        type: 'location',
+        lat: 53.4831,
+        lng: -2.2361,
+        grantId: 2,
+      })
+
+      // F17 (replacement session invalidation): pending geolocation request started during GoAway
+      // connecting to sess-init MUST clear pending UI and discard both late success and late error
+      // when server returns replacement session sess-r3 (same connectionEpoch!).
+      act(() => {
+        spy.instances[1]!.deliver({ type: 'go_away', sessionId: 'sess-init' })
+      })
+      act(() => {
+        fireEvent.click(screen.getByText('use-location'))
+      })
+      const lateReplaceReq = pendingCallbacks[pendingCallbacks.length - 1]!
+      expect(screen.getByTestId('loc-pending').textContent).toBe('true')
+      act(() => {
+        spy.instances[2]!.openFromServer()
+        spy.instances[2]!.deliver({ type: 'ready', sessionId: 'sess-r3' })
+      })
+      expect(screen.getByTestId('loc-pending').textContent).toBe('false')
+      expect(screen.getByTestId('loc-status').textContent).toBe('unchanged')
+      act(() => {
+        lateReplaceReq.success({
+          coords: { latitude: 53.484, longitude: -2.237 },
+        } as GeolocationPosition)
+        lateReplaceReq.error?.({
+          code: 1,
+          message: 'User denied geolocation',
+        } as GeolocationPositionError)
+      })
+      expect(screen.getByTestId('loc-status').textContent).toBe('unchanged')
+      expect(screen.getByTestId('loc-error').textContent).toBe('')
+      expect(
+        spy.instances[2]!.sent.map((raw) => JSON.parse(raw)).filter((f) => f.type === 'location'),
+      ).toEqual([])
+
+      // F18: Real CLOSING -> onclose gap: socket enters CLOSING, user sets location, then submits text
+      // BEFORE closeFromServer() fires -> runtime detects non-open socket, transitions through normal
+      // WS_CLOSED reconnect, and replays location(grantId:3) FIRST then Ping WITHOUT dropping the turn!
+      spy.instances[2]!.setReadyState(2)
       act(() => {
         fireEvent.click(screen.getByText('use-location'))
       })
       act(() => {
-        pendingCallbacks[pendingCallbacks.length - 1]?.({
+        pendingCallbacks[pendingCallbacks.length - 1]?.success({
           coords: { latitude: 53.4824, longitude: -2.2356 },
         } as GeolocationPosition)
       })
       expect(screen.getByTestId('loc-status').textContent).toBe('set')
-      expect(screen.getByTestId('loc-grant-id').textContent).toBe('1')
+      expect(screen.getByTestId('loc-grant-id').textContent).toBe('3')
 
-      // F2: Submitting text while ready and send fails on pending location MUST NOT lose the message;
-      // it transitions cleanly to connecting, schedules reconnect, and sends location(grantId:1) THEN text!
+      // Deliberately submit text BEFORE closeFromServer()!
       act(() => {
         fireEvent.click(screen.getByText('send-text'))
       })
@@ -975,56 +1078,63 @@ describe('AgentProvider (sessionMachine integration)', () => {
       act(() => {
         vi.advanceTimersByTime(1000)
       })
+      const sockResumedText = spy.instances[3]!
       act(() => {
-        spy.instances[1]!.openFromServer()
-        spy.instances[1]!.deliver({ type: 'ready', sessionId: 'sess-r3' })
+        sockResumedText.openFromServer()
+        sockResumedText.deliver({ type: 'ready', sessionId: 'sess-r3' })
       })
-      const r1Frames = spy.instances[1]!.sent.map((raw) => JSON.parse(raw))
+      const r1Frames = sockResumedText.sent.map((raw) => JSON.parse(raw))
       expect(r1Frames[1]).toEqual({
         type: 'location',
         lat: 53.4824,
         lng: -2.2356,
-        grantId: 1,
+        grantId: 3,
       })
       expect(r1Frames[2]).toEqual({ type: 'text', text: 'Ping' })
 
-      // Finish turn back to ready, then test failed location send on PTT_PRESS (capture) during ready
+      // Same CLOSING-before-onclose gap for PTT_PRESS after clear-location: queues capture cleanly
+      // and replays null-pair revocation before capture starts!
       act(() => {
-        spy.instances[1]!.deliver({ type: 'turn_complete', turnIndex: 1 })
+        sockResumedText.deliver({ type: 'turn_complete', turnIndex: 1 })
       })
       expect(screen.getByTestId('phase').textContent).toBe('ready')
-      spy.instances[1]!.setThrowOnSend(true)
+      sockResumedText.setReadyState(2)
       act(() => {
         fireEvent.click(screen.getByText('clear-location'))
       })
       act(() => {
         fireEvent.click(screen.getByText('begin-talking'))
       })
-      // Must NOT stay stuck in capturing with no mic; transitions cleanly to connecting for recovery
       expect(screen.getByTestId('phase').textContent).toBe('connecting')
       act(() => {
         vi.advanceTimersByTime(1000)
       })
-      act(() => {
-        spy.instances[2]!.openFromServer()
-        spy.instances[2]!.deliver({ type: 'ready', sessionId: 'sess-r3' })
+      const sockResumedPtt = spy.instances[4]!
+      await act(async () => {
+        sockResumedPtt.openFromServer()
+        sockResumedPtt.deliver({ type: 'ready', sessionId: 'sess-r3' })
+        await Promise.resolve()
+        await Promise.resolve()
       })
-      const r2Frames = spy.instances[2]!.sent.map((raw) => JSON.parse(raw))
+      const r2Frames = sockResumedPtt.sent.map((raw) => JSON.parse(raw))
       expect(r2Frames[1]).toEqual({ type: 'location', lat: null, lng: null })
+      // F22: prove the queued PTT_PRESS action survived reconnect and started mic capture after revoke!
+      expect(screen.getByTestId('phase').textContent).toBe('capturing')
+      expect(getUserMedia).toHaveBeenCalledTimes(1)
 
-      // F3: Session expiry while live browser-derived rewards panel is active invalidates live rewards and clears grantId
+      // Verify proxy location rejection & session expiry invalidation
       act(() => {
         fireEvent.click(screen.getByText('use-location'))
       })
       act(() => {
-        pendingCallbacks[pendingCallbacks.length - 1]?.({
+        pendingCallbacks[pendingCallbacks.length - 1]?.success({
           coords: { latitude: 53.4824, longitude: -2.2356 },
         } as GeolocationPosition)
       })
-      const grantBeforeExpiry = screen.getByTestId('loc-grant-id').textContent
-      expect(Number(grantBeforeExpiry)).toBeGreaterThan(1)
+      const grantBeforeError = screen.getByTestId('loc-grant-id').textContent
+      expect(Number(grantBeforeError)).toBeGreaterThan(3)
       act(() => {
-        spy.instances[2]!.deliver({
+        sockResumedPtt.deliver({
           type: 'ui_state',
           state: {
             seq: 1,
@@ -1038,21 +1148,21 @@ describe('AgentProvider (sessionMachine integration)', () => {
         })
       })
       expect(screen.getByTestId('rewards-live').textContent).toBe('true')
-      // F3b: Proxy location rejection (field='location'/'lat'/'lng'/'grantId') fails closed on local grant & live rewards,
+      // Proxy location rejection (field='location'/'lat'/'lng'/'grantId') fails closed on local grant & live rewards,
       // retaining 'revoked' and sending an idempotent null-pair clear upstream.
       act(() => {
-        spy.instances[2]!.deliver({
+        sockResumedPtt.deliver({
           type: 'error',
           field: 'location',
-          message: 'Too many location updates; please wait a moment and try again.',
+          message: 'Invalid location payload.',
         })
       })
       expect(screen.getByTestId('loc-status').textContent).toBe('revoked')
       expect(screen.getByTestId('loc-grant-id').textContent).toBe('')
-      expect(screen.getByTestId('loc-error').textContent).toMatch(/Too many location updates/i)
+      expect(screen.getByTestId('loc-error').textContent).toMatch(/Invalid location payload/i)
       expect(screen.getByTestId('rewards-live').textContent).toBe('false')
       expect(screen.getByTestId('rewards-area').textContent).toBe('')
-      expect(spy.instances[2]!.sent[spy.instances[2]!.sent.length - 1]).toBe(
+      expect(sockResumedPtt.sent[sockResumedPtt.sent.length - 1]).toBe(
         JSON.stringify({ type: 'location', lat: null, lng: null }),
       )
 
@@ -1061,12 +1171,12 @@ describe('AgentProvider (sessionMachine integration)', () => {
         fireEvent.click(screen.getByText('use-location'))
       })
       act(() => {
-        pendingCallbacks[pendingCallbacks.length - 1]?.({
+        pendingCallbacks[pendingCallbacks.length - 1]?.success({
           coords: { latitude: 53.4824, longitude: -2.2356 },
         } as GeolocationPosition)
       })
       act(() => {
-        spy.instances[2]!.deliver({
+        sockResumedPtt.deliver({
           type: 'ui_state',
           state: {
             seq: 2,
@@ -1081,7 +1191,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       })
       expect(screen.getByTestId('rewards-live').textContent).toBe('true')
       act(() => {
-        spy.instances[2]!.deliver({ type: 'session_expired', message: 'Expired' })
+        sockResumedPtt.deliver({ type: 'session_expired', message: 'Expired' })
       })
       expect(screen.getByTestId('loc-status').textContent).toBe('unchanged')
       expect(screen.getByTestId('loc-grant-id').textContent).toBe('')
@@ -1093,6 +1203,149 @@ describe('AgentProvider (sessionMachine integration)', () => {
         configurable: true,
         value: origGeo,
       })
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: origMedia,
+      })
+      ;(globalThis as unknown as { AudioContext: unknown }).AudioContext = origAudioCtx
+      ;(globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = origWorkletNode
+      spy.restore()
+    }
+  })
+
+  it('barge-in text and PTT during deferred GoAway after transport close resume once without looping and queue exactly one action (F21)', async () => {
+    const spy = installWebSocketSpy()
+    const origMedia = navigator.mediaDevices
+    const origAudioCtx = globalThis.AudioContext
+    const origWorkletNode = globalThis.AudioWorkletNode
+    const getUserMedia = vi.fn().mockImplementation(async () => ({
+      getTracks: () => [
+        { stop: vi.fn(), enabled: true, addEventListener: vi.fn(), removeEventListener: vi.fn() },
+      ],
+      getAudioTracks: () => [
+        { stop: vi.fn(), enabled: true, addEventListener: vi.fn(), removeEventListener: vi.fn() },
+      ],
+    }))
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia },
+    })
+    const createdSources: Array<{
+      start: ReturnType<typeof vi.fn>
+      stop: ReturnType<typeof vi.fn>
+    }> = []
+    ;(globalThis as unknown as { AudioContext: unknown }).AudioContext = class {
+      state = 'running'
+      currentTime = 0
+      sampleRate = 24000
+      destination = {}
+      audioWorklet = { addModule: vi.fn().mockResolvedValue(undefined) }
+      createMediaStreamSource = vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() }))
+      createBuffer = vi.fn(() => ({
+        duration: 1,
+        copyToChannel: vi.fn(),
+        getChannelData: () => new Float32Array(24000),
+      }))
+      createBufferSource = vi.fn(() => {
+        const src = {
+          buffer: null,
+          onended: null as (() => void) | null,
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+          disconnect: vi.fn(),
+        }
+        createdSources.push(src)
+        return src
+      })
+      resume = vi.fn().mockResolvedValue(undefined)
+      close = vi.fn().mockResolvedValue(undefined)
+    }
+    ;(globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = class {
+      port = { onmessage: null as ((e: MessageEvent) => void) | null, postMessage: vi.fn() }
+      disconnect = vi.fn()
+    }
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      renderWithProviders()
+      act(() => {
+        spy.instances[0]!.openFromServer()
+        spy.instances[0]!.deliver({ type: 'ready', sessionId: 'sess-ga-barge' })
+      })
+
+      // 1. Audio playing -> GoAway defers reconnect -> transport closes before playback drains ->
+      //    user submits text: MUST NOT loop, MUST stop active audio source, MUST open exactly 1 resume socket, and MUST send Ping once!
+      act(() => {
+        spy.instances[0]!.deliver({ type: 'audio', data: 'AAAA' })
+        spy.instances[0]!.deliver({ type: 'go_away', sessionId: 'sess-ga-barge' })
+        spy.instances[0]!.closeFromServer()
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('agentSpeaking')
+      expect(spy.instances).toHaveLength(1)
+      expect(createdSources).toHaveLength(1)
+      expect(createdSources[0]!.start).toHaveBeenCalledTimes(1)
+      expect(createdSources[0]!.stop).not.toHaveBeenCalled()
+
+      act(() => {
+        fireEvent.click(screen.getByText('send-text'))
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('connecting')
+      expect(createdSources[0]!.stop).toHaveBeenCalledTimes(1)
+      expect(spy.instances).toHaveLength(2)
+
+      const sock2 = spy.instances[1]!
+      act(() => {
+        sock2.openFromServer()
+        sock2.deliver({ type: 'ready', sessionId: 'sess-ga-barge' })
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('thinking')
+      const sock2Frames = sock2.sent.map((raw) => JSON.parse(raw))
+      expect(sock2Frames[0]).toMatchObject({ type: 'start', sessionId: 'sess-ga-barge' })
+      expect(sock2Frames.filter((f) => f.type === 'text')).toEqual([{ type: 'text', text: 'Ping' }])
+
+      // 2. Audio playing -> GoAway defers reconnect -> transport closes before playback drains ->
+      //    user presses PTT: MUST NOT loop, MUST stop active audio source, MUST open exactly 1 resume socket, and MUST start mic capture!
+      act(() => {
+        sock2.deliver({ type: 'audio', data: 'AAAA' })
+        sock2.deliver({ type: 'go_away', sessionId: 'sess-ga-barge' })
+        sock2.closeFromServer()
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('agentSpeaking')
+      expect(spy.instances).toHaveLength(2)
+      expect(createdSources).toHaveLength(2)
+      expect(createdSources[1]!.start).toHaveBeenCalledTimes(1)
+      expect(createdSources[1]!.stop).not.toHaveBeenCalled()
+
+      await act(async () => {
+        fireEvent.click(screen.getByText('begin-talking'))
+        await Promise.resolve()
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('connecting')
+      expect(createdSources[1]!.stop).toHaveBeenCalledTimes(1)
+      expect(spy.instances).toHaveLength(3)
+
+      const sock3 = spy.instances[2]!
+      await act(async () => {
+        sock3.openFromServer()
+        sock3.deliver({ type: 'ready', sessionId: 'sess-ga-barge' })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('capturing')
+      expect(getUserMedia).toHaveBeenCalledTimes(1)
+      expect(JSON.parse(sock3.sent[0]!)).toMatchObject({
+        type: 'start',
+        sessionId: 'sess-ga-barge',
+      })
+      expect(warnSpy).not.toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: origMedia,
+      })
+      ;(globalThis as unknown as { AudioContext: unknown }).AudioContext = origAudioCtx
+      ;(globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = origWorkletNode
       spy.restore()
     }
   })
@@ -1199,74 +1452,6 @@ describe('AgentProvider (sessionMachine integration)', () => {
       expect(screen.getByTestId('phase').textContent).toBe('ready')
     } finally {
       globalThis.fetch = origFetch
-      spy.restore()
-    }
-  })
-
-  it('caps repeated ready->location-send failures with zero infinite reconnects and clears GPS consent (F1)', () => {
-    vi.useFakeTimers()
-    const spy = installWebSocketSpy()
-    const origGeo = navigator.geolocation
-    const pendingCallbacks: PositionCallback[] = []
-    Object.defineProperty(navigator, 'geolocation', {
-      configurable: true,
-      value: {
-        getCurrentPosition: vi.fn((success: PositionCallback) => {
-          pendingCallbacks.push(success)
-        }),
-      },
-    })
-    try {
-      renderWithProviders()
-      act(() => {
-        spy.instances[0]!.openFromServer()
-        spy.instances[0]!.deliver({ type: 'ready', sessionId: 'sess-loop' })
-      })
-      act(() => {
-        fireEvent.click(screen.getByText('use-location'))
-      })
-      act(() => {
-        pendingCallbacks[pendingCallbacks.length - 1]?.({
-          coords: { latitude: 53.4824, longitude: -2.2356 },
-        } as GeolocationPosition)
-      })
-      expect(screen.getByTestId('loc-status').textContent).toBe('set')
-
-      // Trigger GoAway + queued text; then let start/ready succeed on every attempt while location send always throws!
-      act(() => {
-        spy.instances[0]!.deliver({ type: 'go_away', sessionId: 'sess-loop' })
-        fireEvent.click(screen.getByText('send-text'))
-      })
-      for (let i = 1; i <= 4; i++) {
-        const sock = spy.instances[i]!
-        expect(sock).toBeDefined()
-        sock.setThrowOnLocationSend(true)
-        act(() => {
-          sock.openFromServer()
-          sock.deliver({ type: 'ready', sessionId: 'sess-loop' })
-        })
-        if (i < 4) {
-          expect(screen.getByTestId('phase').textContent).toBe('connecting')
-          act(() => {
-            vi.advanceTimersByTime(1500)
-          })
-        }
-      }
-      // After 3 retries (4th failure), session enters error, clears GPS consent, and schedules zero more reconnects!
-      expect(screen.getByTestId('phase').textContent).toBe('error')
-      expect(screen.getByTestId('loc-status').textContent).toBe('unchanged')
-      expect(screen.getByTestId('loc-grant-id').textContent).toBe('')
-      const countAtExhaustion = spy.instances.length
-      act(() => {
-        vi.advanceTimersByTime(10_000)
-      })
-      expect(spy.instances).toHaveLength(countAtExhaustion)
-    } finally {
-      vi.useRealTimers()
-      Object.defineProperty(navigator, 'geolocation', {
-        configurable: true,
-        value: origGeo,
-      })
       spy.restore()
     }
   })
@@ -1452,125 +1637,6 @@ describe('AgentProvider (sessionMachine integration)', () => {
       expect(screen.getByTestId('auth-mode').textContent).toBe('gcip')
     } finally {
       globalThis.fetch = origFetch
-      spy.restore()
-    }
-  })
-
-  it('recovers PCM streaming on the same open socket after a transient location replay error during bare ready', async () => {
-    window.history.replaceState({}, '', '/')
-    const spy = installWebSocketSpy()
-    const origGeo = navigator.geolocation
-    const origMedia = navigator.mediaDevices
-    const origAudioCtx = globalThis.AudioContext
-    const origWorkletNode = globalThis.AudioWorkletNode
-
-    const workletNodes: Array<{
-      port: { onmessage: ((e: MessageEvent) => void) | null; postMessage: ReturnType<typeof vi.fn> }
-      disconnect: ReturnType<typeof vi.fn>
-    }> = []
-    Object.defineProperty(navigator, 'mediaDevices', {
-      configurable: true,
-      value: {
-        getUserMedia: vi.fn().mockImplementation(async () => ({
-          getTracks: () => [
-            {
-              stop: vi.fn(),
-              enabled: true,
-              addEventListener: vi.fn(),
-              removeEventListener: vi.fn(),
-            },
-          ],
-          getAudioTracks: () => [
-            {
-              stop: vi.fn(),
-              enabled: true,
-              addEventListener: vi.fn(),
-              removeEventListener: vi.fn(),
-            },
-          ],
-        })),
-      },
-    })
-    const pendingGeoCallbacks: PositionCallback[] = []
-    Object.defineProperty(navigator, 'geolocation', {
-      configurable: true,
-      value: {
-        getCurrentPosition: vi.fn((success: PositionCallback) => {
-          pendingGeoCallbacks.push(success)
-        }),
-      },
-    })
-    ;(globalThis as unknown as { AudioContext: unknown }).AudioContext = class {
-      audioWorklet = { addModule: vi.fn().mockResolvedValue(undefined) }
-      createMediaStreamSource = vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() }))
-      close = vi.fn().mockResolvedValue(undefined)
-    }
-    ;(globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = class {
-      port = { onmessage: null as ((e: MessageEvent) => void) | null, postMessage: vi.fn() }
-      disconnect = vi.fn()
-      constructor() {
-        workletNodes.push(this)
-      }
-    }
-
-    try {
-      renderWithProviders()
-      act(() => {
-        spy.instances[0]!.openFromServer()
-        spy.instances[0]!.deliver({ type: 'ready', sessionId: 'sess-bare-retry' })
-      })
-      act(() => {
-        fireEvent.click(screen.getByText('use-location'))
-      })
-      act(() => {
-        pendingGeoCallbacks[pendingGeoCallbacks.length - 1]?.({
-          coords: { latitude: 53.4824, longitude: -2.2356 },
-        } as GeolocationPosition)
-      })
-
-      // Bare GoAway resume (no queued text/capture): transient throw on location replay keeps socket open
-      // with readyConnectionEpoch armed while pendingLocationSync blocks PCM until retry succeeds.
-      act(() => {
-        spy.instances[0]!.deliver({ type: 'go_away', sessionId: 'sess-bare-retry' })
-      })
-      const sock2 = spy.instances[1]!
-      sock2.setThrowOnLocationSend(true)
-      act(() => {
-        sock2.openFromServer()
-        sock2.deliver({ type: 'ready', sessionId: 'sess-bare-retry' })
-      })
-      expect(screen.getByTestId('phase').textContent).toBe('ready')
-      expect(sock2.sent.map((raw) => JSON.parse(raw).type)).toEqual(['start'])
-
-      // Transient fault clears -> PTT_PRESS retries location on the SAME open socket and streams PCM!
-      sock2.setThrowOnLocationSend(false)
-      await act(async () => {
-        fireEvent.click(screen.getByText('begin-talking'))
-        await Promise.resolve()
-        await Promise.resolve()
-      })
-      const node = workletNodes[workletNodes.length - 1]!
-      act(() => {
-        node.port.onmessage?.({
-          data: new Float32Array(160).fill(0.25),
-        } as MessageEvent)
-      })
-      expect(sock2.sent.map((raw) => JSON.parse(raw).type)).toEqual([
-        'start',
-        'location',
-        'audio',
-      ])
-    } finally {
-      Object.defineProperty(navigator, 'geolocation', {
-        configurable: true,
-        value: origGeo,
-      })
-      Object.defineProperty(navigator, 'mediaDevices', {
-        configurable: true,
-        value: origMedia,
-      })
-      ;(globalThis as unknown as { AudioContext: unknown }).AudioContext = origAudioCtx
-      ;(globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = origWorkletNode
       spy.restore()
     }
   })

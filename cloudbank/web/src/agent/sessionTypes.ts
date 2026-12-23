@@ -26,7 +26,20 @@ export type SessionPhase =
   | 'ended'
   | 'error'
 
-export type LocationStatus = 'unchanged' | 'set' | 'revoked'
+export type LocationConsent =
+  | { kind: 'unchanged' }
+  | {
+      kind: 'set'
+      coords: { lat: number; lng: number }
+      grantId: number
+      sessionId: string | null
+    }
+  | {
+      kind: 'revoked'
+      sessionId: string
+    }
+
+export const UNCHANGED_LOCATION: LocationConsent = { kind: 'unchanged' }
 
 export interface ConversationTurn {
   id: string
@@ -50,13 +63,8 @@ export interface SessionMachineState {
   micActive: boolean
   hasCapturedAudioInTurn: boolean
   currentTurnHadAudio: boolean
-  locationStatus: LocationStatus
-  locationCoords: { lat: number; lng: number } | null
-  locationSessionId: string | null
+  location: LocationConsent
   locationGrantSeq: number
-  locationGrantId: number | null
-  locationSyncAttempts: number
-  pendingLocationSync: boolean
   locationRequestPending: boolean
   locationError: string | null
   connectionEpoch: number
@@ -119,8 +127,6 @@ export type SessionEvent =
   | { type: 'LOCATION_REQUEST_STARTED' }
   | { type: 'LOCATION_SET'; lat: number; lng: number }
   | { type: 'LOCATION_CLEARED' }
-  | { type: 'LOCATION_SYNC_SUCCEEDED' }
-  | { type: 'LOCATION_SYNC_FAILED'; suppressedAction?: PendingPostConnectAction }
   | { type: 'LOCATION_REQUEST_FAILED'; message: string; permissionDenied?: boolean }
   | { type: 'SERVER_MESSAGE'; epoch: number; msg: ServerMsg }
   | { type: 'WS_CLOSED'; epoch: number; reason?: string }
@@ -155,13 +161,8 @@ export function createInitialSessionState(
     micActive: false,
     hasCapturedAudioInTurn: false,
     currentTurnHadAudio: false,
-    locationStatus: 'unchanged',
-    locationCoords: null,
-    locationSessionId: null,
+    location: UNCHANGED_LOCATION,
     locationGrantSeq: 0,
-    locationGrantId: null,
-    locationSyncAttempts: 0,
-    pendingLocationSync: false,
     locationRequestPending: false,
     locationError: null,
     connectionEpoch: 0,
@@ -226,12 +227,7 @@ export function finishAgentTurnPhase(state: SessionMachineState): {
 
 export function clearLocationConsentFields() {
   return {
-    locationStatus: 'unchanged' as const,
-    locationCoords: null,
-    locationSessionId: null,
-    locationGrantId: null,
-    locationSyncAttempts: 0,
-    pendingLocationSync: false,
+    location: UNCHANGED_LOCATION,
     locationRequestPending: false,
     locationError: null,
   }

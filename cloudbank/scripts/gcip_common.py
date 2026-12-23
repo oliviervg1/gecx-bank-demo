@@ -39,60 +39,39 @@ from urllib.parse import parse_qs, quote, urlparse
 
 import yaml
 
-ALLOWED_GCIP_PROVIDERS: frozenset[str] = frozenset({"password", "google.com"})
+_PROXY_SRC_DIR = str(Path(__file__).resolve().parents[1] / "proxy" / "src")
+if _PROXY_SRC_DIR not in sys.path:
+    sys.path.insert(0, _PROXY_SRC_DIR)
+
+from proxy.gcip_validators import (  # noqa: E402
+    ALLOWED_GCIP_PROVIDERS,
+    is_valid_domain,
+    is_valid_email,
+)
+from proxy.gcip_validators import (  # noqa: E402
+    GCIP_TENANT_ID_RE as _TENANT_ID_RE,
+)
+from proxy.gcip_validators import (  # noqa: E402
+    GCP_PROJECT_ID_RE as _GCP_PROJECT_ID_RE,
+)
+
 DEFAULT_GCIP_PROVIDERS: tuple[str, ...] = ("password", "google.com")
 
-_GCP_PROJECT_ID_RE = re.compile(
-    r"\A(?:[a-z0-9.-]+:)?[a-z][a-z0-9-]{4,28}[a-z0-9]\Z"
-)
 _NUMERIC_ID_RE = re.compile(r"\A[0-9]+\Z")
 _REGION_RE = re.compile(r"\A[a-z0-9-]+\Z")
 _SERVICE_NAME_RE = re.compile(r"\A[a-z](?:[a-z0-9-]{0,47}[a-z0-9])?\Z")
-_TENANT_ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
 _SECRET_NAME_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
 _OAUTH_CLIENT_ID_RE = re.compile(r"\A[A-Za-z0-9._-]+\Z")
 _UID_RE = re.compile(r"\A[A-Za-z0-9._:-]{1,128}\Z")
-_LOCAL_PART_RE = re.compile(
-    r"\A[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*\Z"
-)
-_DOMAIN_RE = re.compile(
-    r"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+\Z"
-)
 
 _EMAIL_IN_TEXT_RE = re.compile(r"(?i)[A-Za-z0-9._%'+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _OOB_CODE_RE = re.compile(r"(?i)(oobCode=)[^\s&\"'\\\]\)]+")
 _OOB_LINK_RE = re.compile(r'(?i)("?oobLink"?\s*[:=]\s*"?)[^\s"\']+')
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+\S+")
 
-MAX_EMAIL_LENGTH = 254
-MAX_EMAIL_LOCAL_LENGTH = 64
-MAX_DOMAIN_LENGTH = 253
-
 
 class GcipCliError(RuntimeError):
     """Raised on operator validation, safety, or API errors with redacted text."""
-
-
-def is_valid_domain(value: str) -> bool:
-    """Validate a bounded bare DNS domain name with no wildcards or leading/trailing dots."""
-    if not value or len(value) > MAX_DOMAIN_LENGTH or "*" in value or "@" in value:
-        return False
-    return bool(_DOMAIN_RE.fullmatch(value))
-
-
-def is_valid_email(value: str) -> bool:
-    """Validate a bounded dot-atom email address matching ``proxy/iap.py``."""
-    if not value or len(value) > MAX_EMAIL_LENGTH or "*" in value:
-        return False
-    if value.count("@") != 1:
-        return False
-    local, domain = value.split("@", 1)
-    if not local or len(local) > MAX_EMAIL_LOCAL_LENGTH:
-        return False
-    if not _LOCAL_PART_RE.fullmatch(local):
-        return False
-    return is_valid_domain(domain)
 
 
 def mask_email(email: str) -> str:

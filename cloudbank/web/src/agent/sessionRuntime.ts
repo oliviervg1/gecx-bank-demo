@@ -20,11 +20,11 @@ import {
   computeReconnectDelayMs,
   createInitialSessionState,
   reduceSessionMachine,
-  type PendingPostConnectAction,
   type SessionEffect,
   type SessionEvent,
   type SessionMachineState,
 } from './sessionMachine'
+import { hasLiveSessionConnection } from './sessionTypes'
 import { buildClientStart } from './sessionVariables'
 import { readPushToTalkFromLocation } from './pushToTalk'
 
@@ -373,10 +373,10 @@ export function createSessionRuntime(
           captureInitPromise = createAudioCapture(
             (b64) => {
               if (!b64 || b64.length > MAX_AUDIO_B64_LEN) return
-              // Gate PCM frames strictly on a verified ready session epoch with zero pending location sync.
+              if (requestedEpoch !== captureEpoch) return
+              // Gate PCM frames strictly on a verified ready session epoch.
               const isVerifiedReadySocket =
                 readyConnectionEpoch === state.connectionEpoch &&
-                !state.pendingLocationSync &&
                 (state.phase === 'capturing' || state.phase === 'thinking')
               if (!isVerifiedReadySocket) return
               if (state.phase === 'capturing' && !state.hasCapturedAudioInTurn) {
@@ -468,7 +468,7 @@ export function createSessionRuntime(
     }
   }
 
-  function runEffect(effect: SessionEffect): boolean | void {
+  function runEffect(effect: SessionEffect): void {
     switch (effect.type) {
       case 'OPEN_WS': {
         clearAuthExpiryProbe()
@@ -635,14 +635,16 @@ export function createSessionRuntime(
       case 'SEND_CLIENT_TEXT':
         if (ws && ws.readyState === WebSocket.OPEN) {
           const clampedText = effect.text.slice(0, MAX_CLIENT_TEXT_CHARS)
-          ws.send(serializeClientMsg({ type: 'text', text: clampedText }))
+          try {
+            ws.send(serializeClientMsg({ type: 'text', text: clampedText }))
+          } catch {
+            // Transport failure is handled by socket close/reconnect.
+          }
         }
         break
 
       case 'SEND_CLIENT_LOCATION': {
-        if (!ws || ws.readyState !== WebSocket.OPEN) {
-          return false
-        }
+        if (!ws || ws.readyState !== WebSocket.OPEN) break
         try {
           const payload =
             effect.lat === null
@@ -655,7 +657,7 @@ export function createSessionRuntime(
                 })
           ws.send(payload)
         } catch {
-          return false
+          // Transport errors close the socket and replay current location on verified resume.
         }
         break
       }
@@ -692,6 +694,22 @@ export function createSessionRuntime(
       while (eventQueue.length > 0) {
         const nextEvent = eventQueue.shift()
         if (!nextEvent) continue
+        // If the browser socket is already CLOSING/CLOSED before its async onclose fires,
+        // transition through normal WS_CLOSED reconnect first so user text/PTT actions queue
+        // cleanly into pendingPostConnect instead of dropping into a dead transport.
+        // Skip when pendingGoAwaySessionId is already set: reducePttPress/reduceTextSubmit
+        // flush playback and transition directly into that pending GoAway resume.
+        if (
+          (nextEvent.type === 'CLIENT_TEXT_SUBMIT' || nextEvent.type === 'PTT_PRESS') &&
+          state.pendingGoAwaySessionId === null &&
+          hasLiveSessionConnection(state) &&
+          (!ws || ws.readyState !== WebSocket.OPEN)
+        ) {
+          closeActiveSocket()
+          eventQueue.unshift(nextEvent)
+          eventQueue.unshift({ type: 'WS_CLOSED', epoch: state.connectionEpoch })
+          continue
+        }
         const prev = state
         const result = reduceSessionMachine(prev, nextEvent)
         state = result.state
@@ -699,58 +717,32 @@ export function createSessionRuntime(
           console.warn('[Cloudbank Concierge]', state.errorMessage)
         }
         if (state !== prev) {
+          const prevExpectedSid = prev.sessionId ?? prev.resumeSessionId
+          const replacedSession =
+            prevExpectedSid !== null &&
+            state.sessionId !== null &&
+            state.sessionId !== prevExpectedSid
           if (
             state.connectionEpoch !== prev.connectionEpoch ||
+            replacedSession ||
             (!isTerminatedPhase(prev) && isTerminatedPhase(state))
           ) {
             geoRequestSeq += 1
           }
           if (
-            prev.locationStatus === 'set' &&
-            state.locationStatus !== 'set' &&
+            prev.location.kind === 'set' &&
+            state.location.kind !== 'set' &&
             nextEvent.type !== 'LOCATION_CLEARED'
           ) {
             callbacks.invalidateLiveRewardsForLocationChange()
           }
           updateSnapshotAndNotify()
         }
-        let locationSyncFailedInBatch = false
-        let locationSyncSucceededInBatch = false
-        let suppressedAction: PendingPostConnectAction = null
         for (const eff of result.effects) {
-          if (locationSyncFailedInBatch) {
-            if (eff.type === 'SEND_CLIENT_TEXT') {
-              suppressedAction = { kind: 'text', text: eff.text }
-              continue
-            }
-            if (eff.type === 'START_MIC_CAPTURE') {
-              suppressedAction = { kind: 'capture' }
-              continue
-            }
-            if (eff.type === 'START_THINKING_WATCHDOG') {
-              continue
-            }
-          }
-          const ok = runEffect(eff)
-          if (eff.type === 'SEND_CLIENT_LOCATION') {
-            if (ok === false) {
-              locationSyncFailedInBatch = true
-            } else {
-              locationSyncSucceededInBatch = true
-            }
-          }
+          runEffect(eff)
         }
         if (nextEvent.type === 'SERVER_MESSAGE' && nextEvent.msg.type === 'ready') {
           readyConnectionEpoch = state.connectionEpoch
-        }
-        if (locationSyncSucceededInBatch && state.locationSyncAttempts > 0) {
-          eventQueue.push({ type: 'LOCATION_SYNC_SUCCEEDED' })
-        }
-        if (locationSyncFailedInBatch) {
-          eventQueue.push({
-            type: 'LOCATION_SYNC_FAILED',
-            ...(suppressedAction ? { suppressedAction } : {}),
-          })
         }
       }
     } finally {
@@ -773,17 +765,30 @@ export function createSessionRuntime(
     const requestId = ++geoRequestSeq
     const capturedEpoch = state.connectionEpoch
     const capturedPersona = state.persona
+    const capturedExpectedSid = state.sessionId ?? state.resumeSessionId
+    const isStaleGeoCallback = () => {
+      if (
+        !isMounted ||
+        requestId !== geoRequestSeq ||
+        state.persona !== capturedPersona ||
+        state.connectionEpoch !== capturedEpoch
+      ) {
+        return true
+      }
+      if (capturedExpectedSid !== null) {
+        const currentExpectedSid = state.sessionId ?? state.resumeSessionId
+        if (currentExpectedSid !== capturedExpectedSid) {
+          return true
+        }
+      }
+      return false
+    }
     dispatch({ type: 'LOCATION_REQUEST_STARTED' })
 
     try {
       navigator.geolocation.getCurrentPosition(
         (position) => {
-          if (
-            !isMounted ||
-            requestId !== geoRequestSeq ||
-            state.persona !== capturedPersona ||
-            state.connectionEpoch !== capturedEpoch
-          ) {
+          if (isStaleGeoCallback()) {
             return
           }
           const lat = position.coords.latitude
@@ -809,12 +814,7 @@ export function createSessionRuntime(
           dispatch({ type: 'LOCATION_SET', lat, lng })
         },
         (err) => {
-          if (
-            !isMounted ||
-            requestId !== geoRequestSeq ||
-            state.persona !== capturedPersona ||
-            state.connectionEpoch !== capturedEpoch
-          ) {
+          if (isStaleGeoCallback()) {
             return
           }
           dispatch({

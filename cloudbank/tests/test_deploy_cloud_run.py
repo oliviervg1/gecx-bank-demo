@@ -31,6 +31,15 @@ def _build_deploy_harness(tmp_path: Path) -> dict[str, Any]:
         (CLOUDBANK_ROOT / "scripts" / "gcip_common.py").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
+    proxy_pkg = cb_dir / "proxy" / "src" / "proxy"
+    proxy_pkg.mkdir(parents=True)
+    (proxy_pkg / "__init__.py").write_text("", encoding="utf-8")
+    (proxy_pkg / "gcip_validators.py").write_text(
+        (CLOUDBANK_ROOT / "proxy" / "src" / "proxy" / "gcip_validators.py").read_text(
+            encoding="utf-8"
+        ),
+        encoding="utf-8",
+    )
     (cb_dir / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
     (cb_dir / ".gcloudignore").write_text("gecx-config.json\n", encoding="utf-8")
     (cb_dir / "gecx-config.example.json").write_text(

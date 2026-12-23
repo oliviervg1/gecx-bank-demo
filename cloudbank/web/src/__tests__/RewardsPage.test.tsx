@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { AgentContext, type AgentContextValue } from '../agent/AgentProvider'
 import { RewardsPage, buildManualItineraryPrompt } from '../pages/rewards/RewardsPage'
 import { PersonaProvider } from '../personas/PersonaProvider'
@@ -138,15 +138,11 @@ function makeStubAgent(overrides: Partial<AgentContextValue> = {}): AgentContext
     micDenied: false,
     authExpired: false,
     pushToTalk: true,
-    spacebarShortcutEnabled: true,
-    setSpacebarShortcutEnabled: vi.fn(),
     activeAgentName: 'root_agent',
     turns: [],
     latestUiState: null,
     errorMessage: null,
-    locationStatus: 'unchanged',
-    locationCoords: null,
-    locationGrantId: null,
+    location: { kind: 'unchanged' },
     locationRequestPending: false,
     locationError: null,
     requestBrowserLocation: vi.fn(),
@@ -198,9 +194,10 @@ describe('RewardsPage', () => {
     expect(disclosure).not.toHaveTextContent(/Never saved/i)
 
     // 7 venues in Bath paginate 6 on page 1, 1 on page 2
+    const nearbyPanel = screen.getByTestId('rewards-nearby-panel')
     expect(screen.getByTestId('rewards-pagination')).toHaveTextContent(/Showing 1–6 of 7 venues/)
-    expect(screen.getByText('Abbey Coffee')).toBeInTheDocument()
-    expect(screen.queryByText('Walcot Vinyl')).toBeNull()
+    expect(within(nearbyPanel).getByText('Abbey Coffee')).toBeInTheDocument()
+    expect(within(nearbyPanel).queryByText('Walcot Vinyl')).toBeNull()
 
     // Varied reward badges across all 5 variants on page 1 + row aria-pressed + page-2 pagination
     const abbeyRow = screen.getByTestId('rewards-offer-row-bath-1')
@@ -222,7 +219,7 @@ describe('RewardsPage', () => {
     // Page 2 shows 7th venue cleanly, then return to page 1 before category filtering
     fireEvent.click(screen.getByRole('button', { name: 'Next' }))
     expect(screen.getByTestId('rewards-pagination')).toHaveTextContent(/Showing 7–7 of 7 venues/)
-    expect(screen.getByText('Walcot Vinyl')).toBeInTheDocument()
+    expect(within(nearbyPanel).getByText('Walcot Vinyl')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Previous' }))
     expect(screen.getByTestId('rewards-pagination')).toHaveTextContent(/Showing 1–6 of 7 venues/)
 
@@ -237,15 +234,15 @@ describe('RewardsPage', () => {
     fireEvent.click(cafesChip)
     expect(allChip).toHaveAttribute('aria-pressed', 'false')
     expect(cafesChip).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByText('Abbey Coffee')).toBeInTheDocument()
-    expect(screen.queryByText('Pulteney Books')).toBeNull()
+    expect(within(nearbyPanel).getByText('Abbey Coffee')).toBeInTheDocument()
+    expect(within(nearbyPanel).queryByText('Pulteney Books')).toBeNull()
 
     fireEvent.click(shopsChip)
     expect(cafesChip).toHaveAttribute('aria-pressed', 'true')
     expect(shopsChip).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByText('Abbey Coffee')).toBeInTheDocument()
-    expect(screen.getByText('Pulteney Books')).toBeInTheDocument()
-    expect(screen.getByText('Walcot Vinyl')).toBeInTheDocument()
+    expect(within(nearbyPanel).getByText('Abbey Coffee')).toBeInTheDocument()
+    expect(within(nearbyPanel).getByText('Pulteney Books')).toBeInTheDocument()
+    expect(within(nearbyPanel).getByText('Walcot Vinyl')).toBeInTheDocument()
 
     // Clicking All resets multi-selection
     fireEvent.click(allChip)
@@ -256,7 +253,7 @@ describe('RewardsPage', () => {
     // Switching city updates available chips (Exeter has only Cafes & Bakeries)
     const callsBeforeCity = fetchMock.mock.calls.length
     fireEvent.click(screen.getByRole('button', { name: 'Exeter' }))
-    expect(screen.getByText('Cathedral Bakery')).toBeInTheDocument()
+    expect(within(nearbyPanel).getByText('Cathedral Bakery')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Independent Shops' })).toBeNull()
     await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(callsBeforeCity))
     await act(async () => {
@@ -307,9 +304,12 @@ describe('RewardsPage', () => {
     const submitSpy = vi.fn()
     renderRewards({
       submitText: submitSpy,
-      locationStatus: 'set',
-      locationCoords: { lat: 51.3814, lng: -2.359 },
-      locationGrantId: 5,
+      location: {
+        kind: 'set',
+        coords: { lat: 51.3814, lng: -2.359 },
+        grantId: 5,
+        sessionId: 'sess-stub',
+      },
     })
 
     await act(async () => {
@@ -366,9 +366,12 @@ describe('RewardsPage', () => {
   it('enforces browser pin & arrival polyline gating across grant expiry/regrant with identical coords and 25km relevance, while showing confirmed spoken origin + arrival automatically', async () => {
     const browserAgent = makeStubAgent({
       sessionId: 'sess-a',
-      locationStatus: 'set',
-      locationCoords: { lat: 51.3815, lng: -2.3592 },
-      locationGrantId: 7,
+      location: {
+        kind: 'set',
+        coords: { lat: 51.3815, lng: -2.3592 },
+        grantId: 7,
+        sessionId: 'sess-a',
+      },
     })
     const { rerender } = render(
       <PersonaProvider initialPersona="chloe" initialDemoDate="2026-11-24">
@@ -424,7 +427,7 @@ describe('RewardsPage', () => {
     expect(pinOffBody.encodedPolylines).toEqual([LEG1_POLY])
     expect(screen.queryByTestId('rewards-arrival-leg')).toBeNull()
 
-    // Opting in to approximate pin enables BOTH 3dp origin AND [arrivalPoly, legPoly]
+    // Opting in to approximate pin enables BOTH origin (quantized server-side by proxy) AND [arrivalPoly, legPoly]
     const pinBtn = screen.getByTestId('toggle-origin-pin-btn')
     fireEvent.click(pinBtn)
     await waitFor(() => {
@@ -432,7 +435,7 @@ describe('RewardsPage', () => {
         String((fetchMock.mock.calls[fetchMock.mock.calls.length - 1]![1] as RequestInit).body),
       )
       expect(latest.showOriginPin).toBe(true)
-      expect(latest.origin).toEqual({ lat: 51.382, lng: -2.359 })
+      expect(latest.origin).toEqual({ lat: 51.3815, lng: -2.3592 })
       expect(latest.encodedPolylines).toEqual([ARRIVAL_POLY, LEG1_POLY])
     })
     expect(screen.getByTestId('rewards-arrival-leg')).toHaveTextContent(/2 min walk/)
@@ -441,9 +444,7 @@ describe('RewardsPage', () => {
     // the EXACT SAME coordinates -> pin consent MUST reset to OFF and withhold BOTH origin AND arrival leg!
     const expiredAgent = makeStubAgent({
       sessionId: null,
-      locationStatus: 'unchanged',
-      locationCoords: null,
-      locationGrantId: null,
+      location: { kind: 'unchanged' },
     })
     rerender(
       <PersonaProvider initialPersona="chloe" initialDemoDate="2026-11-24">
@@ -461,9 +462,12 @@ describe('RewardsPage', () => {
 
     const sessionBAgent = makeStubAgent({
       sessionId: 'sess-b',
-      locationStatus: 'set',
-      locationCoords: { lat: 51.3815, lng: -2.3592 },
-      locationGrantId: 8,
+      location: {
+        kind: 'set',
+        coords: { lat: 51.3815, lng: -2.3592 },
+        grantId: 8,
+        sessionId: 'sess-b',
+      },
     })
     const callsBeforeB = fetchMock.mock.calls.length
     rerender(
@@ -597,11 +601,12 @@ describe('RewardsPage', () => {
     renderRewards({}, weekdayOnlyCatalog, 'weekday')
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
     fireEvent.click(screen.getByRole('tab', { name: 'Walking Itinerary' }))
-    expect(screen.getByTestId('rewards-itinerary-panel')).toHaveTextContent(
-      /Previewing today's open stops/i,
-    )
-    expect(screen.getByText('Weekday Bakery')).toBeInTheDocument()
-    expect(screen.getByText('Typical Mon–Fri hours: 08:00-16:00')).toBeInTheDocument()
+    const itineraryPanel = screen.getByTestId('rewards-itinerary-panel')
+    expect(itineraryPanel).toHaveTextContent(/Previewing today's open stops/i)
+    expect(within(itineraryPanel).getByText('Weekday Bakery')).toBeInTheDocument()
+    expect(
+      within(itineraryPanel).getByText('Typical Mon–Fri hours: 08:00-16:00'),
+    ).toBeInTheDocument()
     await act(async () => {
       await Promise.resolve()
     })

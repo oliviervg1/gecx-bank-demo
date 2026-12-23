@@ -70,7 +70,7 @@ gcloud auth application-default login
 
 > Note: For auto-reload while editing proxy code, run `(cd cloudbank/proxy && uv run --locked uvicorn proxy.main:app --reload --host 127.0.0.1 --port 8765 --ws-max-size 1048576)`. Vite's dev server on `:5173` proxies `/ws/agent`, `/api/auth/ping`, and `/api/maps` to `ws://127.0.0.1:8765` / `http://127.0.0.1:8765` by default (override Vite's server-side upstream target with `VITE_PROXY_TARGET`). In Google Cloud Shell or GitHub Codespaces, keep **both** port `8765` and port `5173` **Private** (authenticated to your account), because Vite forwards requests to `127.0.0.1:8765` over loopback.
 
-Open `http://localhost:5173/` in Chrome. Use the top bar to switch across the four customer profiles (`Chloe · Homeowner`, `David · Remortgager`, `Tom · First-Time Buyer`, `Sarah · Pre-Retirement`). Hold **Hold to talk** (or hold **Spacebar**, which can be toggled off in the Concierge header), click or press **Enter** on the voice pill to toggle speech capture (`aria-pressed`), or type directly into the **Cloudbank Concierge** panel (`?ptt=0` enables continuous listening mode with a live Mute/Stop control).
+Open `http://localhost:5173/` in Chrome. Use the top bar to switch across the four customer profiles (`Chloe · Homeowner`, `David · Remortgager`, `Tom · First-Time Buyer`, `Sarah · Pre-Retirement`). Press and hold **Hold to talk** while speaking, focus the voice pill and press **Enter** or **Space** to toggle speech capture (`aria-pressed`), or type directly into the **Cloudbank Concierge** panel (`?ptt=0` enables continuous listening mode with a live Mute/Stop control).
 
 ### Deploying a Shared Demo on Cloud Run Behind Direct IAP
 
