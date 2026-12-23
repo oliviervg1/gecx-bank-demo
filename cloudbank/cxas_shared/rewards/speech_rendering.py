@@ -95,121 +95,29 @@ def _join_semicolon_clauses(clauses: list[str]) -> str:
     return "; ".join(clauses[:-1]) + f"; and {clauses[-1]}"
 
 
-def _build_itinerary_upsell_note(
+def _sparse_city_note(
     *,
     city_slug: str,
     city_display: str,
-    day_key: str,
-    day_label: str,
     open_stops: list[dict[str, Any]],
-    active_roles: list[str],
     skipped_closed: list[str],
     filter_cats: list[str],
     target_stops: int = 0,
-) -> tuple[str, bool, bool]:
-    """Return (upsell_or_sparse_note, should_arm_extend, is_lunch_dinner_gap)."""
-    avail_cats = _city_available_categories(city_slug)
-    filter_set = set(filter_cats)
-    if len(open_stops) == 1:
-        open_stop_ids = {str(m["id"]) for m in open_stops}
-        city_open_merchants = [
-            m
-            for m in _city_merchants(city_slug)
-            if str(m["fallback_hours_by_day"][day_key]).lower() != "closed"
-        ]
-        if len(city_open_merchants) <= 1:
-            return (
-                f" Only 1 participating stop is open in {city_display} for {day_label}; "
-                "would you like more details on it or to check a different area?",
-                False,
-                False,
-            )
-        has_other_open_category = bool(filter_set) and any(
-            str(m["id"]) not in open_stop_ids
-            and str(m["category"]) not in filter_set
-            for m in city_open_merchants
-        )
-        if has_other_open_category:
-            matching_open_count = sum(
-                1 for m in city_open_merchants if str(m["category"]) in filter_set
-            )
-            if matching_open_count <= 1:
-                return (
-                    f" Only 1 matching stop is open in {city_display} for {day_label}; "
-                    "would you like to add another category to extend your walk?",
-                    True,
-                    False,
-                )
-            return (
-                f" Your plan has 1 stop for {day_label}; "
-                "would you like to add another category to extend your walk?",
-                True,
-                False,
-            )
-        return (
-            f" Your plan has 1 stop for {day_label}; "
-            "would you like to add another time of day or more details on it?",
-            False,
-            False,
-        )
+) -> str:
+    """Return a concise sparse-catalogue note when an unfiltered city genuinely lists fewer than 3 partners."""
+    listed_count = len(_city_merchants(city_slug))
     target_satisfied = target_stops > 0 and len(open_stops) >= target_stops
     if (
-        "lunch" in active_roles
-        and "dinner" in active_roles
-        and "afternoon" not in active_roles
-        and not target_satisfied
-    ):
-        between_order = ("activities", "shops", "coffee_and_bakery", "florists")
-        sugg_labels = [
-            _CATEGORY_DISPLAY_NAMES[c]
-            for c in between_order
-            if c in avail_cats and c not in filter_set
-        ][:3]
-        if sugg_labels:
-            sugg_text = _join_natural_list(sugg_labels, "or")
-            return (
-                f" Would you like to add a stop between lunch and dinner, such as {sugg_text}?",
-                True,
-                True,
-            )
-
-    if (
-        filter_cats
-        and all(str(m["category"]) in _FOOD_CATEGORIES for m in open_stops)
-        and not target_satisfied
-    ):
-        non_food_order = ("activities", "shops", "florists", "wellness")
-        sugg_labels = [
-            _CATEGORY_DISPLAY_NAMES[c]
-            for c in non_food_order
-            if c in avail_cats and c not in filter_set
-        ][:3]
-        if sugg_labels:
-            sugg_text = _join_natural_list(sugg_labels, "or")
-            between_word = (
-                "between stops"
-                if all(str(m["category"]) == "coffee_and_bakery" for m in open_stops)
-                else "between meals"
-            )
-            return (
-                f" Would you like to add a non-food stop {between_word}, such as {sugg_text}?",
-                True,
-                False,
-            )
-
-    if (
-        len(open_stops) < 3
+        listed_count < 3
+        and len(open_stops) == listed_count
         and not skipped_closed
         and not filter_cats
         and not target_satisfied
     ):
-        return (
-            f" Only {len(open_stops)} participating stops are listed in "
-            f"{city_display} right now.",
-            False,
-            False,
-        )
-    return "", False, False
+        if listed_count == 1:
+            return f" Only 1 participating stop is listed in {city_display} right now."
+        return f" Only {listed_count} participating stops are listed in {city_display} right now."
+    return ""
 
 
 def _format_itinerary_saving_and_walk_sentence(
@@ -269,8 +177,7 @@ def _format_rewards_outage_note(
     if view == "itinerary" and has_incomplete_route:
         return (
             "Part of the street walking path couldn't be loaded on the map right now, "
-            "so approximate walking times or typical hours are shown where needed. "
-            "You can ask me to try again to refresh the full route."
+            "so approximate walking times or typical hours are shown where needed."
         )
     if partial_outage:
         return (
@@ -375,7 +282,7 @@ def _render_itinerary_speech(
     weather_ui: dict[str, Any] | None,
     skipped_closed: list[str],
     dinner_unavailable_note: str,
-    upsell_or_sparse_note: str,
+    sparse_note: str,
     full_outage: bool,
     partial_outage: bool,
     has_incomplete_route: bool,
@@ -445,12 +352,9 @@ def _render_itinerary_speech(
         has_incomplete_route=has_incomplete_route,
     )
     outage_note = f" {raw_outage}" if raw_outage else ""
-    is_question = upsell_or_sparse_note.rstrip().endswith("?")
-    trailing_note = "" if is_question else upsell_or_sparse_note
-    closing_question = upsell_or_sparse_note if is_question else ""
     disclosure = _maps_disclosure(has_sources, include_hours=(len(open_stops) >= 2))
     pron_diag = _format_pronunciation_diagnosis(open_stops)
     return (
         f"{lead_sentence} {summary_sentence}{skipped_note}{dinner_unavailable_note}"
-        f"{weather_clause}{trailing_note}{outage_note}{disclosure}{closing_question}{pron_diag}"
+        f"{weather_clause}{sparse_note}{outage_note}{disclosure}{pron_diag}"
     )

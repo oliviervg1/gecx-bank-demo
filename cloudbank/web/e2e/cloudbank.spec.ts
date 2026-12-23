@@ -674,7 +674,7 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     await expectNoDesktopDocumentOverflow(page, 'Split Workbench - Rewards Walking Itinerary (Live)')
     await expectZeroAxeViolations(page, 'Split Workbench - Rewards Walking Itinerary (Live)')
 
-    // 1a. Additive follow-up ("What about dinner?") keeps existing stops and adds Stop 4 (Dinner)
+    // 1a. Additive follow-up ("What about dinner?") at the 4-stop cap keeps 3 existing stops and replaces the 4th slot with Dinner
     await input.fill('What about dinner?')
     await page.getByRole('button', { name: 'Send message' }).click()
     await expect(page.getByTestId('rewards-itinerary-stop-role')).toHaveCount(4)
@@ -689,18 +689,19 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     const afterDinnerNames = await page.getByTestId('rewards-itinerary-stop-name').allTextContents()
     expect(afterDinnerNames).toContain(visibleStopNames[0]!)
     expect(afterDinnerNames).toContain(visibleStopNames[1]!)
-    expect(afterDinnerNames).toContain(visibleStopNames[3]!)
+    expect(visibleStopNames.filter((name) => afterDinnerNames.includes(name))).toHaveLength(3)
+    expect(visibleStopNames).not.toContain(afterDinnerNames[3]!)
     await expect(page.getByTestId('rewards-svg-polyline')).toHaveCount(4)
 
-    // 1b. Meal-part itinerary briefing ("lunch and dinner" in London Restaurants) -> Lunch + Dinner roles + upsell
+    // 1b. Meal-part itinerary briefing ("lunch and dinner" in London Restaurants) -> Lunch + Dinner roles (no upsell)
     await input.fill('Build a walking itinerary for restaurants in London for lunch and dinner.')
     await page.getByRole('button', { name: 'Send message' }).click()
     await expect(page.getByTestId('rewards-itinerary-stop-role')).toHaveCount(2)
     const mealRoles = await page.getByTestId('rewards-itinerary-stop-role').allTextContents()
     expect(mealRoles.map((r) => r.trim())).toEqual(['Lunch', 'Dinner'])
-    await expect(page.getByTestId('assistant-formatted-content').last()).toContainText(
-      /between lunch and dinner/i,
-    )
+    const mealReply = page.getByTestId('assistant-formatted-content').last()
+    await expect(mealReply).toContainText(/lunch at .+ dinner at /i)
+    await expect(mealReply).not.toContainText(/between lunch and dinner/i)
 
     // 2. Manual multi-category toggle + Walking Itinerary CTA -> triggers live route for selected city & categories
     await page.getByRole('button', { name: 'Bristol', exact: true }).click()

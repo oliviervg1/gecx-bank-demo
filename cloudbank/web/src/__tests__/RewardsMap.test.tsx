@@ -135,13 +135,12 @@ describe('RewardsMap', () => {
     expect(quantizedCircle.getAttribute('cy')).toBe(rawOriginCy)
   })
 
-  it('orders [arrivalPoly, ...adjacentLegPolys] for POST /api/maps/static-url and SVG fallback, withholds arrival when pin is off, and surfaces incomplete-route retry without fabricating chords', async () => {
+  it('orders [arrivalPoly, ...adjacentLegPolys] for POST /api/maps/static-url and SVG fallback, withholds arrival when pin is off, and surfaces incomplete-route guidance without fabricating chords', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({ url: null }),
     })
     globalThis.fetch = fetchMock as unknown as typeof fetch
-    const retrySpy = vi.fn()
 
     const { rerender } = render(
       <RewardsMap
@@ -179,7 +178,6 @@ describe('RewardsMap', () => {
         showOriginPin={true}
         areaLabel="Bath Centre"
         hasLiveRoutes={true}
-        onRetryWalkingRoute={retrySpy}
       />,
     )
 
@@ -238,7 +236,6 @@ describe('RewardsMap', () => {
         showOriginPin={false}
         areaLabel="Bath Centre"
         hasLiveRoutes={true}
-        onRetryWalkingRoute={retrySpy}
       />,
     )
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
@@ -248,7 +245,7 @@ describe('RewardsMap', () => {
     expect(sentNoOrigin.encodedPolylines).toEqual([LEG1_POLY, LEG2_POLY])
     expect(screen.queryByTestId('rewards-incomplete-route-caption')).toBeNull()
 
-    // Partial missing geometry on a live itinerary renders honest incomplete-route caption + retry button,
+    // Partial missing geometry on a live itinerary renders honest incomplete-route guidance,
     // and NEVER draws a fake dashed chord!
     rerender(
       <RewardsMap
@@ -283,16 +280,14 @@ describe('RewardsMap', () => {
         showOriginPin={true}
         areaLabel="Bath Centre"
         hasLiveRoutes={true}
-        onRetryWalkingRoute={retrySpy}
       />,
     )
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
     expect(screen.getByTestId('rewards-incomplete-route-caption')).toHaveTextContent(
-      /Part of the street walking path could not be loaded/i,
+      /Part of the street walking path could not be loaded\. Open the route links below for directions\./i,
     )
     expect(screen.queryByTestId('rewards-svg-illustrative-line')).toBeNull()
-    fireEvent.click(screen.getByTestId('retry-walking-route-btn'))
-    expect(retrySpy).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('retry-walking-route-btn')).toBeNull()
 
     // Manual itinerary (hasLiveRoutes=false) shows dashed stop-order preview & caption
     rerender(

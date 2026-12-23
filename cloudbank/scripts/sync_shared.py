@@ -17,8 +17,7 @@
 
 Preserves standalone per-agent callback files and single-file Python controllers under
 ``cxas_app/Cloudbank/`` for 100% ``cxas pull`` / ``import_app`` compatibility while keeping
-a single source of truth in ``cxas_shared/``, ``proxy/src/proxy/polyline_utils.py``, and
-``shared/``.
+a single source of truth in ``cxas_shared/`` and ``shared/``.
 """
 
 from __future__ import annotations
@@ -26,7 +25,6 @@ from __future__ import annotations
 import argparse
 import ast
 import json
-import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -39,7 +37,6 @@ SHARED_CALLBACKS_DIR = CLOUDBANK_DIR / "cxas_shared" / "callbacks"
 SHARED_PROMPTS_DIR = CLOUDBANK_DIR / "cxas_shared" / "prompts"
 SHARED_REWARDS_DIR = CLOUDBANK_DIR / "cxas_shared" / "rewards"
 CONTROLLER_COMMON_PATH = CLOUDBANK_DIR / "cxas_shared" / "controller_common.py"
-POLYLINE_UTILS_PATH = CLOUDBANK_DIR / "proxy" / "src" / "proxy" / "polyline_utils.py"
 OFFICIAL_HELP_HOSTS_PATH = SHARED_DIR / "official_help_hosts.json"
 REWARDS_MERCHANTS_PATH = SHARED_DIR / "rewards_merchants.json"
 BUNDLE_DIR = CLOUDBANK_DIR / "cxas_app" / "Cloudbank"
@@ -81,67 +78,6 @@ CALLBACK_TARGETS = (
     ("after_model_guard.py", "after_model_callbacks/after_model_guard/python_code.py"),
 )
 
-COMMON_GROUP_ORDER = (
-    "dates_iso",
-    "dates",
-    "core",
-    "spoke_pivot",
-    "money_gbp",
-    "money_bps",
-    "money_half_up",
-    "money_math",
-)
-
-COMMON_GROUP_DEPS: dict[str, tuple[str, ...]] = {
-    "dates_iso": (),
-    "dates": ("dates_iso",),
-    "core": (),
-    "spoke_pivot": (),
-    "money_gbp": (),
-    "money_bps": (),
-    "money_half_up": (),
-    "money_math": ("money_half_up",),
-}
-
-CONTROLLER_COMMON_GROUPS: dict[str, tuple[str, ...]] = {
-    "route_banking_intent": ("core",),
-    "assist_everyday_banking": (
-        "core",
-        "spoke_pivot",
-        "dates_iso",
-        "dates",
-        "money_gbp",
-        "money_bps",
-    ),
-    "assist_savings": (
-        "core",
-        "spoke_pivot",
-        "dates_iso",
-        "dates",
-        "money_gbp",
-        "money_bps",
-        "money_half_up",
-        "money_math",
-    ),
-    "assist_mortgages": (
-        "core",
-        "spoke_pivot",
-        "dates_iso",
-        "dates",
-        "money_gbp",
-        "money_bps",
-        "money_half_up",
-        "money_math",
-    ),
-    "assist_rewards": (
-        "core",
-        "spoke_pivot",
-        "dates_iso",
-        "money_gbp",
-        "money_half_up",
-    ),
-}
-
 REWARDS_SOURCE_MODULES = (
     "entrypoint.py",
     "geo_and_urls.py",
@@ -153,17 +89,27 @@ REWARDS_SOURCE_MODULES = (
     "handlers.py",
 )
 
+# Update this stdlib import header if a new runtime import is added to
+# cxas_shared/rewards/*.py or cxas_shared/controller_common.py.
+_REWARDS_IMPORTS = """\
+import json
+import logging
+import math
+import re
+from collections.abc import Callable
+from datetime import date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any, Literal
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo"""
+
 COMMON_BEGIN = "# BEGIN SYNCED_CONTROLLER_COMMON"
 COMMON_END = "# END SYNCED_CONTROLLER_COMMON"
-POLYLINE_BEGIN = "# BEGIN SYNCED_POLYLINE_UTILS"
-POLYLINE_END = "# END SYNCED_POLYLINE_UTILS"
 HOSTS_BEGIN = "# BEGIN SYNCED_OFFICIAL_HELP_HOSTS"
 HOSTS_END = "# END SYNCED_OFFICIAL_HELP_HOSTS"
 REWARDS_BEGIN = "# BEGIN SYNCED_REWARDS_MERCHANTS"
 REWARDS_END = "# END SYNCED_REWARDS_MERCHANTS"
 
-_GROUP_BEGIN_RE = re.compile(r"^# BEGIN GROUP:\s*([a-z0-9_]+)\s*$")
-_GROUP_END_RE = re.compile(r"^# END GROUP:\s*([a-z0-9_]+)\s*$")
 _STANDARD_COMMON_SESSION_KEYS = frozenset(
     {"persona_id", "first_name", "demo_date", "time_of_day", "customer_snapshot"}
 )
@@ -187,97 +133,15 @@ def _replace_marked_block(
     return text[:start] + replacement_block + text[end:]
 
 
-def parse_controller_common_groups(text: str) -> dict[str, str]:
-    """Parse named ``# BEGIN GROUP: <name>`` sections from ``controller_common.py``."""
-    groups: dict[str, str] = {}
-    current_name: str | None = None
-    buf: list[str] = []
-
-    for line_no, line in enumerate(text.splitlines(), start=1):
-        m_begin = _GROUP_BEGIN_RE.match(line)
-        if m_begin:
-            if current_name is not None:
-                raise RuntimeError(
-                    f"Nested group {m_begin.group(1)!r} inside {current_name!r} at line {line_no}"
-                )
-            current_name = m_begin.group(1)
-            if current_name in groups:
-                raise RuntimeError(f"Duplicate group {current_name!r} at line {line_no}")
-            buf = []
-            continue
-
-        m_end = _GROUP_END_RE.match(line)
-        if m_end:
-            if current_name is None or m_end.group(1) != current_name:
-                raise RuntimeError(
-                    f"Mismatched END GROUP {m_end.group(1)!r} at line {line_no} (active: {current_name!r})"
-                )
-            groups[current_name] = "\n".join(buf).strip()
-            current_name = None
-            buf = []
-            continue
-
-        if current_name is not None:
-            buf.append(line)
-
-    if current_name is not None:
-        raise RuntimeError(f"Unclosed group {current_name!r} in {CONTROLLER_COMMON_PATH}")
-
-    missing = set(COMMON_GROUP_ORDER) - set(groups)
-    extra = set(groups) - set(COMMON_GROUP_ORDER)
-    if missing or extra:
-        raise RuntimeError(
-            f"controller_common.py group mismatch: missing={sorted(missing)}, extra={sorted(extra)}"
-        )
-    return groups
-
-
-def render_controller_common_block(
-    groups: dict[str, str],
-    declared_groups: tuple[str, ...],
-) -> str:
-    """Render strictly the declared helper groups in canonical dependency order."""
-    declared_set = set(declared_groups)
-    for group_name in declared_groups:
-        if group_name not in COMMON_GROUP_DEPS:
-            raise RuntimeError(f"Unknown controller_common group: {group_name!r}")
-        for dep in COMMON_GROUP_DEPS[group_name]:
-            if dep not in declared_set:
-                raise RuntimeError(
-                    f"Controller group {group_name!r} requires missing dependency {dep!r}"
-                )
-
-    ordered = [g for g in COMMON_GROUP_ORDER if g in declared_set]
-    sections = [
-        f"# BEGIN GROUP: {name}\n{groups[name]}\n# END GROUP: {name}"
-        for name in ordered
-    ]
-    return "\n".join([COMMON_BEGIN, "\n\n\n".join(sections), COMMON_END])
-
-
-def _extract_imports_and_body(source_text: str, source_label: str) -> tuple[set[str], dict[str, set[str]], str]:
-    """Strip leading top-level imports and docstrings/headers, returning (plain_imports, from_imports, body)."""
-    tree = ast.parse(source_text, filename=source_label)
-    lines = source_text.splitlines()
-    plain_imports: set[str] = set()
-    from_imports: dict[str, set[str]] = {}
-    skip_line_ranges: list[tuple[int, int]] = []
-
-    for idx, node in enumerate(tree.body):
-        if (
-            idx == 0
-            and isinstance(node, ast.Expr)
-            and isinstance(node.value, ast.Constant)
-            and isinstance(node.value.value, str)
-        ):
-            skip_line_ranges.append((node.lineno, node.end_lineno or node.lineno))
-            continue
+def _collect_runtime_imports(tree: ast.Module, source_label: str) -> set[tuple[str, str]]:
+    """Collect top-level non-internal runtime imports as (module, symbol) pairs."""
+    imports: set[tuple[str, str]] = set()
+    for node in tree.body:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.asname:
                     raise RuntimeError(f"Unsupported aliased import in {source_label}: {alias.name}")
-                plain_imports.add(alias.name)
-            skip_line_ranges.append((node.lineno, node.end_lineno or node.lineno))
+                imports.add((alias.name, ""))
         elif isinstance(node, ast.ImportFrom):
             if node.level or not node.module:
                 raise RuntimeError(f"Unsupported relative import in {source_label}")
@@ -286,58 +150,48 @@ def _extract_imports_and_body(source_text: str, source_label: str) -> tuple[set[
                     f"Disallowed __future__ import in CXAS sandbox source {source_label}"
                 )
             if node.module.startswith(("cxas_shared", "proxy")):
-                skip_line_ranges.append((node.lineno, node.end_lineno or node.lineno))
                 continue
-            names = from_imports.setdefault(node.module, set())
             for alias in node.names:
                 if alias.asname:
                     raise RuntimeError(f"Unsupported aliased import in {source_label}: {alias.name}")
-                names.add(alias.name)
-            skip_line_ranges.append((node.lineno, node.end_lineno or node.lineno))
-        elif (
+                imports.add((node.module, alias.name))
+    return imports
+
+
+def _strip_module_header(
+    source_text: str, source_label: str
+) -> tuple[str, set[tuple[str, str]]]:
+    """Strip module docstring, top-level imports, and TYPE_CHECKING blocks from source_text."""
+    tree = ast.parse(source_text, filename=source_label)
+    runtime_imports = _collect_runtime_imports(tree, source_label)
+    skip_lines: set[int] = set()
+    for idx, node in enumerate(tree.body):
+        is_docstring = (
+            idx == 0
+            and isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        )
+        is_type_checking = (
             isinstance(node, ast.If)
             and isinstance(node.test, ast.Name)
             and node.test.id == "TYPE_CHECKING"
-        ):
-            skip_line_ranges.append((node.lineno, node.end_lineno or node.lineno))
-
-    skip_lines: set[int] = set()
-    for start, end in skip_line_ranges:
-        skip_lines.update(range(start, end + 1))
-
-    body_lines = [
-        line for line_no, line in enumerate(lines, start=1) if line_no not in skip_lines
-    ]
-    return plain_imports, from_imports, "\n".join(body_lines).strip()
-
-
-def _import_name_sort_key(name: str) -> tuple[int, str, str]:
-    """Sort imported symbols in Ruff/isort order: CONSTANTS, CamelCase, lower_case."""
-    if name.isupper():
-        tier = 0
-    elif name[:1].isupper():
-        tier = 1
-    else:
-        tier = 2
-    return (tier, name.lower(), name)
-
-
-def _format_sorted_imports(plain_imports: set[str], from_imports: dict[str, set[str]]) -> str:
-    """Format deduplicated stdlib imports in Ruff I001 sorted order."""
-    lines = [f"import {mod}" for mod in sorted(plain_imports)]
-    for mod in sorted(from_imports):
-        names = ", ".join(sorted(from_imports[mod], key=_import_name_sort_key))
-        lines.append(f"from {mod} import {names}")
-    return "\n".join(lines)
-
-
-def _strip_license_header(source_text: str) -> str:
-    """Strip leading comment header lines before module body."""
+        )
+        if is_docstring or is_type_checking or isinstance(node, (ast.Import, ast.ImportFrom)):
+            skip_lines.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
     lines = source_text.splitlines()
-    idx = 0
-    while idx < len(lines) and (not lines[idx].strip() or lines[idx].lstrip().startswith("#")):
-        idx += 1
-    return "\n".join(lines[idx:]).strip()
+    body = "\n".join(
+        line for line_no, line in enumerate(lines, start=1) if line_no not in skip_lines
+    ).strip()
+    return body, runtime_imports
+
+
+def render_controller_common_block(
+    source_text: str,
+) -> tuple[str, set[tuple[str, str]]]:
+    """Render the stripped controller_common.py helper body inside sync markers and return its runtime imports."""
+    body, runtime_imports = _strip_module_header(source_text, str(CONTROLLER_COMMON_PATH))
+    return "\n".join([COMMON_BEGIN, body, COMMON_END]), runtime_imports
 
 
 def _render_official_help_hosts_block() -> str:
@@ -437,54 +291,42 @@ def _render_rewards_merchants_block(payload: dict[str, Any]) -> str:
 
 
 def assemble_assist_rewards(
-    common_groups: dict[str, str],
+    common_block: str,
     rewards_block: str,
+    common_imports: set[tuple[str, str]] | None = None,
 ) -> str:
     """Assemble standalone assist_rewards controller from cxas_shared/rewards/*.py + shared blocks."""
-    plain_imports: set[str] = set()
-    from_imports: dict[str, set[str]] = {
-        "collections.abc": {"Callable"},
-        "datetime": {"date"},
-        "typing": {"Any"},
-    }
     module_bodies: dict[str, str] = {}
-
+    used_imports: set[tuple[str, str]] = set(common_imports or ())
     for filename in REWARDS_SOURCE_MODULES:
         mod_path = SHARED_REWARDS_DIR / filename
         if not mod_path.is_file():
             raise FileNotFoundError(f"Missing rewards source module: {mod_path}")
-        p_imp, f_imp, body = _extract_imports_and_body(
+        body, mod_imports = _strip_module_header(
             mod_path.read_text(encoding="utf-8"), str(mod_path)
         )
-        plain_imports.update(p_imp)
-        for mod, names in f_imp.items():
-            from_imports.setdefault(mod, set()).update(names)
         module_bodies[filename] = body
+        used_imports.update(mod_imports)
 
-    if not POLYLINE_UTILS_PATH.is_file():
-        raise FileNotFoundError(f"Missing canonical polyline utils: {POLYLINE_UTILS_PATH}")
-    poly_raw = _strip_license_header(POLYLINE_UTILS_PATH.read_text(encoding="utf-8"))
-    p_imp, f_imp, poly_body = _extract_imports_and_body(poly_raw, str(POLYLINE_UTILS_PATH))
-    plain_imports.update(p_imp)
-    for mod, names in f_imp.items():
-        from_imports.setdefault(mod, set()).update(names)
-    polyline_block = f"{POLYLINE_BEGIN}\n{poly_body}\n{POLYLINE_END}"
-
-    common_block = render_controller_common_block(
-        common_groups, CONTROLLER_COMMON_GROUPS["assist_rewards"]
+    declared_imports = _collect_runtime_imports(
+        ast.parse(_REWARDS_IMPORTS, filename="_REWARDS_IMPORTS"), "_REWARDS_IMPORTS"
     )
-    imports_header = _format_sorted_imports(plain_imports, from_imports)
+    missing_imports = sorted(used_imports - declared_imports)
+    if missing_imports:
+        raise RuntimeError(
+            f"assist_rewards source modules use runtime import(s) missing from _REWARDS_IMPORTS "
+            f"in scripts/sync_shared.py: {missing_imports!r}"
+        )
 
     header = (
         "# AUTO-GENERATED by scripts/sync_shared.py — edit cxas_shared/rewards/*.py instead.\n\n"
-        f"{imports_header}\n\n"
+        f"{_REWARDS_IMPORTS}\n\n"
     )
     parts = [
         # entrypoint.py MUST appear first so assist_rewards is the first FunctionDef (CXAS lint T004).
         f"# --- module: entrypoint.py ---\n{module_bodies['entrypoint.py']}",
         rewards_block,
         common_block,
-        polyline_block,
     ]
     for filename in REWARDS_SOURCE_MODULES[1:]:
         parts.append(f"# --- module: {filename} ---\n{module_bodies[filename]}")
@@ -525,50 +367,6 @@ def _sync_rewards_instruction_examples(raw_instruction: str, catalog_mode: str) 
     return raw_instruction[:start] + replacement + raw_instruction[end_after:]
 
 
-def _yaml_scalar(value: Any) -> str:
-    """Format a JSON scalar as an unambiguous YAML scalar literal."""
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if value is None:
-        return "null"
-    if isinstance(value, (int, float)):
-        return str(value)
-    if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
-    raise TypeError(f"Unsupported scalar type: {type(value)!r}")
-
-
-def _render_yaml_mapping(mapping: dict[str, Any], indent: int) -> list[str]:
-    """Render nested snapshot dicts and lists in deterministic readable YAML."""
-    pad = " " * indent
-    lines: list[str] = []
-    for key, val in mapping.items():
-        if key == "transactions" and isinstance(val, list):
-            lines.append(f"{pad}transactions:")
-            tx_pad = " " * (indent + 2)
-            for tx in val:
-                pairs = ", ".join(f"{k}: {_yaml_scalar(v)}" for k, v in tx.items())
-                lines.append(f"{tx_pad}- {{ {pairs} }}")
-        elif isinstance(val, dict):
-            lines.append(f"{pad}{key}:")
-            lines.extend(_render_yaml_mapping(val, indent + 2))
-        elif isinstance(val, list):
-            lines.append(f"{pad}{key}:")
-            item_pad = " " * (indent + 2)
-            for item in val:
-                if isinstance(item, dict):
-                    first = True
-                    for ik, iv in item.items():
-                        prefix = f"{item_pad}- " if first else f"{item_pad}  "
-                        lines.append(f"{prefix}{ik}: {_yaml_scalar(iv)}")
-                        first = False
-                else:
-                    lines.append(f"{item_pad}- {_yaml_scalar(item)}")
-        else:
-            lines.append(f"{pad}{key}: {_yaml_scalar(val)}")
-    return lines
-
-
 def _render_session_parameters_block(
     header_key: str,
     base_indent: int,
@@ -580,36 +378,26 @@ def _render_session_parameters_block(
     if persona_id not in personas:
         raise KeyError(f"Unknown persona_id {persona_id!r}")
     snapshot = personas[persona_id]
-    first_name = str(snapshot["user"]["first_name"])
-    demo_date = str(existing_params.get("demo_date") or "2026-11-24")
-    time_of_day = str(existing_params.get("time_of_day") or "afternoon")
-
-    pad = " " * base_indent
-    child_pad = " " * (base_indent + 2)
-    lines = [
-        f"{pad}{header_key}:",
-        f"{child_pad}persona_id: {_yaml_scalar(persona_id)}",
-        f"{child_pad}first_name: {_yaml_scalar(first_name)}",
-        f"{child_pad}demo_date: {_yaml_scalar(demo_date)}",
-        f"{child_pad}time_of_day: {_yaml_scalar(time_of_day)}",
-        f"{child_pad}customer_snapshot:",
-    ]
-    lines.extend(_render_yaml_mapping(snapshot, base_indent + 4))
+    params: dict[str, Any] = {
+        "persona_id": persona_id,
+        "first_name": str(snapshot["user"]["first_name"]),
+        "demo_date": str(existing_params.get("demo_date") or "2026-11-24"),
+        "time_of_day": str(existing_params.get("time_of_day") or "afternoon"),
+        "customer_snapshot": snapshot,
+    }
     for extra_key in sorted(
         k for k in existing_params if k not in _STANDARD_COMMON_SESSION_KEYS
     ):
-        extra_val = existing_params[extra_key]
-        if isinstance(extra_val, dict):
-            if not extra_val:
-                lines.append(f"{child_pad}{extra_key}: {{}}")
-            else:
-                lines.append(f"{child_pad}{extra_key}:")
-                lines.extend(_render_yaml_mapping(extra_val, base_indent + 4))
-        elif isinstance(extra_val, list):
-            lines.extend(_render_yaml_mapping({extra_key: extra_val}, base_indent + 2))
-        else:
-            lines.append(f"{child_pad}{extra_key}: {_yaml_scalar(extra_val)}")
-    return lines
+        params[extra_key] = existing_params[extra_key]
+    pad = " " * base_indent
+    dumped = yaml.safe_dump(
+        {header_key: params},
+        sort_keys=False,
+        allow_unicode=True,
+        default_flow_style=None,
+        width=1000,
+    )
+    return [f"{pad}{line}" if line else "" for line in dumped.splitlines()]
 
 
 def _rewrite_yaml_session_blocks(
@@ -719,7 +507,7 @@ def sync_all(write: bool) -> list[str]:
 
     if not CONTROLLER_COMMON_PATH.is_file():
         raise FileNotFoundError(f"Missing canonical controller common: {CONTROLLER_COMMON_PATH}")
-    common_groups = parse_controller_common_groups(
+    common_block, common_imports = render_controller_common_block(
         CONTROLLER_COMMON_PATH.read_text(encoding="utf-8")
     )
     hosts_block = _render_official_help_hosts_block()
@@ -731,19 +519,18 @@ def sync_all(write: bool) -> list[str]:
         ctrl_path = BUNDLE_TOOLS_DIR / ctrl_name / "python_function" / "python_code.py"
         if ctrl_name == "assist_rewards":
             original_ctrl = ctrl_path.read_text(encoding="utf-8") if ctrl_path.is_file() else ""
-            updated_ctrl = assemble_assist_rewards(common_groups, rewards_block)
+            updated_ctrl = assemble_assist_rewards(
+                common_block, rewards_block, common_imports=common_imports
+            )
         else:
             if not ctrl_path.is_file():
                 raise FileNotFoundError(f"Missing controller file: {ctrl_path}")
             original_ctrl = ctrl_path.read_text(encoding="utf-8")
-            ctrl_common = render_controller_common_block(
-                common_groups, CONTROLLER_COMMON_GROUPS[ctrl_name]
-            )
             updated_ctrl = _replace_marked_block(
                 original_ctrl,
                 COMMON_BEGIN,
                 COMMON_END,
-                ctrl_common,
+                common_block,
                 str(ctrl_path),
             )
             if ctrl_name == "assist_everyday_banking":

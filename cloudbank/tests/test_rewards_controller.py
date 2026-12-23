@@ -17,220 +17,182 @@ from conftest import (
     make_seeded_state,
 )
 
+_STANDARD_CITIES: dict[str, dict[str, Any]] = {
+    "manchester": {
+        "display_name": "Manchester",
+        "area_label": "Northern Quarter, Manchester",
+        "center_lat": 53.4824,
+        "center_lng": -2.2356,
+        "default_for_personas": ["chloe"],
+    },
+    "leeds": {
+        "display_name": "Leeds",
+        "area_label": "City Centre, Leeds",
+        "center_lat": 53.7968,
+        "center_lng": -1.5442,
+        "default_for_personas": ["david"],
+    },
+    "bristol": {
+        "display_name": "Bristol",
+        "area_label": "Clifton & Harbourside, Bristol",
+        "center_lat": 51.4545,
+        "center_lng": -2.6095,
+        "default_for_personas": ["sarah"],
+    },
+    "london": {
+        "display_name": "London",
+        "area_label": "Soho, London",
+        "center_lat": 51.5128,
+        "center_lng": -0.1322,
+        "default_for_personas": ["tom"],
+    },
+}
+
+
+def _make_city(
+    display_name: str,
+    area_label: str,
+    lat: float,
+    lng: float,
+    personas: list[str] | None = None,
+) -> dict[str, Any]:
+    """Build a schema-valid city metadata entry."""
+    return {
+        "display_name": display_name,
+        "area_label": area_label,
+        "center_lat": lat,
+        "center_lng": lng,
+        "default_for_personas": list(personas or []),
+    }
+
+
+def _make_merchant(
+    mid: str,
+    name: str,
+    city: str,
+    category: str,
+    lat: float,
+    lng: float,
+    *,
+    address: str,
+    postcode: str,
+    offer_title: str,
+    hours: tuple[str, str, str] = ("09:00-18:00", "09:00-18:00", "10:00-17:00"),
+    neighbourhood: str = "",
+    slot: str = "afternoon",
+    typical_spend_pence: int = 2000,
+    discount_pct: int | None = 10,
+    reward_type: str | None = None,
+    indoor: bool = True,
+    short_blurb: str | None = None,
+    **extra: Any,
+) -> dict[str, Any]:
+    """Build a schema-valid synthetic merchant record with compact defaults."""
+    rec: dict[str, Any] = {
+        "id": mid,
+        "name": name,
+        "city": city,
+        "neighbourhood": neighbourhood or city.title(),
+        "address": address,
+        "postcode": postcode,
+        "lat": lat,
+        "lng": lng,
+        "category": category,
+        "offer_title": offer_title,
+        "typical_spend_pence": typical_spend_pence,
+        "fallback_hours_by_day": {
+            "weekday": hours[0],
+            "saturday": hours[1],
+            "sunday": hours[2],
+        },
+        "indoor": indoor,
+        "short_blurb": short_blurb or f"Independent {category.replace('_', ' ')} partner.",
+        "itinerary_slot": slot,
+    }
+    if reward_type is not None:
+        rec["reward_type"] = reward_type
+    if discount_pct is not None and reward_type not in ("fixed_off", "free_perk", "two_for_one"):
+        rec["discount_pct"] = discount_pct
+    rec.update(extra)
+    return rec
+
+
+def _make_catalog(
+    merchants: list[dict[str, Any]],
+    *,
+    cities: dict[str, dict[str, Any]] | None = None,
+    catalog_mode: str = "sample_demo",
+) -> dict[str, Any]:
+    """Build an isolated synthetic rewards catalogue dict."""
+    if cities is None:
+        city_slugs = {str(m["city"]) for m in merchants}
+        cities = {
+            slug: dict(_STANDARD_CITIES[slug])
+            for slug in _STANDARD_CITIES
+            if slug in city_slugs
+        }
+    return {
+        "catalog_mode": catalog_mode,
+        "cities": cities,
+        "merchants": merchants,
+    }
+
+
 # Isolated synthetic catalogue used by deterministic edge-case tests so swapping
 # cloudbank/shared/rewards_merchants.json to a partner_pilot list never breaks push.sh pytest.
-SYNTHETIC_SEED_CATALOG: dict[str, Any] = {
-    "catalog_mode": "sample_demo",
-    "cities": {
-        "manchester": {
-            "display_name": "Manchester",
-            "area_label": "Northern Quarter, Manchester",
-            "center_lat": 53.4824,
-            "center_lng": -2.2356,
-            "default_for_personas": ["chloe"],
-        },
-        "leeds": {
-            "display_name": "Leeds",
-            "area_label": "City Centre, Leeds",
-            "center_lat": 53.7968,
-            "center_lng": -1.5442,
-            "default_for_personas": ["david"],
-        },
-        "bristol": {
-            "display_name": "Bristol",
-            "area_label": "Clifton & Harbourside, Bristol",
-            "center_lat": 51.4545,
-            "center_lng": -2.6095,
-            "default_for_personas": ["sarah"],
-        },
-        "london": {
-            "display_name": "London",
-            "area_label": "Soho, London",
-            "center_lat": 51.5128,
-            "center_lng": -0.1322,
-            "default_for_personas": ["tom"],
-        },
-    },
-    "merchants": [
-        {
-            "id": "manchester-chapter-one-books",
-            "name": "Chapter One Books",
-            "city": "manchester",
-            "neighbourhood": "Northern Quarter",
-            "address": "19 Lever Street, Manchester",
-            "postcode": "M1 1BY",
-            "lat": 53.4816,
-            "lng": -2.2341,
-            "category": "coffee_and_bakery",
-            "offer_title": "coffee, bakes, and books",
-            "discount_pct": 10,
-            "typical_spend_pence": 1200,
-            "fallback_hours_by_day": {
-                "weekday": "09:00-19:00",
-                "saturday": "09:00-19:00",
-                "sunday": "10:00-18:00",
-            },
-            "indoor": True,
-            "short_blurb": "Bookshop and coffee house.",
-            "itinerary_slot": "morning",
-        },
-        {
-            "id": "manchester-frog-flowers",
-            "name": "Frog Flowers",
-            "city": "manchester",
-            "neighbourhood": "Northern Quarter",
-            "address": "51 Turner Street, Manchester",
-            "postcode": "M4 1DN",
-            "lat": 53.4834,
-            "lng": -2.2367,
-            "category": "florists",
-            "offer_title": "seasonal bouquets and plants",
-            "discount_pct": 10,
-            "typical_spend_pence": 2800,
-            "fallback_hours_by_day": {
-                "weekday": "09:30-17:30",
-                "saturday": "10:00-17:00",
-                "sunday": "closed",
-            },
-            "indoor": True,
-            "short_blurb": "Independent florist.",
-            "itinerary_slot": "late_morning",
-        },
-        {
-            "id": "manchester-unitom",
-            "name": "UNITOM",
-            "city": "manchester",
-            "neighbourhood": "Northern Quarter",
-            "address": "1a Stevenson Square, Manchester",
-            "postcode": "M1 1DN",
-            "lat": 53.4820,
-            "lng": -2.2347,
-            "category": "shops",
-            "offer_title": "design books and prints",
-            "discount_pct": 10,
-            "typical_spend_pence": 2400,
-            "fallback_hours_by_day": {
-                "weekday": "10:00-18:00",
-                "saturday": "10:00-18:00",
-                "sunday": "11:00-17:00",
-            },
-            "indoor": True,
-            "short_blurb": "Independent design shop.",
-            "itinerary_slot": "late_morning",
-        },
-        {
-            "id": "manchester-evelyns-cafe-bar",
-            "name": "Evelyn's Cafe Bar",
-            "city": "manchester",
-            "neighbourhood": "Northern Quarter",
-            "address": "44 Tib Street, Manchester",
-            "postcode": "M4 1NB",
-            "lat": 53.4831,
-            "lng": -2.2356,
-            "category": "dining",
-            "offer_title": "brunch and lunch dishes",
-            "discount_pct": 10,
-            "typical_spend_pence": 2600,
-            "fallback_hours_by_day": {
-                "weekday": "09:00-22:00",
-                "saturday": "09:00-22:30",
-                "sunday": "09:00-21:00",
-            },
-            "indoor": True,
-            "short_blurb": "Seasonal brunch and lunch.",
-            "itinerary_slot": "lunch",
-        },
-        {
-            "id": "manchester-home",
-            "name": "HOME Manchester",
-            "city": "manchester",
-            "neighbourhood": "First Street",
-            "address": "2 Tony Wilson Place, Manchester",
-            "postcode": "M15 4FN",
-            "lat": 53.4737,
-            "lng": -2.2464,
-            "category": "activities",
-            "offer_title": "cinema tickets and gallery shop",
-            "discount_pct": 10,
-            "typical_spend_pence": 1800,
-            "fallback_hours_by_day": {
-                "weekday": "11:00-22:00",
-                "saturday": "11:00-22:00",
-                "sunday": "11:00-21:00",
-            },
-            "indoor": True,
-            "short_blurb": "Independent arts centre.",
-            "itinerary_slot": "afternoon",
-        },
-        {
-            "id": "leeds-laynes-espresso",
-            "name": "Laynes Espresso",
-            "city": "leeds",
-            "neighbourhood": "City Centre",
-            "address": "16 New Station Street, Leeds",
-            "postcode": "LS1 5DL",
-            "lat": 53.7959,
-            "lng": -1.5468,
-            "category": "coffee_and_bakery",
-            "offer_title": "speciality coffee and pastries",
-            "discount_pct": 10,
-            "typical_spend_pence": 1100,
-            "fallback_hours_by_day": {
-                "weekday": "07:30-16:00",
-                "saturday": "08:30-16:00",
-                "sunday": "09:00-15:30",
-            },
-            "indoor": True,
-            "short_blurb": "Independent coffee roaster.",
-            "itinerary_slot": "morning",
-        },
-        {
-            "id": "bristol-primrose-cafe",
-            "name": "Primrose Cafe",
-            "city": "bristol",
-            "neighbourhood": "Clifton Village",
-            "address": "1 Boyce's Avenue, Clifton, Bristol",
-            "postcode": "BS8 4AA",
-            "lat": 51.4557,
-            "lng": -2.6164,
-            "category": "coffee_and_bakery",
-            "offer_title": "morning coffee and bakes",
-            "discount_pct": 10,
-            "typical_spend_pence": 1300,
-            "fallback_hours_by_day": {
-                "weekday": "08:30-17:00",
-                "saturday": "08:30-17:30",
-                "sunday": "09:00-17:00",
-            },
-            "indoor": True,
-            "short_blurb": "Clifton neighbourhood cafe.",
-            "itinerary_slot": "morning",
-        },
-        {
-            "id": "london-koya-soho",
-            "name": "Koya Soho",
-            "city": "london",
-            "neighbourhood": "Soho",
-            "address": "50 Frith Street, London",
-            "postcode": "W1D 4SQ",
-            "lat": 51.5136,
-            "lng": -0.1318,
-            "place_id": "ChIJPinnedKoyaSoho",
-            "category": "dining",
-            "offer_title": "handmade udon and small plates",
-            "discount_pct": 10,
-            "typical_spend_pence": 2400,
-            "fallback_hours_by_day": {
-                "weekday": "12:00-22:30",
-                "saturday": "12:00-22:30",
-                "sunday": "12:00-21:30",
-            },
-            "indoor": True,
-            "short_blurb": "Handmade udon bar.",
-            "itinerary_slot": "lunch",
-        },
+SYNTHETIC_SEED_CATALOG: dict[str, Any] = _make_catalog(
+    [
+        _make_merchant(
+            "manchester-chapter-one-books", "Chapter One Books", "manchester", "coffee_and_bakery",
+            53.4816, -2.2341, neighbourhood="Northern Quarter", address="19 Lever Street, Manchester",
+            postcode="M1 1BY", offer_title="coffee, bakes, and books", typical_spend_pence=1200,
+            hours=("09:00-19:00", "09:00-19:00", "10:00-18:00"), slot="morning",
+        ),
+        _make_merchant(
+            "manchester-frog-flowers", "Frog Flowers", "manchester", "florists",
+            53.4834, -2.2367, neighbourhood="Northern Quarter", address="51 Turner Street, Manchester",
+            postcode="M4 1DN", offer_title="seasonal bouquets and plants", typical_spend_pence=2800,
+            hours=("09:30-17:30", "10:00-17:00", "closed"), slot="late_morning",
+        ),
+        _make_merchant(
+            "manchester-unitom", "UNITOM", "manchester", "shops",
+            53.4820, -2.2347, neighbourhood="Northern Quarter", address="1a Stevenson Square, Manchester",
+            postcode="M1 1DN", offer_title="design books and prints", typical_spend_pence=2400,
+            hours=("10:00-18:00", "10:00-18:00", "11:00-17:00"), slot="late_morning",
+        ),
+        _make_merchant(
+            "manchester-evelyns-cafe-bar", "Evelyn's Cafe Bar", "manchester", "dining",
+            53.4831, -2.2356, neighbourhood="Northern Quarter", address="44 Tib Street, Manchester",
+            postcode="M4 1NB", offer_title="brunch and lunch dishes", typical_spend_pence=2600,
+            hours=("09:00-22:00", "09:00-22:30", "09:00-21:00"), slot="lunch",
+        ),
+        _make_merchant(
+            "manchester-home", "HOME Manchester", "manchester", "activities",
+            53.4737, -2.2464, neighbourhood="First Street", address="2 Tony Wilson Place, Manchester",
+            postcode="M15 4FN", offer_title="cinema tickets and gallery shop", typical_spend_pence=1800,
+            hours=("11:00-22:00", "11:00-22:00", "11:00-21:00"), slot="afternoon",
+        ),
+        _make_merchant(
+            "leeds-laynes-espresso", "Laynes Espresso", "leeds", "coffee_and_bakery",
+            53.7959, -1.5468, neighbourhood="City Centre", address="16 New Station Street, Leeds",
+            postcode="LS1 5DL", offer_title="speciality coffee and pastries", typical_spend_pence=1100,
+            hours=("07:30-16:00", "08:30-16:00", "09:00-15:30"), slot="morning",
+        ),
+        _make_merchant(
+            "bristol-primrose-cafe", "Primrose Cafe", "bristol", "coffee_and_bakery",
+            51.4557, -2.6164, neighbourhood="Clifton Village", address="1 Boyce's Avenue, Clifton, Bristol",
+            postcode="BS8 4AA", offer_title="morning coffee and bakes", typical_spend_pence=1300,
+            hours=("08:30-17:00", "08:30-17:30", "09:00-17:00"), slot="morning",
+        ),
+        _make_merchant(
+            "london-koya-soho", "Koya Soho", "london", "dining",
+            51.5136, -0.1318, neighbourhood="Soho", address="50 Frith Street, London",
+            postcode="W1D 4SQ", place_id="ChIJPinnedKoyaSoho", offer_title="handmade udon and small plates",
+            typical_spend_pence=2400, hours=("12:00-22:30", "12:00-22:30", "12:00-21:30"), slot="lunch",
+        ),
     ],
-}
+    cities={k: dict(v) for k, v in _STANDARD_CITIES.items()},
+)
 
 
 def _assert_rewards_envelope(
@@ -1056,24 +1018,25 @@ def test_place_verification_enforces_pinned_id_and_rejects_same_name_nearby_bran
     assert matched["source"]["uri"] == "https://maps.google.com/?cid=202"
     assert matched["maps_uri"] == "https://www.google.com/maps/place/?q=place_id:RealBranch"
 
-    # 3. Same-name, SAME-STREET, different house number (42 Lever Street, M1 1BY vs 19 Lever Street) is REJECTED!
-    same_street_wrong_num = {
-        "places": [
-            {
-                "place": "places/SameStreetWrongNum",
-                "id": "SameStreetWrongNum",
-                "location": {"latitude": chapter["lat"] + 0.0002, "longitude": chapter["lng"]},
-                "attribution": {
-                    "title": "Chapter One Books - Google Maps",
-                    "url": "https://maps.google.com/?cid=203",
-                },
-            }
-        ],
-        "summary": "Chapter One Books (42 Lever Street, M1 1BY) [0]. Saturday: 06:00-11:00 [0].",
-    }
-    res_wrong_num = verify(chapter, same_street_wrong_num, sat, "saturday")
-    assert res_wrong_num["hours_status"] == "unverified"
-    assert res_wrong_num["source"] is None
+    # 3. Same-name, SAME-STREET, different house number (42 or suffix-matching 119 Lever Street vs 19 Lever Street) is REJECTED!
+    for wrong_street_addr in ("42 Lever Street, M1 1BY", "119 Lever Street, M1 1BY"):
+        same_street_wrong_num = {
+            "places": [
+                {
+                    "place": "places/SameStreetWrongNum",
+                    "id": "SameStreetWrongNum",
+                    "location": {"latitude": chapter["lat"] + 0.0002, "longitude": chapter["lng"]},
+                    "attribution": {
+                        "title": "Chapter One Books - Google Maps",
+                        "url": "https://maps.google.com/?cid=203",
+                    },
+                }
+            ],
+            "summary": f"Chapter One Books ({wrong_street_addr}) [0]. Saturday: 06:00-11:00 [0].",
+        }
+        res_wrong_num = verify(chapter, same_street_wrong_num, sat, "saturday")
+        assert res_wrong_num["hours_status"] == "unverified", wrong_street_addr
+        assert res_wrong_num["source"] is None, wrong_street_addr
 
     # 4. Multiple indistinguishable nearby branches within 250m fall back rather than guessing!
     two_indistinguishable = {
@@ -1885,12 +1848,12 @@ def test_bidirectional_spoke_pivots_and_wall_clock_weekend_weather(
         ("MORTGAGES", "mortgage_agent"),
     ):
         state["rewards_state"]["stage"] = "awaiting_categories"
-        state["rewards_state"]["pending_intent"] = "nearby_offers"
+        state["rewards_state"]["pending"] = {"intent": "nearby_offers"}
         state["pass_count"] = "2"
         rew_ns["assist_rewards"](switch_intent=sw)
         assert state["target_agent"] == expected_agent
         assert state["rewards_state"]["stage"] == ""
-        assert state["rewards_state"]["pending_intent"] == ""
+        assert state["rewards_state"]["pending"] == {}
         state["target_agent"] = ""
 
     state["pass_count"] = "5"
@@ -1941,7 +1904,7 @@ def test_conversational_four_stage_journey_state_carryover_and_day_inheritance(
     assert state["ui_view_state"]["rewards_categories"] == ["coffee_and_bakery", "shops"]
     assert "Would you like details on any of these, or a walking itinerary?" in t3_txt
     assert "10am to 6pm" in t3_txt and "10:00" not in t3_txt
-    overview_ids = list(state["rewards_state"]["last_overview_ids"])
+    overview_ids = list(state["rewards_state"]["overview"]["stop_ids"])
     assert set(overview_ids) == {"manchester-chapter-one-books", "manchester-unitom"}
 
     # Turn 4: converting overview to walking itinerary inherits shown IDs AND weekday 'today' (never flips to Saturday)
@@ -1964,7 +1927,7 @@ def test_conversational_four_stage_journey_state_carryover_and_day_inheritance(
     ns4["assist_rewards"](query_type="nearby_offers")
     ns4["assist_rewards"](location_confirmed="yes")
     ns4["assist_rewards"](categories="all")
-    ov4 = list(st4["rewards_state"]["last_overview_ids"])
+    ov4 = list(st4["rewards_state"]["overview"]["stop_ids"])
     assert len(ov4) == 5
     ns4["assist_rewards"](query_type="weekend_itinerary")
     it4_ids = st4["ui_view_state"]["rewards_merchant_ids"]
@@ -2037,14 +2000,14 @@ def test_browser_location_stage2_gate_3dp_quantization_and_revocation_reset(
         assert "-2.235678" not in src["uri"]
     assert "rewards_origin_coords" not in state["ui_view_state"]
 
-    # Revoking browser GPS clears confirmed_origin_key, selected_categories, and last_overview_ids!
+    # Revoking browser GPS clears confirmed_origin_key, selected_categories, and overview!
     state["customer_location"] = {}
     t3 = ns["assist_rewards"](query_type="nearby_offers")
     t3_txt = _assert_rewards_envelope(t3, state, ui_view_state_schema)
     assert "Are you around Northern Quarter, Manchester today" in t3_txt
     assert state["rewards_state"]["stage"] == "awaiting_location"
     assert state["rewards_state"]["selected_categories"] == []
-    assert state["rewards_state"]["last_overview_ids"] == []
+    assert state["rewards_state"]["overview"] == {}
 
 
 def test_itinerary_hop2b_middle_stop_bridging_drive_mode_and_incomplete_route_notice(
@@ -2097,22 +2060,16 @@ def test_itinerary_hop2b_middle_stop_bridging_drive_mode_and_incomplete_route_no
     assert all(r["travelMode"] == "WALK" for r in route_reqs if r["includePolyline"])
     assert "drive from Northern Quarter, Manchester" in txt and "on foot" in txt
 
-    # Valid raw polyline > 1800 chars (<= 20,000 chars) simplifies via RDP down to <= 500 chars BEFORE schema check
-    dense_pts = [
-        (53.4816 + (53.4831 - 53.4816) * (i / 1100.0), -2.2341 + (-2.2356 + 2.2341) * (i / 1100.0))
-        for i in range(1101)
-    ]
-    long_poly = ns["_encode_polyline_e5"](
-        [(round(lat * 1e5), round(lng * 1e5)) for lat, lng in dense_pts]
-    )
-    assert 1800 < len(long_poly) <= 20000
-    parsed_long = ns["_parse_route_result"](
+    # Valid raw polylines <= 1800 chars pass through unchanged (RDP compaction lives solely in proxy/maps_static_url.py),
+    # while oversized > 1800-char polylines are cleanly omitted and trigger the honest incomplete-route notice.
+    within_cap_poly = "_p~iF~ps|U_ulLnnqC_mqNvxq`@"
+    parsed_ok = ns["_parse_route_result"](
         {
             "routes": [
                 {
                     "distanceMeters": 300,
                     "duration": "240s",
-                    "encodedPolyline": long_poly,
+                    "encodedPolyline": within_cap_poly,
                     "attribution": {
                         "title": "Google Maps Directions",
                         "url": "https://www.google.com/maps/dir/?api=1&origin=53.482,-2.234&destination=53.483,-2.236",
@@ -2124,34 +2081,66 @@ def test_itinerary_hop2b_middle_stop_bridging_drive_mode_and_incomplete_route_no
         "WALK",
         True,
     )
-    assert parsed_long["distance_status"] == "live"
-    assert 2 <= len(parsed_long["encoded_polyline"]) <= 500
+    assert parsed_ok["distance_status"] == "live"
+    assert parsed_ok["encoded_polyline"] == within_cap_poly
 
-    # Partial polyline outage and irreducible >500-char zigzag both trigger honest incomplete-route notice
-    # while preserving live route metrics and Google Maps attribution (strict <= 500-char wire budget).
-    zigzag_pts = [
-        (
-            round(53.4800 + step * 0.00045, 5),
-            round(-2.2350 + (0.0012 if step % 2 == 1 else 0.0), 5),
-        )
-        for step in range(210)
-    ]
-    zigzag_enc = ns["_encode_polyline_e5"](
-        [(round(lat * 1e5), round(lng * 1e5)) for lat, lng in zigzag_pts]
+    # Structurally valid 1800-char polyline (900 (0,0) points) passes the exact wire cap.
+    at_cap_poly = "?" * 1800
+    parsed_at_cap = ns["_parse_route_result"](
+        {
+            "routes": [
+                {
+                    "distanceMeters": 300,
+                    "duration": "240s",
+                    "encodedPolyline": at_cap_poly,
+                    "attribution": {
+                        "title": "Google Maps Directions",
+                        "url": "https://www.google.com/maps/dir/?api=1&origin=53.482,-2.234&destination=53.483,-2.236",
+                    },
+                }
+            ]
+        },
+        300,
+        "WALK",
+        True,
     )
-    assert 700 < len(zigzag_enc) <= 1800
-    assert ns["_simplify_encoded_polyline"](zigzag_enc, max_chars=500) == ""
+    assert parsed_at_cap["distance_status"] == "live"
+    assert parsed_at_cap["encoded_polyline"] == at_cap_poly
 
-    def _irreducible_zigzag_leg(op: str, inp: dict[str, Any]) -> Any:
+    # Truncated varint ("~~"), single-point polyline, and structurally valid 1802-char over-cap polyline are rejected.
+    oversized_poly = "?" * 1802
+    for bad_poly in ("~~", "_p~iF~ps|U", oversized_poly):
+        parsed_bad = ns["_parse_route_result"](
+            {
+                "routes": [
+                    {
+                        "distanceMeters": 300,
+                        "duration": "240s",
+                        "encodedPolyline": bad_poly,
+                        "attribution": {
+                            "title": "Google Maps Directions",
+                            "url": "https://www.google.com/maps/dir/?api=1&origin=53.482,-2.234&destination=53.483,-2.236",
+                        },
+                    }
+                ]
+            },
+            300,
+            "WALK",
+            True,
+        )
+        assert parsed_bad["distance_status"] == "live", bad_poly
+        assert parsed_bad["encoded_polyline"] == "", bad_poly
+
+    def _oversized_leg(op: str, inp: dict[str, Any]) -> Any:
         res = base_fake(op, inp)
         assert res is not None
         if op == "compute_routes" and inp.get("includePolyline"):
             if abs(inp["destination"]["latLng"]["latitude"] - 53.4834) < 0.0005:
-                res["text_output"][0]["routes"][0]["encodedPolyline"] = zigzag_enc
+                res["text_output"][0]["routes"][0]["encodedPolyline"] = oversized_poly
         return res
 
     st_inc = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
-    ns_inc = _load_synthetic_rewards_ns(st_inc, maps_handler=_irreducible_zigzag_leg)
+    ns_inc = _load_synthetic_rewards_ns(st_inc, maps_handler=_oversized_leg)
     inc_res = ns_inc["assist_rewards"](
         query_type="weekend_itinerary",
         categories="all",
@@ -2165,7 +2154,7 @@ def test_itinerary_hop2b_middle_stop_bridging_drive_mode_and_incomplete_route_no
     assert "encoded_polyline" not in last_leg
     assert any(s["kind"] == "route" for s in st_inc["ui_view_state"]["maps_sources"])
 
-    # Single-stop category itinerary computes walking arrival polyline and offers to add another category
+    # Single-stop category itinerary computes walking arrival polyline cleanly
     st_one = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
     ns_one = _load_synthetic_rewards_ns(st_one)
     one_res = ns_one["assist_rewards"](
@@ -2175,8 +2164,7 @@ def test_itinerary_hop2b_middle_stop_bridging_drive_mode_and_incomplete_route_no
         day_preference="saturday",
     )
     one_txt = _assert_rewards_envelope(one_res, st_one, ui_view_state_schema)
-    assert "Only 1 matching stop is open in Manchester" in one_txt
-    assert "add another category" in one_txt
+    assert "Frog Flowers" in one_txt
     assert st_one["ui_view_state"]["rewards_arrival_leg"].get("encoded_polyline")
     assert st_one["ui_view_state"]["rewards_itinerary_legs"] == []
 
@@ -2271,45 +2259,21 @@ def test_zero_merchant_default_city_reports_immediately_without_empty_category_p
     ui_view_state_schema: dict[str, Any],
 ) -> None:
     """Verify valid zero-merchant default city immediately names nearest participating city instead of empty categories."""
-    zero_city_catalog = {
-        "catalog_mode": "partner_pilot",
-        "cities": {
-            "cardiff": {
-                "display_name": "Cardiff",
-                "area_label": "City Centre, Cardiff",
-                "center_lat": 51.4816,
-                "center_lng": -3.1791,
-                "default_for_personas": ["chloe", "david", "tom", "sarah"],
-            },
-            "bristol": {
-                "display_name": "Bristol",
-                "area_label": "Clifton Village, Bristol",
-                "center_lat": 51.4557,
-                "center_lng": -2.6164,
-                "default_for_personas": [],
-            },
-        },
-        "merchants": [
-            {
-                "id": "bristol-pilot-roasters",
-                "name": "Avon Roasters",
-                "city": "bristol",
-                "neighbourhood": "Clifton Village",
-                "address": "12 Regent Street, Clifton, Bristol",
-                "postcode": "BS8 4HG",
-                "lat": 51.4561,
-                "lng": -2.6170,
-                "category": "coffee_and_bakery",
-                "offer_title": "single-origin coffee and bakes",
-                "discount_pct": 12,
-                "typical_spend_pence": 1500,
-                "fallback_hours_by_day": {"weekday": "08:00-17:00", "saturday": "09:00-17:00", "sunday": "10:00-16:00"},
-                "indoor": True,
-                "short_blurb": "Independent Bristol roastery.",
-                "itinerary_slot": "morning",
-            }
+    zero_city_catalog = _make_catalog(
+        [
+            _make_merchant(
+                "bristol-pilot-roasters", "Avon Roasters", "bristol", "coffee_and_bakery",
+                51.4561, -2.6170, neighbourhood="Clifton Village", address="12 Regent Street, Clifton, Bristol",
+                postcode="BS8 4HG", offer_title="single-origin coffee and bakes", discount_pct=12,
+                typical_spend_pence=1500, hours=("08:00-17:00", "09:00-17:00", "10:00-16:00"), slot="morning",
+            )
         ],
-    }
+        cities={
+            "cardiff": _make_city("Cardiff", "City Centre, Cardiff", 51.4816, -3.1791, ["chloe", "david", "tom", "sarah"]),
+            "bristol": _make_city("Bristol", "Clifton Village, Bristol", 51.4557, -2.6164),
+        },
+        catalog_mode="partner_pilot",
+    )
     st = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
     ns = _load_synthetic_rewards_ns(st, catalog=zero_city_catalog)
     out = ns["assist_rewards"](query_type="nearby_offers")
@@ -2318,7 +2282,7 @@ def test_zero_merchant_default_city_reports_immediately_without_empty_category_p
     assert "Bristol" in txt
     assert "Which categories" not in txt
     assert st["rewards_state"]["stage"] == "awaiting_proposed_city"
-    assert st["rewards_state"]["pending_proposed_city"] == "bristol"
+    assert st["rewards_state"]["pending"]["proposed_city"] == "bristol"
 
     # F2 Flow A: replying 'yes' to zero-merchant Cardiff's Bristol suggestion confirms Bristol (never unclear!)
     accepted = ns["assist_rewards"](location_confirmed="yes")
@@ -2342,7 +2306,7 @@ def test_proposed_city_out_of_area_recoverable_slots_and_persisted_invalidation(
     out_cardiff = ns_f2["assist_rewards"](location_override="Cardiff")
     assert "Bristol" in _assert_rewards_envelope(out_cardiff, st_f2, ui_view_state_schema)
     assert st_f2["rewards_state"]["stage"] == "awaiting_proposed_city"
-    assert st_f2["rewards_state"]["pending_proposed_city"] == "bristol"
+    assert st_f2["rewards_state"]["pending"]["proposed_city"] == "bristol"
     yes_bristol = ns_f2["assist_rewards"](location_confirmed="yes")
     yes_txt = _assert_rewards_envelope(yes_bristol, st_f2, ui_view_state_schema)
     assert "Clifton & Harbourside, Bristol" in yes_txt
@@ -2356,7 +2320,7 @@ def test_proposed_city_out_of_area_recoverable_slots_and_persisted_invalidation(
     declined_ed = ns_f2["assist_rewards"](location_confirmed="no")
     assert "Which UK city, neighbourhood, or postcode" in declined_ed["agent_action"]
     assert st_f2["rewards_state"]["confirmed_origin_key"] == prev_confirmed_key
-    assert st_f2["rewards_state"]["pending_proposed_city"] == ""
+    assert st_f2["rewards_state"]["pending"]["proposed_city"] == ""
 
     # F3 Flow A: fully specified Saturday cafes itinerary + failed geocode -> corrected postcode ONLY executes Saturday cafes itinerary!
     st_f3a = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
@@ -2368,9 +2332,9 @@ def test_proposed_city_out_of_area_recoverable_slots_and_persisted_invalidation(
         day_preference="saturday",
     )
     assert "more than one place" in fail_geo["agent_action"]
-    assert st_f3a["rewards_state"]["pending_intent"] == "weekend_itinerary"
-    assert st_f3a["rewards_state"]["pending_day"] == "saturday"
-    assert st_f3a["rewards_state"]["pending_categories"] == ["coffee_and_bakery"]
+    assert st_f3a["rewards_state"]["pending"]["intent"] == "weekend_itinerary"
+    assert st_f3a["rewards_state"]["pending"]["day"] == "saturday"
+    assert st_f3a["rewards_state"]["pending"]["categories"] == ["coffee_and_bakery"]
 
     fixed_geo = ns_f3a["assist_rewards"](location_override="BS8 4AA")
     fixed_txt = _assert_rewards_envelope(fixed_geo, st_f3a, ui_view_state_schema)
@@ -2391,7 +2355,7 @@ def test_proposed_city_out_of_area_recoverable_slots_and_persisted_invalidation(
     )
     sun_txt = _assert_rewards_envelope(sun_closed, st_f3b, ui_view_state_schema)
     assert "closed on Sunday" in sun_txt and "check Saturday instead" in sun_txt
-    assert st_f3b["rewards_state"]["pending_intent"] == "weekend_itinerary"
+    assert st_f3b["rewards_state"]["pending"]["intent"] == "weekend_itinerary"
 
     sat_followup = ns_f3b["assist_rewards"](day_preference="saturday")
     sat_txt = _assert_rewards_envelope(sat_followup, st_f3b, ui_view_state_schema)
@@ -2436,7 +2400,7 @@ def test_proposed_city_out_of_area_recoverable_slots_and_persisted_invalidation(
     assert "check Sunday instead" in wknd_txt
     assert "weekday" not in wknd_txt.lower()
 
-    # F4 Flow A: weekday overview -> explicit Saturday itinerary persists last_overview_ids=[] so repeat Saturday never reuses stale weekday IDs
+    # F4 Flow A: weekday overview -> explicit Saturday itinerary clears overview so repeat Saturday never reuses stale weekday IDs
     st_f4a = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")  # Monday
     ns_f4a = _load_synthetic_rewards_ns(st_f4a)
     ns_f4a["assist_rewards"](
@@ -2444,20 +2408,20 @@ def test_proposed_city_out_of_area_recoverable_slots_and_persisted_invalidation(
         categories="all",
         location_override="Manchester",
     )
-    assert st_f4a["rewards_state"]["last_overview_ids"]
+    assert st_f4a["rewards_state"]["overview"]["stop_ids"]
     ns_f4a["assist_rewards"](
         query_type="weekend_itinerary",
         day_preference="saturday",
     )
-    assert st_f4a["rewards_state"]["last_overview_ids"] == []
-    assert st_f4a["rewards_state"]["confirmed_day_key"] == "saturday"
+    assert st_f4a["rewards_state"]["overview"] == {}
+    assert st_f4a["rewards_state"]["itinerary"]["day_key"] == "saturday"
     ns_f4a["assist_rewards"](
         query_type="weekend_itinerary",
         day_preference="saturday",
     )
-    assert st_f4a["rewards_state"]["last_overview_ids"] == []
+    assert st_f4a["rewards_state"]["overview"] == {}
 
-    # F4 Flow B: same-city origin change via merchant_details invalidates persisted last_overview_ids!
+    # F4 Flow B: same-city origin change via merchant_details invalidates persisted overview!
     st_f4b = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
     ns_f4b = _load_synthetic_rewards_ns(st_f4b)
     ns_f4b["assist_rewards"](
@@ -2465,23 +2429,22 @@ def test_proposed_city_out_of_area_recoverable_slots_and_persisted_invalidation(
         categories="all",
         location_override="Manchester",
     )
-    assert st_f4b["rewards_state"]["last_overview_ids"]
+    assert st_f4b["rewards_state"]["overview"]["stop_ids"]
     ns_f4b["assist_rewards"](
         query_type="merchant_details",
         merchant_name="UNITOM",
         location_override="M3 3JE",
     )
-    assert st_f4b["rewards_state"]["last_overview_ids"] == []
+    assert st_f4b["rewards_state"]["overview"] == {}
 
 
-def test_itinerary_followup_extend_retry_and_mixed_location_decline(
+def test_itinerary_followup_add_stop_and_mixed_location_decline(
     struct_fixtures: dict[str, dict[str, Any]],
     ui_view_state_schema: dict[str, Any],
 ) -> None:
-    """Verify F10 single-stop extend + incomplete retry context binding, explicit replacement, and F11 mixed 'no, just shops' declines."""
-    # F10 Flow A: 1-stop Sunday driving florists itinerary -> next turn categories='shops' ONLY extends to shops+florists, keeps Sunday + driving + itinerary!
+    """Verify add_itinerary_stop context binding, explicit replacement, and mixed 'no, just shops' declines."""
+    # Flow A: 1-stop Sunday driving florists itinerary -> add_itinerary_stop + categories='shops' extends to shops+florists, keeping Sunday + driving!
     st_ext = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")  # Monday
-    base_fake = _load_fake_maps_with_catalog(SYNTHETIC_SEED_CATALOG)
     ext_catalog = json.loads(json.dumps(SYNTHETIC_SEED_CATALOG))
     for m in ext_catalog["merchants"]:
         if m["id"] == "manchester-frog-flowers":
@@ -2494,11 +2457,8 @@ def test_itinerary_followup_extend_retry_and_mixed_location_decline(
         travel_mode="driving",
         day_preference="sunday",
     )
-    one_txt = _assert_rewards_envelope(one_res, st_ext, ui_view_state_schema)
-    assert "Only 1 matching stop is open in Manchester for Sunday" in one_txt
-    assert st_ext["rewards_state"]["pending_itinerary_extend"] is True
+    _assert_rewards_envelope(one_res, st_ext, ui_view_state_schema)
 
-    # Next turn passes explicit add_itinerary_stop + categories='shops' -> extends itinerary with BOTH florists AND shops on Sunday in driving arrival mode!
     ext_res = ns_ext["assist_rewards"](query_type="add_itinerary_stop", categories="shops")
     ext_txt = _assert_rewards_envelope(ext_res, st_ext, ui_view_state_schema)
     assert "Manchester walk for Sunday:" in ext_txt
@@ -2507,9 +2467,8 @@ def test_itinerary_followup_extend_retry_and_mixed_location_decline(
     assert set(st_ext["ui_view_state"]["rewards_categories"]) == {"shops", "florists"}
     assert "manchester-frog-flowers" in st_ext["ui_view_state"]["rewards_merchant_ids"]
     assert "manchester-unitom" in st_ext["ui_view_state"]["rewards_merchant_ids"]
-    assert st_ext["rewards_state"]["pending_itinerary_extend"] is False
 
-    # F10 Flow B: Explicit new request after 1-stop ('nearby_offers' OR explicit replacement itinerary) does NOT merge old category!
+    # Flow B: Explicit new request after 1-stop ('nearby_offers' OR replacement itinerary) does NOT merge old category!
     st_rep = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
     ns_rep = _load_synthetic_rewards_ns(st_rep, catalog=ext_catalog)
     ns_rep["assist_rewards"](
@@ -2518,20 +2477,11 @@ def test_itinerary_followup_extend_retry_and_mixed_location_decline(
         location_override="Manchester",
         day_preference="sunday",
     )
-    assert st_rep["rewards_state"]["pending_itinerary_extend"] is True
     rep_nearby = ns_rep["assist_rewards"](query_type="nearby_offers", categories="shops")
     _assert_rewards_envelope(rep_nearby, st_rep, ui_view_state_schema)
     assert st_rep["ui_view_state"]["rewards_view"] == "nearby"
     assert st_rep["ui_view_state"]["rewards_categories"] == ["shops"]
 
-    # Explicit replacement weekend_itinerary with categories='activities' replaces florists cleanly
-    ns_rep["assist_rewards"](
-        query_type="weekend_itinerary",
-        categories="florists",
-        location_override="Manchester",
-        day_preference="sunday",
-    )
-    assert st_rep["rewards_state"]["pending_itinerary_extend"] is True
     rep_itin = ns_rep["assist_rewards"](
         query_type="weekend_itinerary",
         categories="activities",
@@ -2541,55 +2491,21 @@ def test_itinerary_followup_extend_retry_and_mixed_location_decline(
     assert "Manchester walk for Saturday:" in rep_itin_txt
     assert st_rep["ui_view_state"]["rewards_categories"] == ["activities"]
 
-    # F10 Flow C: Incomplete weekday driving itinerary -> next turn query_type='weekend_itinerary' ONLY retries TODAY + DRIVING (not Saturday/walking)!
-    fail_once = {"drop": True}
-
-    def _drop_first_time(op: str, inp: dict[str, Any]) -> Any:
-        res = base_fake(op, inp)
-        assert res is not None
-        if fail_once["drop"] and op == "compute_routes" and inp.get("includePolyline"):
-            res["text_output"][0]["routes"][0]["encodedPolyline"] = ""
-        return res
-
-    st_retry = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")  # Monday
-    ns_retry = _load_synthetic_rewards_ns(st_retry, maps_handler=_drop_first_time)
-    first_try = ns_retry["assist_rewards"](
-        query_type="weekend_itinerary",
-        categories="shops,coffee_and_bakery",
-        location_override="Manchester",
-        travel_mode="driving",
-        day_preference="today",
-    )
-    first_txt = _assert_rewards_envelope(first_try, st_retry, ui_view_state_schema)
-    assert "Part of the street walking path couldn't be loaded" in first_txt
-    assert "Manchester walk for today:" in first_txt
-    assert st_retry["rewards_state"]["pending_itinerary_retry"] is True
-
-    fail_once["drop"] = False
-    second_try = ns_retry["assist_rewards"](query_type="weekend_itinerary")
-    second_txt = _assert_rewards_envelope(second_try, st_retry, ui_view_state_schema)
-    assert "Manchester walk for today:" in second_txt
-    assert "drive from Northern Quarter, Manchester" in second_txt
-    assert "Part of the street walking path couldn't be loaded" not in second_txt
-    assert st_retry["ui_view_state"]["rewards_arrival_leg"].get("encoded_polyline")
-    assert st_retry["rewards_state"]["pending_itinerary_retry"] is False
-
-    # F11 Flow A: Stage-1 decline with non-location slot ('no, just shops') asks for UK area while retaining pending_categories=['shops']!
+    # Flow C: Stage-1 decline with non-location slot ('no, just shops') asks for UK area while retaining pending['categories']=['shops']!
     st_m1 = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
     ns_m1 = _load_synthetic_rewards_ns(st_m1)
     ns_m1["assist_rewards"](query_type="nearby_offers")
     dec1 = ns_m1["assist_rewards"](location_confirmed="no", categories="shops")
     assert "Which UK city, neighbourhood, or postcode are you near?" in dec1["agent_action"]
     assert st_m1["rewards_state"]["stage"] == "awaiting_location"
-    assert st_m1["rewards_state"]["pending_categories"] == ["shops"]
-    # Supplying Bristol next immediately runs shops in Bristol without losing categories
+    assert st_m1["rewards_state"]["pending"]["categories"] == ["shops"]
     res_bristol = ns_m1["assist_rewards"](location_override="Bristol")
     bristol_txt = _assert_rewards_envelope(res_bristol, st_m1, ui_view_state_schema)
     assert "Bristol" in bristol_txt
     assert st_m1["ui_view_state"]["rewards_city"] == "Bristol"
     assert st_m1["ui_view_state"]["rewards_categories"] == ["shops"]
 
-    # F11 Flow B: Proposed-city decline with non-location slot ('no, just shops') never runs in previously confirmed city or proposed city!
+    # Flow D: Proposed-city decline with non-location slot ('no, just shops') preserves prior confirmation cleanly!
     st_m2 = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
     ns_m2 = _load_synthetic_rewards_ns(st_m2)
     ns_m2["assist_rewards"](query_type="nearby_offers", categories="all", location_override="Bristol")
@@ -2599,10 +2515,9 @@ def test_itinerary_followup_extend_retry_and_mixed_location_decline(
     dec2 = ns_m2["assist_rewards"](location_confirmed="no", categories="shops")
     assert "Which UK city, neighbourhood, or postcode would you like to explore instead?" in dec2["agent_action"]
     assert st_m2["rewards_state"]["stage"] == "awaiting_location"
-    assert st_m2["rewards_state"]["pending_categories"] == ["shops"]
-    assert st_m2["rewards_state"]["pending_proposed_city"] == ""
+    assert st_m2["rewards_state"]["pending"]["categories"] == ["shops"]
+    assert st_m2["rewards_state"]["pending"]["proposed_city"] == ""
     assert st_m2["rewards_state"]["confirmed_origin_key"] == prev_key
-    # Next turn supplying Leeds executes shops in Leeds immediately
     res_leeds = ns_m2["assist_rewards"](location_override="Leeds")
     _assert_rewards_envelope(res_leeds, st_m2, ui_view_state_schema)
     assert st_m2["ui_view_state"]["rewards_city"] == "Leeds"
@@ -2611,366 +2526,118 @@ def test_itinerary_followup_extend_retry_and_mixed_location_decline(
 
 def _make_meal_briefing_catalog() -> dict[str, Any]:
     """Return an isolated multi-city catalogue for lunch/dinner pacing and extension tests."""
-    return {
-        "catalog_mode": "sample_demo",
-        "cities": {
-            "manchester": {
-                "display_name": "Manchester",
-                "area_label": "Northern Quarter, Manchester",
-                "center_lat": 53.4824,
-                "center_lng": -2.2356,
-                "default_for_personas": ["chloe"],
-            },
-            "bristol": {
-                "display_name": "Bristol",
-                "area_label": "Clifton & Harbourside, Bristol",
-                "center_lat": 51.4545,
-                "center_lng": -2.6095,
-                "default_for_personas": ["sarah"],
-            },
-            "london": {
-                "display_name": "London",
-                "area_label": "Soho, London",
-                "center_lat": 51.5128,
-                "center_lng": -0.1322,
-                "default_for_personas": ["tom", "david"],
-            },
-        },
-        "merchants": [
-            {
-                "id": "london-koya-soho",
-                "name": "Koya Soho",
-                "city": "london",
-                "neighbourhood": "Soho",
-                "address": "50 Frith Street, London",
-                "postcode": "W1D 4SQ",
-                "lat": 51.5136,
-                "lng": -0.1317,
-                "category": "dining",
-                "reward_type": "fixed_off",
-                "discount_pence": 500,
-                "min_spend_pence": 2500,
-                "offer_title": "handmade udon and small plates",
-                "typical_spend_pence": 2800,
-                "fallback_hours_by_day": {
-                    "weekday": "12:00-22:30",
-                    "saturday": "12:00-22:30",
-                    "sunday": "12:00-21:30",
-                },
-                "indoor": True,
-                "short_blurb": "Handmade udon bar.",
-                "itinerary_slot": "lunch",
-            },
-            {
-                "id": "london-barrafina-soho",
-                "name": "Barrafina Dean Street",
-                "city": "london",
-                "neighbourhood": "Soho",
-                "address": "26-27 Dean Street, London",
-                "postcode": "W1D 3LL",
-                "lat": 51.5141,
-                "lng": -0.1326,
-                "category": "dining",
-                "reward_type": "cashback",
-                "discount_pct": 10,
-                "offer_title": "counter tapas and seasonal plates",
-                "typical_spend_pence": 4500,
-                "fallback_hours_by_day": {
-                    "weekday": "12:00-15:00, 17:00-22:30",
-                    "saturday": "12:00-22:30",
-                    "sunday": "12:00-21:30",
-                },
-                "indoor": True,
-                "short_blurb": "Marble-counter tapas bar.",
-                "itinerary_slot": "lunch",
-            },
-            {
-                "id": "london-dishoom-carnaby",
-                "name": "Dishoom Carnaby",
-                "city": "london",
-                "neighbourhood": "Soho",
-                "address": "22 Kingly Street, London",
-                "postcode": "W1B 5QP",
-                "lat": 51.5130,
-                "lng": -0.1396,
-                "category": "dining",
-                "reward_type": "percentage_off",
-                "discount_pct": 15,
-                "offer_title": "Bombay cafe dishes",
-                "typical_spend_pence": 3400,
-                "fallback_hours_by_day": {
-                    "weekday": "08:00-23:00",
-                    "saturday": "09:00-23:00",
-                    "sunday": "09:00-22:00",
-                },
-                "indoor": True,
-                "short_blurb": "Bombay-inspired cafe.",
-                "itinerary_slot": "lunch",
-            },
-            {
-                "id": "london-prince-charles-cinema",
-                "name": "Prince Charles Cinema",
-                "city": "london",
-                "neighbourhood": "Soho",
-                "address": "7 Leicester Place, London",
-                "postcode": "WC2H 7BY",
-                "lat": 51.5115,
-                "lng": -0.1302,
-                "category": "activities",
-                "reward_type": "two_for_one",
-                "estimated_saving_pence": 1400,
-                "offer_title": "repertory film screenings",
-                "typical_spend_pence": 2800,
-                "fallback_hours_by_day": {
-                    "weekday": "12:00-23:00",
-                    "saturday": "11:30-23:00",
-                    "sunday": "11:30-22:30",
-                },
-                "indoor": True,
-                "short_blurb": "Independent West End cinema.",
-                "itinerary_slot": "afternoon",
-            },
-            {
-                "id": "london-algerian-coffee-stores",
-                "name": "Algerian Coffee Stores",
-                "city": "london",
-                "neighbourhood": "Soho",
-                "address": "52 Old Compton Street, London",
-                "postcode": "W1D 4QE",
-                "lat": 51.5130,
-                "lng": -0.1322,
-                "category": "coffee_and_bakery",
-                "reward_type": "percentage_off",
-                "discount_pct": 15,
-                "offer_title": "coffee beans and espresso",
-                "typical_spend_pence": 1500,
-                "fallback_hours_by_day": {
-                    "weekday": "09:00-19:00",
-                    "saturday": "09:00-19:00",
-                    "sunday": "10:00-18:00",
-                },
-                "indoor": True,
-                "short_blurb": "Historic Soho coffee merchant.",
-                "itinerary_slot": "morning",
-            },
-            {
-                "id": "manchester-foundation-coffee",
-                "name": "Foundation Coffee House",
-                "city": "manchester",
-                "neighbourhood": "Northern Quarter",
-                "address": "Sevendale House, Lever Street, Manchester",
-                "postcode": "M1 1JB",
-                "lat": 53.4825,
-                "lng": -2.2345,
-                "category": "coffee_and_bakery",
-                "discount_pct": 12,
-                "offer_title": "artisan coffee and breakfast bowls",
-                "typical_spend_pence": 1300,
-                "fallback_hours_by_day": {
-                    "weekday": "07:30-18:00",
-                    "saturday": "08:30-18:00",
-                    "sunday": "09:00-17:30",
-                },
-                "indoor": True,
-                "short_blurb": "Coffee house.",
-                "itinerary_slot": "morning",
-            },
-            {
-                "id": "manchester-ancoats-general-store",
-                "name": "Ancoats General Store",
-                "city": "manchester",
-                "neighbourhood": "Ancoats",
-                "address": "57 Great Ancoats Street, Manchester",
-                "postcode": "M4 5AB",
-                "lat": 53.4835,
-                "lng": -2.2309,
-                "category": "food_markets",
-                "discount_pct": 10,
-                "offer_title": "local deli provisions",
-                "typical_spend_pence": 2200,
-                "fallback_hours_by_day": {
-                    "weekday": "07:30-21:30",
-                    "saturday": "08:00-21:30",
-                    "sunday": "08:30-20:00",
-                },
-                "indoor": True,
-                "short_blurb": "Neighbourhood grocer.",
-                "itinerary_slot": "late_morning",
-            },
-            {
-                "id": "manchester-piccadilly-records",
-                "name": "Piccadilly Records",
-                "city": "manchester",
-                "neighbourhood": "Northern Quarter",
-                "address": "53 Oldham Street, Manchester",
-                "postcode": "M1 1JR",
-                "lat": 53.4829,
-                "lng": -2.2357,
-                "category": "shops",
-                "discount_pct": 10,
-                "offer_title": "vinyl records",
-                "typical_spend_pence": 3200,
-                "fallback_hours_by_day": {
-                    "weekday": "10:00-18:00",
-                    "saturday": "10:00-18:00",
-                    "sunday": "11:00-17:00",
-                },
-                "indoor": True,
-                "short_blurb": "Independent record shop.",
-                "itinerary_slot": "late_morning",
-            },
-            {
-                "id": "manchester-evelyns-cafe-bar",
-                "name": "Evelyn's Cafe Bar",
-                "city": "manchester",
-                "neighbourhood": "Northern Quarter",
-                "address": "44 Tib Street, Manchester",
-                "postcode": "M4 1LA",
-                "lat": 53.4829,
-                "lng": -2.2357,
-                "category": "dining",
-                "discount_pct": 15,
-                "offer_title": "brunch and lunch dishes",
-                "typical_spend_pence": 2800,
-                "fallback_hours_by_day": {
-                    "weekday": "09:00-22:00",
-                    "saturday": "09:00-22:30",
-                    "sunday": "09:00-21:00",
-                },
-                "indoor": True,
-                "short_blurb": "Seasonal kitchen.",
-                "itinerary_slot": "lunch",
-            },
-            {
-                "id": "manchester-form-pilates",
-                "name": "Form Pilates Studio",
-                "city": "manchester",
-                "neighbourhood": "Ancoats",
-                "address": "24 Blossom Street, Manchester",
-                "postcode": "M4 5AF",
-                "lat": 53.4841,
-                "lng": -2.2302,
-                "category": "wellness",
-                "discount_pct": 15,
-                "offer_title": "reformer pilates sessions",
-                "typical_spend_pence": 2400,
-                "fallback_hours_by_day": {
-                    "weekday": "07:00-20:00",
-                    "saturday": "08:00-17:00",
-                    "sunday": "09:00-15:00",
-                },
-                "indoor": True,
-                "short_blurb": "Pilates studio.",
-                "itinerary_slot": "afternoon",
-            },
-            {
-                "id": "manchester-craft-design-centre",
-                "name": "Manchester Craft and Design Centre",
-                "city": "manchester",
-                "neighbourhood": "Northern Quarter",
-                "address": "17 Oak Street, Manchester",
-                "postcode": "M4 5JD",
-                "lat": 53.4841,
-                "lng": -2.2358,
-                "category": "activities",
-                "discount_pct": 15,
-                "offer_title": "weekend maker workshops",
-                "typical_spend_pence": 3000,
-                "fallback_hours_by_day": {
-                    "weekday": "10:00-17:30",
-                    "saturday": "10:00-17:30",
-                    "sunday": "11:00-17:00",
-                },
-                "indoor": True,
-                "short_blurb": "Craft studios.",
-                "itinerary_slot": "afternoon",
-            },
-            {
-                "id": "bristol-root-wapping-wharf",
-                "name": "Root",
-                "city": "bristol",
-                "neighbourhood": "Wapping Wharf",
-                "address": "Unit 9 Cargo 1, Gaol Ferry Steps, Bristol",
-                "postcode": "BS1 6WP",
-                "lat": 51.4470,
-                "lng": -2.5991,
-                "category": "dining",
-                "discount_pct": 15,
-                "offer_title": "vegetable-led small plates",
-                "typical_spend_pence": 3400,
-                "fallback_hours_by_day": {
-                    "weekday": "12:00-22:00",
-                    "saturday": "12:00-22:00",
-                    "sunday": "12:00-16:00",
-                },
-                "indoor": True,
-                "short_blurb": "Wapping Wharf restaurant.",
-                "itinerary_slot": "lunch",
-            },
-            {
-                "id": "bristol-no1-harbourside",
-                "name": "No. 1 Harbourside",
-                "city": "bristol",
-                "neighbourhood": "Harbourside",
-                "address": "1 Canons Road, Harbourside, Bristol",
-                "postcode": "BS1 5UH",
-                "lat": 51.4509,
-                "lng": -2.5984,
-                "category": "dining",
-                "discount_pct": 10,
-                "offer_title": "seasonal harbourside dining",
-                "typical_spend_pence": 2800,
-                "fallback_hours_by_day": {
-                    "weekday": "11:00-23:00",
-                    "saturday": "11:00-23:00",
-                    "sunday": "11:00-22:00",
-                },
-                "indoor": True,
-                "short_blurb": "Waterfront kitchen.",
-                "itinerary_slot": "lunch",
-            },
+    return _make_catalog(
+        [
+            _make_merchant(
+                "london-koya-soho", "Koya Soho", "london", "dining", 51.5136, -0.1317,
+                neighbourhood="Soho", address="50 Frith Street, London", postcode="W1D 4SQ",
+                reward_type="fixed_off", discount_pence=500, min_spend_pence=2500,
+                offer_title="handmade udon and small plates", typical_spend_pence=2800,
+                hours=("12:00-22:30", "12:00-22:30", "12:00-21:30"), slot="lunch",
+            ),
+            _make_merchant(
+                "london-barrafina-soho", "Barrafina Dean Street", "london", "dining", 51.5141, -0.1326,
+                neighbourhood="Soho", address="26-27 Dean Street, London", postcode="W1D 3LL",
+                reward_type="cashback", discount_pct=10, offer_title="counter tapas and seasonal plates",
+                typical_spend_pence=4500, hours=("12:00-15:00, 17:00-22:30", "12:00-22:30", "12:00-21:30"),
+                slot="lunch",
+            ),
+            _make_merchant(
+                "london-dishoom-carnaby", "Dishoom Carnaby", "london", "dining", 51.5130, -0.1396,
+                neighbourhood="Soho", address="22 Kingly Street, London", postcode="W1B 5QP",
+                reward_type="percentage_off", discount_pct=15, offer_title="Bombay cafe dishes",
+                typical_spend_pence=3400, hours=("08:00-23:00", "09:00-23:00", "09:00-22:00"), slot="lunch",
+            ),
+            _make_merchant(
+                "london-prince-charles-cinema", "Prince Charles Cinema", "london", "activities", 51.5115, -0.1302,
+                neighbourhood="Soho", address="7 Leicester Place, London", postcode="WC2H 7BY",
+                reward_type="two_for_one", estimated_saving_pence=1400, offer_title="repertory film screenings",
+                typical_spend_pence=2800, hours=("12:00-23:00", "11:30-23:00", "11:30-22:30"), slot="afternoon",
+            ),
+            _make_merchant(
+                "london-algerian-coffee-stores", "Algerian Coffee Stores", "london", "coffee_and_bakery",
+                51.5130, -0.1322, neighbourhood="Soho", address="52 Old Compton Street, London", postcode="W1D 4QE",
+                reward_type="percentage_off", discount_pct=15, offer_title="coffee beans and espresso",
+                typical_spend_pence=1500, hours=("09:00-19:00", "09:00-19:00", "10:00-18:00"), slot="morning",
+            ),
+            _make_merchant(
+                "manchester-foundation-coffee", "Foundation Coffee House", "manchester", "coffee_and_bakery",
+                53.4825, -2.2345, neighbourhood="Northern Quarter", address="Sevendale House, Lever Street, Manchester",
+                postcode="M1 1JB", discount_pct=12, offer_title="artisan coffee and breakfast bowls",
+                typical_spend_pence=1300, hours=("07:30-18:00", "08:30-18:00", "09:00-17:30"), slot="morning",
+            ),
+            _make_merchant(
+                "manchester-ancoats-general-store", "Ancoats General Store", "manchester", "food_markets",
+                53.4835, -2.2309, neighbourhood="Ancoats", address="57 Great Ancoats Street, Manchester",
+                postcode="M4 5AB", offer_title="local deli provisions", typical_spend_pence=2200,
+                hours=("07:30-21:30", "08:00-21:30", "08:30-20:00"), slot="late_morning",
+            ),
+            _make_merchant(
+                "manchester-piccadilly-records", "Piccadilly Records", "manchester", "shops",
+                53.4829, -2.2357, neighbourhood="Northern Quarter", address="53 Oldham Street, Manchester",
+                postcode="M1 1JR", offer_title="vinyl records", typical_spend_pence=3200,
+                hours=("10:00-18:00", "10:00-18:00", "11:00-17:00"), slot="late_morning",
+            ),
+            _make_merchant(
+                "manchester-evelyns-cafe-bar", "Evelyn's Cafe Bar", "manchester", "dining",
+                53.4829, -2.2357, neighbourhood="Northern Quarter", address="44 Tib Street, Manchester",
+                postcode="M4 1LA", discount_pct=15, offer_title="brunch and lunch dishes",
+                typical_spend_pence=2800, hours=("09:00-22:00", "09:00-22:30", "09:00-21:00"), slot="lunch",
+            ),
+            _make_merchant(
+                "manchester-form-pilates", "Form Pilates Studio", "manchester", "wellness",
+                53.4841, -2.2302, neighbourhood="Ancoats", address="24 Blossom Street, Manchester",
+                postcode="M4 5AF", discount_pct=15, offer_title="reformer pilates sessions",
+                typical_spend_pence=2400, hours=("07:00-20:00", "08:00-17:00", "09:00-15:00"), slot="afternoon",
+            ),
+            _make_merchant(
+                "manchester-craft-design-centre", "Manchester Craft and Design Centre", "manchester", "activities",
+                53.4841, -2.2358, neighbourhood="Northern Quarter", address="17 Oak Street, Manchester",
+                postcode="M4 5JD", discount_pct=15, offer_title="weekend maker workshops",
+                typical_spend_pence=3000, hours=("10:00-17:30", "10:00-17:30", "11:00-17:00"), slot="afternoon",
+            ),
+            _make_merchant(
+                "bristol-root-wapping-wharf", "Root", "bristol", "dining", 51.4470, -2.5991,
+                neighbourhood="Wapping Wharf", address="Unit 9 Cargo 1, Gaol Ferry Steps, Bristol",
+                postcode="BS1 6WP", discount_pct=15, offer_title="vegetable-led small plates",
+                typical_spend_pence=3400, hours=("12:00-22:00", "12:00-22:00", "12:00-16:00"), slot="lunch",
+            ),
+            _make_merchant(
+                "bristol-no1-harbourside", "No. 1 Harbourside", "bristol", "dining", 51.4509, -2.5984,
+                neighbourhood="Harbourside", address="1 Canons Road, Harbourside, Bristol",
+                postcode="BS1 5UH", offer_title="seasonal harbourside dining", typical_spend_pence=2800,
+                hours=("11:00-23:00", "11:00-23:00", "11:00-22:00"), slot="lunch",
+            ),
         ],
-    }
+        cities={
+            "manchester": dict(_STANDARD_CITIES["manchester"]),
+            "bristol": dict(_STANDARD_CITIES["bristol"]),
+            "london": _make_city("London", "Soho, London", 51.5128, -0.1322, ["tom", "david"]),
+        },
+    )
 
 
 def _make_london_full_meal_catalog() -> dict[str, Any]:
     """Extend _make_meal_briefing_catalog with a Soho late-morning bookshop."""
     catalog = _make_meal_briefing_catalog()
     catalog["merchants"].append(
-        {
-            "id": "london-soho-books",
-            "name": "Soho Independent Books",
-            "city": "london",
-            "neighbourhood": "Soho",
-            "address": "18 Berwick Street, London",
-            "postcode": "W1F 0PU",
-            "lat": 51.5142,
-            "lng": -0.1355,
-            "category": "shops",
-            "reward_type": "percentage_off",
-            "discount_pct": 15,
-            "offer_title": "independent books",
-            "typical_spend_pence": 2200,
-            "fallback_hours_by_day": {
-                "weekday": "10:00-18:00",
-                "saturday": "10:00-18:00",
-                "sunday": "11:00-17:00",
-            },
-            "indoor": True,
-            "short_blurb": "Independent Soho bookshop.",
-            "itinerary_slot": "late_morning",
-        }
+        _make_merchant(
+            "london-soho-books", "Soho Independent Books", "london", "shops", 51.5142, -0.1355,
+            neighbourhood="Soho", address="18 Berwick Street, London", postcode="W1F 0PU",
+            reward_type="percentage_off", discount_pct=15, offer_title="independent books",
+            typical_spend_pence=2200, hours=("10:00-18:00", "10:00-18:00", "11:00-17:00"),
+            slot="late_morning",
+        )
     )
     return catalog
 
 
-def test_lunch_dinner_between_meal_upsell_accept_cafe_and_decline(
+def test_lunch_dinner_itinerary_and_between_meal_add_stop(
     struct_fixtures: dict[str, dict[str, Any]],
     ui_view_state_schema: dict[str, Any],
 ) -> None:
-    """Verify lunch+dinner 2-stop cap and between-meal upsell accept/cafe/decline via add_itinerary_stop."""
+    """Verify lunch+dinner 2-stop cap and direct between-meal activity/cafe additions via add_itinerary_stop."""
     meal_catalog = _make_meal_briefing_catalog()
-    extra_q: dict[str, str] = {"query_type": "add_itinerary_stop"}
 
     st_ld = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
     ns_ld = _load_synthetic_rewards_ns(st_ld, catalog=meal_catalog)
@@ -2988,15 +2655,8 @@ def test_lunch_dinner_between_meal_upsell_accept_cafe_and_decline(
         "dinner",
     ]
     assert "lunch at Koya Soho" in ld_txt and "dinner at Barrafina Dean Street" in ld_txt
-    assert "Would you like to add a stop between lunch and dinner" in ld_txt
-    assert st_ld["rewards_state"]["pending_itinerary_extend"] is True
 
-    bare_yes = ns_ld["assist_rewards"](location_confirmed="yes", **extra_q)
-    bare_yes_txt = _assert_rewards_envelope(bare_yes, st_ld, ui_view_state_schema)
-    assert "which category would you like to add between lunch and dinner" in bare_yes_txt.lower()
-    assert st_ld["unclear_count"] == "0"
-
-    ext_res = ns_ld["assist_rewards"](categories="activities", **extra_q)
+    ext_res = ns_ld["assist_rewards"](query_type="add_itinerary_stop", categories="activities")
     ext_txt = _assert_rewards_envelope(ext_res, st_ld, ui_view_state_schema)
     ext_ui = st_ld["ui_view_state"]
     assert ext_ui["rewards_merchant_ids"] == [
@@ -3010,9 +2670,8 @@ def test_lunch_dinner_between_meal_upsell_accept_cafe_and_decline(
         "dinner",
     ]
     assert "afternoon at Prince Charles Cinema" in ext_txt
-    assert st_ld["rewards_state"]["pending_itinerary_extend"] is False
 
-    # Cafe acceptance inserts an afternoon coffee break between meals
+    # Cafe addition inserts an afternoon coffee break between meals
     st_cafe = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
     ns_cafe = _load_synthetic_rewards_ns(st_cafe, catalog=meal_catalog)
     ns_cafe["assist_rewards"](
@@ -3021,24 +2680,15 @@ def test_lunch_dinner_between_meal_upsell_accept_cafe_and_decline(
         location_override="London",
         day_parts="lunch,dinner",
     )
-    cafe_ext = ns_cafe["assist_rewards"](categories="coffee_and_bakery", **extra_q)
+    cafe_ext = ns_cafe["assist_rewards"](
+        query_type="add_itinerary_stop", categories="coffee_and_bakery"
+    )
     _assert_rewards_envelope(cafe_ext, st_cafe, ui_view_state_schema)
     assert st_cafe["ui_view_state"]["rewards_merchant_ids"] == [
         "london-koya-soho",
         "london-algerian-coffee-stores",
         "london-barrafina-soho",
     ]
-
-    # Decline clears pending_itinerary_extend without resetting plan
-    st_dec = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
-    ns_dec = _load_synthetic_rewards_ns(st_dec, catalog=meal_catalog)
-    ns_dec["assist_rewards"](
-        query_type="weekend_itinerary", categories="dining", location_override="London"
-    )
-    dec_res = ns_dec["assist_rewards"](location_confirmed="no", **extra_q)
-    dec_txt = _assert_rewards_envelope(dec_res, st_dec, ui_view_state_schema)
-    assert "left your walking plan as it is" in dec_txt
-    assert st_dec["rewards_state"]["pending_itinerary_extend"] is False
 
 
 def test_logical_pacing_manchester_all_bristol_sunday_and_pending_day_parts(
@@ -3096,7 +2746,7 @@ def test_logical_pacing_manchester_all_bristol_sunday_and_pending_day_parts(
         ns_pend["assist_rewards"](categories="dining"), st_pend, ui_view_state_schema
     )
     assert "lunch at Koya Soho" in p3_txt and "dinner at Barrafina Dean Street" in p3_txt
-    assert st_pend["rewards_state"]["pending_day_parts"] == []
+    assert st_pend["rewards_state"]["pending"] == {}
 
     st_f1 = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
     ns_f1 = _load_synthetic_rewards_ns(st_f1, catalog=meal_catalog)
@@ -3118,15 +2768,14 @@ def test_browser_revocation_sparse_dinner_guards_and_mixed_decline_replacement(
     """Verify browser revocation Stage 1 reset, sparse dinner honesty, mixed decline, and invalid clock/NaN guards."""
     meal_catalog = _make_meal_briefing_catalog()
 
-    for follow_kwargs in ({"day_parts": "afternoon"}, {"location_confirmed": "yes"}):
-        st_f2 = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
-        st_f2["customer_location"] = {"lat": 51.5128, "lng": -0.1322, "source": "browser", "grant_id": 2}
-        ns_f2 = _load_synthetic_rewards_ns(st_f2, catalog=meal_catalog)
-        ns_f2["assist_rewards"](query_type="weekend_itinerary", categories="dining", day_parts="lunch,dinner")
-        st_f2["customer_location"] = {}
-        f2_txt = _assert_rewards_envelope(ns_f2["assist_rewards"](**follow_kwargs), st_f2, ui_view_state_schema)
-        assert "Are you around Northern Quarter, Manchester today" in f2_txt
-        assert st_f2["rewards_state"]["stage"] == "awaiting_location"
+    st_f2 = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    st_f2["customer_location"] = {"lat": 51.5128, "lng": -0.1322, "source": "browser", "grant_id": 2}
+    ns_f2 = _load_synthetic_rewards_ns(st_f2, catalog=meal_catalog)
+    ns_f2["assist_rewards"](query_type="weekend_itinerary", categories="dining", day_parts="lunch,dinner")
+    st_f2["customer_location"] = {}
+    f2_txt = _assert_rewards_envelope(ns_f2["assist_rewards"](day_parts="afternoon"), st_f2, ui_view_state_schema)
+    assert "Are you around Northern Quarter, Manchester today" in f2_txt
+    assert st_f2["rewards_state"]["stage"] == "awaiting_location"
 
     # Sparse 3-venue & 1-cafe+3-dining pools keep [morning, lunch, dinner] cleanly
     for keep_ids in (
@@ -3180,8 +2829,7 @@ def test_browser_revocation_sparse_dinner_guards_and_mixed_decline_replacement(
     ns_f7["assist_rewards"](
         query_type="weekend_itinerary", categories="dining", location_override="London", day_preference="today", day_parts="lunch,dinner"
     )
-    assert st_f7["rewards_state"]["last_itinerary_day_parts"] == ["lunch"]
-    assert "to extend your walk" in ns_f7["assist_rewards"](location_confirmed="yes")["agent_action"]
+    assert st_f7["rewards_state"]["itinerary"]["roles"] == ["lunch"]
     assert ns_f7["_parse_hours_intervals"]("12:00-24:30") == []
     assert ns_f7["_parse_hours_intervals"]("12:00-12:00") == []
     assert len(ns_f7["_select_itinerary_plan"]("london", ["dining"], "weekday", origin_lat=float("nan"), origin_lng=float("inf"))) == 2
@@ -3293,25 +2941,12 @@ def test_sunday_no_dinner_honesty_food_market_fallback_and_unrelated_closure(
         if m["city"] == "london" and m["category"] == "dining":
             m["fallback_hours_by_day"]["sunday"] = "Closed"
     market_catalog["merchants"].append(
-        {
-            "id": "london-soho-night-deli",
-            "name": "Soho Night Deli",
-            "city": "london",
-            "neighbourhood": "Soho",
-            "address": "18 Brewer Street, London",
-            "postcode": "W1F 0SH",
-            "lat": 51.5122,
-            "lng": -0.1342,
-            "category": "food_markets",
-            "reward_type": "percentage_off",
-            "discount_pct": 10,
-            "offer_title": "evening Italian deli platters",
-            "typical_spend_pence": 2400,
-            "fallback_hours_by_day": {"weekday": "10:00-21:30", "saturday": "10:00-21:30", "sunday": "11:00-21:30"},
-            "indoor": True,
-            "short_blurb": "Late-opening Soho Italian deli.",
-            "itinerary_slot": "lunch",
-        }
+        _make_merchant(
+            "london-soho-night-deli", "Soho Night Deli", "london", "food_markets", 51.5122, -0.1342,
+            neighbourhood="Soho", address="18 Brewer Street, London", postcode="W1F 0SH",
+            reward_type="percentage_off", offer_title="evening Italian deli platters",
+            typical_spend_pence=2400, hours=("10:00-21:30", "10:00-21:30", "11:00-21:30"), slot="lunch",
+        )
     )
     st_fm = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
     ns_fm = _load_synthetic_rewards_ns(st_fm, catalog=market_catalog)
@@ -3350,108 +2985,20 @@ def test_sunday_no_dinner_honesty_food_market_fallback_and_unrelated_closure(
     assert "No matching venues are open for dinner in London for Sunday" in r2f2_txt
 
 
-def test_pending_between_meal_day_mode_retention_and_no_leak(
-    struct_fixtures: dict[str, dict[str, Any]],
-    ui_view_state_schema: dict[str, Any],
-) -> None:
-    """Verify pending Saturday/driving retention on category-less afternoon extend and zero leakage on decline/pivot/OOB."""
-    london_full_catalog = _make_london_full_meal_catalog()
-    extra_q: dict[str, str] = {"query_type": "add_itinerary_stop"}
-
-    # Accept flow retains stop IDs, pending_day='saturday', and pending_travel_mode='driving'
-    st_f2 = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
-    ns_f2 = _load_synthetic_rewards_ns(st_f2, catalog=london_full_catalog)
-    ns_f2["assist_rewards"](
-        query_type="weekend_itinerary", categories="dining", location_override="London", day_parts="lunch,dinner"
-    )
-    orig_stops = list(st_f2["rewards_state"]["last_itinerary_stop_ids"])
-    sat_aft = ns_f2["assist_rewards"](
-        day_parts="afternoon", day_preference="saturday", travel_mode="driving", **extra_q
-    )
-    assert "which category would you like to add between lunch and dinner" in sat_aft["agent_action"].lower()
-    assert st_f2["rewards_state"]["last_itinerary_stop_ids"] == orig_stops
-    assert st_f2["rewards_state"]["pending_day"] == "saturday"
-    assert st_f2["rewards_state"]["pending_travel_mode"] == "driving"
-
-    sat_act_txt = _assert_rewards_envelope(
-        ns_f2["assist_rewards"](categories="activities", **extra_q), st_f2, ui_view_state_schema
-    )
-    assert "London walk for Saturday:" in sat_act_txt and "drive from Soho, London" in sat_act_txt
-    assert [st_f2["ui_view_state"]["rewards_items"][m]["itinerary_role"] for m in st_f2["ui_view_state"]["rewards_merchant_ids"]] == [
-        "lunch",
-        "afternoon",
-        "dinner",
-    ]
-
-    # Decline, direct pivot, other day_part, and out-of-area override never leak aborted Saturday/driving
-    for mode in ("decline", "pivot", "other_day_part", "out_of_area"):
-        st_lk = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
-        ns_lk = _load_synthetic_rewards_ns(st_lk, catalog=london_full_catalog)
-        ns_lk["assist_rewards"](
-            query_type="weekend_itinerary", categories="dining", location_override="London", day_parts="lunch,dinner"
-        )
-        ns_lk["assist_rewards"](
-            day_parts="afternoon", day_preference="saturday", travel_mode="driving", **extra_q
-        )
-        if mode == "decline":
-            ns_lk["assist_rewards"](location_confirmed="no", **extra_q)
-            assert st_lk["rewards_state"]["pending_day"] == "" and st_lk["rewards_state"]["pending_travel_mode"] == ""
-            nxt_txt = _assert_rewards_envelope(
-                ns_lk["assist_rewards"](query_type="nearby_offers", categories="coffee_and_bakery"),
-                st_lk,
-                ui_view_state_schema,
-            )
-            assert "for today:" in nxt_txt and st_lk["ui_view_state"]["rewards_travel_mode"] == "WALK"
-        elif mode == "pivot":
-            nxt_txt = _assert_rewards_envelope(
-                ns_lk["assist_rewards"](query_type="nearby_offers", categories="coffee_and_bakery"),
-                st_lk,
-                ui_view_state_schema,
-            )
-            assert "for today:" in nxt_txt and st_lk["ui_view_state"]["rewards_travel_mode"] == "WALK"
-        elif mode == "other_day_part":
-            nxt_txt = _assert_rewards_envelope(
-                ns_lk["assist_rewards"](day_parts="morning", **extra_q), st_lk, ui_view_state_schema
-            )
-            assert "London walk for today:" in nxt_txt and st_lk["ui_view_state"]["rewards_travel_mode"] == "WALK"
-        else:
-            ns_lk["assist_rewards"](location_override="Edinburgh", categories="activities")
-            assert st_lk["rewards_state"]["stage"] == "awaiting_proposed_city"
-            assert st_lk["rewards_state"]["pending_day"] == "" and st_lk["rewards_state"]["pending_travel_mode"] == ""
-
-
 def test_implicit_cafe_itinerary_extend_with_dinner_preserves_existing_cafes(
     struct_fixtures: dict[str, dict[str, Any]],
     ui_view_state_schema: dict[str, Any],
 ) -> None:
-    """Verify F1: extending an implicit food-only cafe walk with add_itinerary_stop preserves both cafes."""
+    """Verify extending a food-only cafe walk with add_itinerary_stop preserves both cafes."""
     london_full_catalog = json.loads(json.dumps(_make_london_full_meal_catalog()))
     london_full_catalog["merchants"].append(
-        {
-            "id": "london-kaffeine",
-            "name": "Kaffeine",
-            "city": "london",
-            "neighbourhood": "Fitzrovia",
-            "address": "66 Great Titchfield Street, London",
-            "postcode": "W1W 7QJ",
-            "lat": 51.5191,
-            "lng": -0.1419,
-            "category": "coffee_and_bakery",
-            "reward_type": "percentage_off",
-            "discount_pct": 12,
-            "offer_title": "breakfast pastries and speciality coffee",
-            "typical_spend_pence": 1200,
-            "fallback_hours_by_day": {
-                "weekday": "07:30-17:00",
-                "saturday": "08:30-17:00",
-                "sunday": "09:00-17:00",
-            },
-            "indoor": True,
-            "short_blurb": "Australian-inspired speciality coffee shop.",
-            "itinerary_slot": "morning",
-        }
+        _make_merchant(
+            "london-kaffeine", "Kaffeine", "london", "coffee_and_bakery", 51.5191, -0.1419,
+            neighbourhood="Fitzrovia", address="66 Great Titchfield Street, London", postcode="W1W 7QJ",
+            reward_type="percentage_off", discount_pct=12, offer_title="breakfast pastries and speciality coffee",
+            typical_spend_pence=1200, hours=("07:30-17:00", "08:30-17:00", "09:00-17:00"), slot="morning",
+        )
     )
-    extra_q: dict[str, str] = {"query_type": "add_itinerary_stop"}
 
     st = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
     ns = _load_synthetic_rewards_ns(st, catalog=london_full_catalog)
@@ -3462,12 +3009,12 @@ def test_implicit_cafe_itinerary_extend_with_dinner_preserves_existing_cafes(
         day_preference="saturday",
     )
     _assert_rewards_envelope(cafe_res, st, ui_view_state_schema)
-    orig_cafes = list(st["rewards_state"]["last_itinerary_stop_ids"])
+    orig_cafes = list(st["rewards_state"]["itinerary"]["stop_ids"])
     assert len(orig_cafes) == 2
-    assert st["rewards_state"]["last_itinerary_day_parts"] == []
-    assert st["rewards_state"]["pending_itinerary_extend"] is True
 
-    din_res = ns["assist_rewards"](categories="dining", day_parts="dinner", **extra_q)
+    din_res = ns["assist_rewards"](
+        query_type="add_itinerary_stop", categories="dining", day_parts="dinner"
+    )
     din_txt = _assert_rewards_envelope(din_res, st, ui_view_state_schema)
     final_ids = st["ui_view_state"]["rewards_merchant_ids"]
     final_roles = [st["ui_view_state"]["rewards_items"][m]["itinerary_role"] for m in final_ids]
@@ -3476,14 +3023,14 @@ def test_implicit_cafe_itinerary_extend_with_dinner_preserves_existing_cafes(
     assert "London walk for Saturday:" in din_txt
 
 
-def test_named_stop_bypasses_gap_prompt_and_consumes_pending_day_and_mode(
+def test_named_stop_addition_and_single_meal_extend(
     struct_fixtures: dict[str, dict[str, Any]],
     ui_view_state_schema: dict[str, Any],
 ) -> None:
-    """Verify F2: named add_itinerary_stop bypasses category prompt and consumes pending Saturday/driving after a gap prompt."""
+    """Verify named and category add_itinerary_stop on lunch/dinner and single-meal itineraries."""
     london_full_catalog = _make_london_full_meal_catalog()
 
-    # 1. Direct named stop with day_parts='afternoon' on lunch/dinner plan resolves the named stop directly
+    # 1. Direct named stop with day_parts='afternoon' on lunch/dinner plan resolves cleanly
     st_direct = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
     ns_direct = _load_synthetic_rewards_ns(st_direct, catalog=london_full_catalog)
     ns_direct["assist_rewards"](
@@ -3498,7 +3045,6 @@ def test_named_stop_bypasses_gap_prompt_and_consumes_pending_day_and_mode(
         day_parts="afternoon",
     )
     direct_txt = _assert_rewards_envelope(direct_res, st_direct, ui_view_state_schema)
-    assert "which category would you like to add" not in direct_txt.lower()
     assert "Prince Charles Cinema" in direct_txt
     assert "london-prince-charles-cinema" in st_direct["ui_view_state"]["rewards_merchant_ids"]
     assert [
@@ -3506,48 +3052,7 @@ def test_named_stop_bypasses_gap_prompt_and_consumes_pending_day_and_mode(
         for m in st_direct["ui_view_state"]["rewards_merchant_ids"]
     ] == ["lunch", "afternoon", "dinner"]
 
-    # 2. Answering a Saturday/driving gap prompt with a named stop alone retains Saturday + driving
-    st_pend = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
-    ns_pend = _load_synthetic_rewards_ns(st_pend, catalog=london_full_catalog)
-    ns_pend["assist_rewards"](
-        query_type="weekend_itinerary",
-        categories="dining",
-        location_override="London",
-        day_parts="lunch,dinner",
-    )
-    gap_prompt = ns_pend["assist_rewards"](
-        query_type="add_itinerary_stop",
-        day_parts="afternoon",
-        day_preference="saturday",
-        travel_mode="driving",
-    )
-    assert "which category would you like to add between lunch and dinner" in gap_prompt["agent_action"].lower()
-    assert st_pend["rewards_state"]["pending_day"] == "saturday"
-    assert st_pend["rewards_state"]["pending_travel_mode"] == "driving"
-
-    named_ans = ns_pend["assist_rewards"](
-        query_type="add_itinerary_stop",
-        merchant_name="Prince Charles Cinema",
-    )
-    named_txt = _assert_rewards_envelope(named_ans, st_pend, ui_view_state_schema)
-    assert "London walk for Saturday:" in named_txt
-    assert "drive from Soho, London" in named_txt
-    assert "Prince Charles Cinema" in named_txt
-    assert "london-prince-charles-cinema" in st_pend["ui_view_state"]["rewards_merchant_ids"]
-    assert [
-        st_pend["ui_view_state"]["rewards_items"][m]["itinerary_role"]
-        for m in st_pend["ui_view_state"]["rewards_merchant_ids"]
-    ] == ["lunch", "afternoon", "dinner"]
-
-
-def test_single_meal_extend_adds_named_or_category_stop_and_avoids_city_wide_overclaim(
-    struct_fixtures: dict[str, dict[str, Any]],
-    ui_view_state_schema: dict[str, Any],
-) -> None:
-    """Verify F12 (single-meal extend adds named/category stop) and F13 (single-role plan does not overclaim city scarcity)."""
-    london_full_catalog = _make_london_full_meal_catalog()
-
-    # F12a: Saturday London dining lunch -> add_itinerary_stop(merchant_name='Prince Charles Cinema') keeps original lunch + adds cinema
+    # 2. Single-meal Saturday lunch -> add_itinerary_stop(merchant_name=...) keeps original lunch + adds cinema
     st_named = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
     ns_named = _load_synthetic_rewards_ns(st_named, catalog=london_full_catalog)
     lunch_res = ns_named["assist_rewards"](
@@ -3557,15 +3062,9 @@ def test_single_meal_extend_adds_named_or_category_stop_and_avoids_city_wide_ove
         day_preference="saturday",
         day_parts="lunch",
     )
-    lunch_txt = _assert_rewards_envelope(lunch_res, st_named, ui_view_state_schema)
+    _assert_rewards_envelope(lunch_res, st_named, ui_view_state_schema)
     orig_lunch_ids = list(st_named["ui_view_state"]["rewards_merchant_ids"])
     assert len(orig_lunch_ids) == 1
-    assert "Only 1 matching stop is open" not in lunch_txt
-    assert (
-        "Your plan has 1 stop for Saturday; would you like to add another category to extend your walk?"
-        in lunch_txt
-    )
-    assert st_named["rewards_state"]["pending_itinerary_extend"] is True
 
     add_named = ns_named["assist_rewards"](
         query_type="add_itinerary_stop",
@@ -3578,7 +3077,7 @@ def test_single_meal_extend_adds_named_or_category_stop_and_avoids_city_wide_ove
     assert len(final_named_ids) == 2
     assert "Prince Charles Cinema" in add_named_txt
 
-    # F12b: Same single-meal extend answered with category-only ('activities') via add_itinerary_stop
+    # 3. Single-meal extend with category-only ('activities') via add_itinerary_stop
     st_cat = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
     ns_cat = _load_synthetic_rewards_ns(st_cat, catalog=london_full_catalog)
     ns_cat["assist_rewards"](
@@ -3592,13 +3091,12 @@ def test_single_meal_extend_adds_named_or_category_stop_and_avoids_city_wide_ove
     add_cat = ns_cat["assist_rewards"](query_type="add_itinerary_stop", categories="activities")
     _assert_rewards_envelope(add_cat, st_cat, ui_view_state_schema)
     final_cat_ids = st_cat["ui_view_state"]["rewards_merchant_ids"]
-    assert orig_cat_lunch in final_cat_ids
-    assert len(final_cat_ids) == 2
-    added_ids = [mid for mid in final_cat_ids if mid != orig_cat_lunch]
+    assert orig_cat_lunch in final_cat_ids and len(final_cat_ids) == 2
     cat_by_id = {m["id"]: m["category"] for m in london_full_catalog["merchants"]}
+    added_ids = [mid for mid in final_cat_ids if mid != orig_cat_lunch]
     assert cat_by_id[added_ids[0]] == "activities"
 
-    # F13: London Saturday categories='all', day_parts='dinner' has multiple open city venues -> never claim 'Only 1 participating stop is open'
+    # 4. London Saturday categories='all', day_parts='dinner' has 1 stop and never claims city scarcity
     st_din = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
     ns_din = _load_synthetic_rewards_ns(st_din, catalog=london_full_catalog)
     din_only = ns_din["assist_rewards"](
@@ -3610,9 +3108,112 @@ def test_single_meal_extend_adds_named_or_category_stop_and_avoids_city_wide_ove
     )
     din_txt = _assert_rewards_envelope(din_only, st_din, ui_view_state_schema)
     assert len(st_din["ui_view_state"]["rewards_merchant_ids"]) == 1
-    assert "Only 1 participating stop is open" not in din_txt
-    assert "Your plan has 1 stop for Saturday" in din_txt
-    assert st_din["rewards_state"]["pending_itinerary_extend"] is False
+    assert "Only 1 participating stop is listed" not in din_txt
+
+    # 5. Adding noon-opening Prince Charles Cinema to a dinner-only walk picks afternoon (never drops it on late_morning)
+    st_noon = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_noon = _load_synthetic_rewards_ns(st_noon, catalog=london_full_catalog)
+    ns_noon["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="dining",
+        location_override="London",
+        day_parts="dinner",
+    )
+    noon_add = ns_noon["assist_rewards"](
+        query_type="add_itinerary_stop",
+        merchant_name="Prince Charles Cinema",
+    )
+    noon_txt = _assert_rewards_envelope(noon_add, st_noon, ui_view_state_schema)
+    assert "Prince Charles Cinema" in noon_txt
+    assert "london-prince-charles-cinema" in st_noon["ui_view_state"]["rewards_merchant_ids"]
+    assert [
+        st_noon["ui_view_state"]["rewards_items"][mid]["itinerary_role"]
+        for mid in st_noon["ui_view_state"]["rewards_merchant_ids"]
+    ] == ["afternoon", "dinner"]
+
+    # Adding a non-food cinema explicitly into dinner-only slots fails honestly without overwriting the walk
+    bad_slot_add = ns_noon["assist_rewards"](
+        query_type="add_itinerary_stop",
+        merchant_name="Prince Charles Cinema",
+        day_parts="dinner",
+    )
+    assert "already on your walking itinerary" in bad_slot_add["agent_action"]
+
+    # Adding a noon-opening venue explicitly into a morning-only slot fails honestly without mutating state
+    st_incompat = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_incompat = _load_synthetic_rewards_ns(st_incompat, catalog=london_full_catalog)
+    ns_incompat["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="coffee_and_bakery",
+        location_override="London",
+        day_parts="morning",
+    )
+    prior_ids = list(st_incompat["rewards_state"]["itinerary"]["stop_ids"])
+    incompat_res = ns_incompat["assist_rewards"](
+        query_type="add_itinerary_stop",
+        merchant_name="Prince Charles Cinema",
+        day_parts="morning",
+    )
+    assert "couldn't add Prince Charles Cinema" in incompat_res["agent_action"]
+    assert st_incompat["rewards_state"]["itinerary"]["stop_ids"] == prior_ids
+    assert st_incompat["rewards_state"]["selected_categories"] == ["coffee_and_bakery"]
+
+    # Category-only add_itinerary_stop(categories='activities') onto Monday dinner picks afternoon (not late_morning)
+    st_cat_noon = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_cat_noon = _load_synthetic_rewards_ns(st_cat_noon, catalog=london_full_catalog)
+    ns_cat_noon["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="dining",
+        location_override="London",
+        day_parts="dinner",
+    )
+    cat_noon_res = ns_cat_noon["assist_rewards"](
+        query_type="add_itinerary_stop", categories="activities"
+    )
+    cat_noon_txt = _assert_rewards_envelope(cat_noon_res, st_cat_noon, ui_view_state_schema)
+    assert "Prince Charles Cinema" in cat_noon_txt
+    assert "london-prince-charles-cinema" in st_cat_noon["ui_view_state"]["rewards_merchant_ids"]
+    assert [
+        st_cat_noon["ui_view_state"]["rewards_items"][mid]["itinerary_role"]
+        for mid in st_cat_noon["ui_view_state"]["rewards_merchant_ids"]
+    ] == ["afternoon", "dinner"]
+
+    # Named add onto a duplicate single meal role rejects honestly rather than replacing the locked stop
+    st_dup_role = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_dup_role = _load_synthetic_rewards_ns(st_dup_role, catalog=london_full_catalog)
+    ns_dup_role["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="coffee_and_bakery",
+        location_override="London",
+        day_parts="lunch",
+    )
+    prior_cafe_ids = list(st_dup_role["rewards_state"]["itinerary"]["stop_ids"])
+    dup_role_res = ns_dup_role["assist_rewards"](
+        query_type="add_itinerary_stop",
+        merchant_name="Koya Soho",
+        day_parts="lunch",
+    )
+    assert "couldn't add Koya Soho" in dup_role_res["agent_action"]
+    assert st_dup_role["rewards_state"]["itinerary"]["stop_ids"] == prior_cafe_ids
+    assert st_dup_role["rewards_state"]["selected_categories"] == ["coffee_and_bakery"]
+
+    # 6. Empty replacement clears prior active itinerary cleanly (no stale walk resurrection on later add)
+    st_empty = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_empty = _load_synthetic_rewards_ns(st_empty, catalog=london_full_catalog)
+    ns_empty["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="dining",
+        location_override="London",
+        day_parts="lunch,dinner",
+    )
+    assert len(st_empty["rewards_state"]["itinerary"]["stop_ids"]) == 2
+    ns_empty["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="activities",
+        location_override="London",
+        day_parts="dinner",
+    )
+    assert st_empty["rewards_state"]["itinerary"] == {}
 
 
 def test_active_stop_priority_cross_day_origin_change_and_explicit_replacement(
@@ -3622,7 +3223,7 @@ def test_active_stop_priority_cross_day_origin_change_and_explicit_replacement(
     """Verify locked stop priority, cross-day/origin-change/revocation role reset, and multi-slot merge/replace."""
     london_full_catalog = _make_london_full_meal_catalog()
 
-    # Active itinerary stop IDs are not diluted by earlier overview_ids
+    # Active itinerary stop IDs are not diluted by earlier overview stop_ids
     st_prio = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
     ns_prio = _load_synthetic_rewards_ns(st_prio, catalog=london_full_catalog)
     ns_prio["assist_rewards"](query_type="nearby_offers", categories="dining", location_override="London")
@@ -3630,8 +3231,14 @@ def test_active_stop_priority_cross_day_origin_change_and_explicit_replacement(
         {
             "stage": "itinerary_shown",
             "selected_categories": ["dining", "activities"],
-            "last_itinerary_roles": ["lunch", "afternoon"],
-            "last_itinerary_stop_ids": ["london-dishoom-carnaby", "london-prince-charles-cinema"],
+            "itinerary": {
+                "day_key": "weekday",
+                "day_pref": "today",
+                "travel_mode": "",
+                "categories": ["dining", "activities"],
+                "roles": ["lunch", "afternoon"],
+                "stop_ids": ["london-dishoom-carnaby", "london-prince-charles-cinema"],
+            },
         }
     )
     ns_prio["assist_rewards"](query_type="add_itinerary_stop", day_parts="dinner")
@@ -3700,7 +3307,7 @@ def test_monday_through_sunday_today_resolution_matrix(
             ui_view_state_schema,
         )
         assert f"London walk for {exp_lbl}:" in day_txt, (cur_d, day_txt)
-        assert st_day["rewards_state"]["confirmed_day_key"] == exp_key
+        assert st_day["rewards_state"]["itinerary"]["day_key"] == exp_key
         assert st_day["ui_view_state"]["rewards_weather"]["date_label"] == exp_weather_lbl
 
     # Explicit 'weekend' on a weekday targets Saturday
@@ -3718,282 +3325,48 @@ def test_monday_through_sunday_today_resolution_matrix(
 
 def _make_london_multi_stop_catalog() -> dict[str, Any]:
     """Return a self-contained London catalogue fixture with all 7 categories for multi-stop tests."""
-    return {
-        "catalog_mode": "sample_demo",
-        "cities": {
-            "manchester": {
-                "display_name": "Manchester",
-                "area_label": "Northern Quarter, Manchester",
-                "center_lat": 53.4824,
-                "center_lng": -2.2356,
-                "default_for_personas": ["chloe"],
-            },
-            "london": {
-                "display_name": "London",
-                "area_label": "Soho, London",
-                "center_lat": 51.5128,
-                "center_lng": -0.1322,
-                "default_for_personas": ["tom", "david"],
-            },
+    base = _make_london_full_meal_catalog()
+    london_base = [m for m in base["merchants"] if m["city"] == "london"]
+    london_extra = [
+        _make_merchant(
+            "london-lina-stores-soho", "Lina Stores Delicatessen", "london", "food_markets", 51.5124, -0.1343,
+            neighbourhood="Soho", address="18 Brewer Street, London", postcode="W1F 0SH",
+            reward_type="percentage_off", offer_title="fresh pasta and Italian deli items",
+            typical_spend_pence=2400, hours=("09:30-19:30", "09:30-19:30", "10:00-18:00"), slot="late_morning",
+        ),
+        _make_merchant(
+            "london-neals-yard-dairy", "Neal's Yard Dairy", "london", "food_markets", 51.5141, -0.1265,
+            neighbourhood="Covent Garden", address="17 Shorts Gardens, London", postcode="WC2H 9AT",
+            reward_type="percentage_off", offer_title="British farmhouse cheeses",
+            typical_spend_pence=2200, hours=("10:00-18:30", "10:00-18:30", "11:00-17:00"), slot="late_morning",
+        ),
+        _make_merchant(
+            "london-goode-flowers", "Goode Flowers", "london", "florists", 51.5189, -0.1350,
+            neighbourhood="Fitzrovia", address="28 Charlotte Street, London", postcode="W1T 2NF",
+            reward_type="percentage_off", discount_pct=15, offer_title="fresh bouquets",
+            typical_spend_pence=3200, hours=("09:30-17:00", "10:00-17:00", "closed"), slot="late_morning",
+        ),
+        _make_merchant(
+            "london-gays-the-word", "Gay's The Word", "london", "shops", 51.5254, -0.1251,
+            neighbourhood="Bloomsbury", address="66 Marchmont Street, London", postcode="WC1N 1AB",
+            reward_type="fixed_off", discount_pence=500, min_spend_pence=2500,
+            offer_title="independent books and zines", typical_spend_pence=2800,
+            hours=("10:00-18:00", "10:00-18:00", "14:00-18:00"), slot="late_morning",
+        ),
+        _make_merchant(
+            "london-soho-recovery", "Berwick Street Sauna & Breath", "london", "wellness", 51.5137, -0.1348,
+            neighbourhood="Soho", address="41 Berwick Street, London", postcode="W1F 8RZ",
+            reward_type="cashback", discount_pct=15, offer_title="sauna and guided breathwork",
+            typical_spend_pence=3200, hours=("07:30-21:00", "08:30-19:00", "09:30-18:00"), slot="afternoon",
+        ),
+    ]
+    return _make_catalog(
+        london_base + london_extra,
+        cities={
+            "manchester": dict(_STANDARD_CITIES["manchester"]),
+            "london": _make_city("London", "Soho, London", 51.5128, -0.1322, ["tom", "david"]),
         },
-        "merchants": [
-            {
-                "id": "london-koya-soho",
-                "name": "Koya Soho",
-                "city": "london",
-                "neighbourhood": "Soho",
-                "address": "50 Frith Street, London",
-                "postcode": "W1D 4SQ",
-                "lat": 51.5136,
-                "lng": -0.1317,
-                "category": "dining",
-                "reward_type": "fixed_off",
-                "discount_pence": 500,
-                "min_spend_pence": 2500,
-                "offer_title": "handmade udon and small plates",
-                "typical_spend_pence": 2800,
-                "fallback_hours_by_day": {
-                    "weekday": "12:00-22:30",
-                    "saturday": "12:00-22:30",
-                    "sunday": "12:00-21:30",
-                },
-                "indoor": True,
-                "short_blurb": "Handmade udon bar.",
-                "itinerary_slot": "lunch",
-            },
-            {
-                "id": "london-barrafina-soho",
-                "name": "Barrafina Dean Street",
-                "city": "london",
-                "neighbourhood": "Soho",
-                "address": "26-27 Dean Street, London",
-                "postcode": "W1D 3LL",
-                "lat": 51.5141,
-                "lng": -0.1326,
-                "category": "dining",
-                "reward_type": "cashback",
-                "discount_pct": 10,
-                "offer_title": "counter tapas and seasonal plates",
-                "typical_spend_pence": 4500,
-                "fallback_hours_by_day": {
-                    "weekday": "12:00-15:00, 17:00-22:30",
-                    "saturday": "12:00-22:30",
-                    "sunday": "12:00-21:30",
-                },
-                "indoor": True,
-                "short_blurb": "Marble-counter tapas bar.",
-                "itinerary_slot": "lunch",
-            },
-            {
-                "id": "london-dishoom-carnaby",
-                "name": "Dishoom Carnaby",
-                "city": "london",
-                "neighbourhood": "Soho",
-                "address": "22 Kingly Street, London",
-                "postcode": "W1B 5QP",
-                "lat": 51.5130,
-                "lng": -0.1396,
-                "category": "dining",
-                "reward_type": "percentage_off",
-                "discount_pct": 15,
-                "offer_title": "Bombay cafe dishes",
-                "typical_spend_pence": 3400,
-                "fallback_hours_by_day": {
-                    "weekday": "08:00-23:00",
-                    "saturday": "09:00-23:00",
-                    "sunday": "09:00-22:00",
-                },
-                "indoor": True,
-                "short_blurb": "Bombay-inspired cafe.",
-                "itinerary_slot": "lunch",
-            },
-            {
-                "id": "london-lina-stores-soho",
-                "name": "Lina Stores Delicatessen",
-                "city": "london",
-                "neighbourhood": "Soho",
-                "address": "18 Brewer Street, London",
-                "postcode": "W1F 0SH",
-                "lat": 51.5124,
-                "lng": -0.1343,
-                "category": "food_markets",
-                "reward_type": "percentage_off",
-                "discount_pct": 10,
-                "offer_title": "fresh pasta and Italian deli items",
-                "typical_spend_pence": 2400,
-                "fallback_hours_by_day": {
-                    "weekday": "09:30-19:30",
-                    "saturday": "09:30-19:30",
-                    "sunday": "10:00-18:00",
-                },
-                "indoor": True,
-                "short_blurb": "Historic Soho delicatessen.",
-                "itinerary_slot": "late_morning",
-            },
-            {
-                "id": "london-neals-yard-dairy",
-                "name": "Neal's Yard Dairy",
-                "city": "london",
-                "neighbourhood": "Covent Garden",
-                "address": "17 Shorts Gardens, London",
-                "postcode": "WC2H 9AT",
-                "lat": 51.5141,
-                "lng": -0.1265,
-                "category": "food_markets",
-                "reward_type": "percentage_off",
-                "discount_pct": 10,
-                "offer_title": "British farmhouse cheeses",
-                "typical_spend_pence": 2200,
-                "fallback_hours_by_day": {
-                    "weekday": "10:00-18:30",
-                    "saturday": "10:00-18:30",
-                    "sunday": "11:00-17:00",
-                },
-                "indoor": True,
-                "short_blurb": "Artisan British cheese shop.",
-                "itinerary_slot": "late_morning",
-            },
-            {
-                "id": "london-algerian-coffee-stores",
-                "name": "Algerian Coffee Stores",
-                "city": "london",
-                "neighbourhood": "Soho",
-                "address": "52 Old Compton Street, London",
-                "postcode": "W1D 4QE",
-                "lat": 51.5130,
-                "lng": -0.1322,
-                "category": "coffee_and_bakery",
-                "reward_type": "percentage_off",
-                "discount_pct": 15,
-                "offer_title": "coffee beans and espresso",
-                "typical_spend_pence": 1500,
-                "fallback_hours_by_day": {
-                    "weekday": "09:00-19:00",
-                    "saturday": "09:00-19:00",
-                    "sunday": "10:00-18:00",
-                },
-                "indoor": True,
-                "short_blurb": "Historic Soho coffee merchant.",
-                "itinerary_slot": "morning",
-            },
-            {
-                "id": "london-goode-flowers",
-                "name": "Goode Flowers",
-                "city": "london",
-                "neighbourhood": "Fitzrovia",
-                "address": "28 Charlotte Street, London",
-                "postcode": "W1T 2NF",
-                "lat": 51.5189,
-                "lng": -0.1350,
-                "category": "florists",
-                "reward_type": "percentage_off",
-                "discount_pct": 15,
-                "offer_title": "fresh bouquets",
-                "typical_spend_pence": 3200,
-                "fallback_hours_by_day": {
-                    "weekday": "09:30-17:00",
-                    "saturday": "10:00-17:00",
-                    "sunday": "closed",
-                },
-                "indoor": True,
-                "short_blurb": "Independent Charlotte Street florist.",
-                "itinerary_slot": "late_morning",
-            },
-            {
-                "id": "london-soho-books",
-                "name": "Soho Independent Books",
-                "city": "london",
-                "neighbourhood": "Soho",
-                "address": "18 Berwick Street, London",
-                "postcode": "W1F 0PU",
-                "lat": 51.5142,
-                "lng": -0.1355,
-                "category": "shops",
-                "reward_type": "percentage_off",
-                "discount_pct": 15,
-                "offer_title": "independent books",
-                "typical_spend_pence": 2200,
-                "fallback_hours_by_day": {
-                    "weekday": "10:00-18:00",
-                    "saturday": "10:00-18:00",
-                    "sunday": "11:00-17:00",
-                },
-                "indoor": True,
-                "short_blurb": "Independent Soho bookshop.",
-                "itinerary_slot": "late_morning",
-            },
-            {
-                "id": "london-gays-the-word",
-                "name": "Gay's The Word",
-                "city": "london",
-                "neighbourhood": "Bloomsbury",
-                "address": "66 Marchmont Street, London",
-                "postcode": "WC1N 1AB",
-                "lat": 51.5254,
-                "lng": -0.1251,
-                "category": "shops",
-                "reward_type": "fixed_off",
-                "discount_pence": 500,
-                "min_spend_pence": 2500,
-                "offer_title": "independent books and zines",
-                "typical_spend_pence": 2800,
-                "fallback_hours_by_day": {
-                    "weekday": "10:00-18:00",
-                    "saturday": "10:00-18:00",
-                    "sunday": "14:00-18:00",
-                },
-                "indoor": True,
-                "short_blurb": "Historic Bloomsbury bookshop.",
-                "itinerary_slot": "late_morning",
-            },
-            {
-                "id": "london-soho-recovery",
-                "name": "Berwick Street Sauna & Breath",
-                "city": "london",
-                "neighbourhood": "Soho",
-                "address": "41 Berwick Street, London",
-                "postcode": "W1F 8RZ",
-                "lat": 51.5137,
-                "lng": -0.1348,
-                "category": "wellness",
-                "reward_type": "cashback",
-                "discount_pct": 15,
-                "offer_title": "sauna and guided breathwork",
-                "typical_spend_pence": 3200,
-                "fallback_hours_by_day": {
-                    "weekday": "07:30-21:00",
-                    "saturday": "08:30-19:00",
-                    "sunday": "09:30-18:00",
-                },
-                "indoor": True,
-                "short_blurb": "Contrast therapy studio.",
-                "itinerary_slot": "afternoon",
-            },
-            {
-                "id": "london-prince-charles-cinema",
-                "name": "Prince Charles Cinema",
-                "city": "london",
-                "neighbourhood": "Soho",
-                "address": "7 Leicester Place, London",
-                "postcode": "WC2H 7BY",
-                "lat": 51.5115,
-                "lng": -0.1302,
-                "category": "activities",
-                "reward_type": "two_for_one",
-                "estimated_saving_pence": 1400,
-                "offer_title": "repertory film screenings",
-                "typical_spend_pence": 2800,
-                "fallback_hours_by_day": {
-                    "weekday": "12:00-23:00",
-                    "saturday": "11:30-23:00",
-                    "sunday": "11:30-22:30",
-                },
-                "indoor": True,
-                "short_blurb": "Independent West End cinema.",
-                "itinerary_slot": "afternoon",
-            },
-        ],
-    }
+    )
 
 
 def test_multi_stop_between_meals_and_additive_expansion(
@@ -4087,14 +3460,14 @@ def test_multi_stop_between_meals_and_additive_expansion(
     ] == ["lunch", "afternoon", "dinner"]
 
 
-def test_stop_count_explicit_filter_preservation_and_route_retry(
+def test_stop_count_explicit_filter_preservation(
     struct_fixtures: dict[str, dict[str, Any]],
     ui_view_state_schema: dict[str, Any],
 ) -> None:
-    """Verify explicit filters across Stage 1, stop_count caps, upsell suppression, and non-broadening retries."""
+    """Verify explicit filters across Stage 1 and stop_count caps without unwanted broadening or sparse claims."""
     catalog = _make_london_multi_stop_catalog()
 
-    # Stage 1 pending_categories ('dining,shops') + stop_count='4' is never broadened with activities
+    # Stage 1 pending categories ('dining,shops') + stop_count='4' is never broadened with activities
     st_p = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
     ns_p = _load_synthetic_rewards_ns(st_p, catalog=catalog)
     ns_p["assist_rewards"](
@@ -4113,7 +3486,7 @@ def test_stop_count_explicit_filter_preservation_and_route_retry(
         for mid in st_p["ui_view_state"]["rewards_merchant_ids"]
     ] == ["lunch", "afternoon", "afternoon", "dinner"]
 
-    # stop_count='2' caps lunch+dinner at 2 meals (no cinema-as-lunch, no upsell); 'all'+stop_count='2' omits sparse claim
+    # stop_count='2' caps lunch+dinner at 2 meals (no cinema-as-lunch); 'all'+stop_count='2' omits sparse claim
     st_cap2 = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
     ns_cap2 = _load_synthetic_rewards_ns(st_cap2, catalog=catalog)
     cap2_res = ns_cap2["assist_rewards"](
@@ -4123,13 +3496,12 @@ def test_stop_count_explicit_filter_preservation_and_route_retry(
         day_parts="lunch,dinner",
         stop_count="2",
     )
-    cap2_txt = _assert_rewards_envelope(cap2_res, st_cap2, ui_view_state_schema)
+    _assert_rewards_envelope(cap2_res, st_cap2, ui_view_state_schema)
     cap2_ids = st_cap2["ui_view_state"]["rewards_merchant_ids"]
     assert [
         st_cap2["ui_view_state"]["rewards_items"][mid]["itinerary_role"] for mid in cap2_ids
     ] == ["lunch", "dinner"]
     assert "london-prince-charles-cinema" not in cap2_ids
-    assert "Would you like to add a stop between lunch and dinner" not in cap2_txt
 
     st_all2 = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
     ns_all2 = _load_synthetic_rewards_ns(st_all2, catalog=catalog)
@@ -4146,10 +3518,10 @@ def test_stop_count_explicit_filter_preservation_and_route_retry(
     assert len(st_all2["ui_view_state"]["rewards_merchant_ids"]) == 2
     assert "Only 2 participating stops are listed" not in all2_txt
 
-    # Satisfied stop_count='3' on dining+wellness (morning, lunch, dinner) suppresses between-meal upsell
+    # Satisfied stop_count='3' on dining+wellness schedules morning, lunch, dinner cleanly
     st_sat3 = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
     ns_sat3 = _load_synthetic_rewards_ns(st_sat3, catalog=catalog)
-    sat3_txt = _assert_rewards_envelope(
+    _assert_rewards_envelope(
         ns_sat3["assist_rewards"](
             query_type="weekend_itinerary",
             categories="dining,wellness",
@@ -4164,41 +3536,6 @@ def test_stop_count_explicit_filter_preservation_and_route_retry(
         st_sat3["ui_view_state"]["rewards_items"][mid]["itinerary_role"]
         for mid in st_sat3["ui_view_state"]["rewards_merchant_ids"]
     ] == ["morning", "lunch", "dinner"]
-    assert "Would you like to add a stop between lunch and dinner" not in sat3_txt
-
-    # Incomplete-route retry retains stop_count, keeps exact categories without broadening, and keeps saved stops
-    base_fake = _load_fake_maps_with_catalog(catalog)
-    for cats_arg, stop_arg, exp_cats, exp_roles in (
-        ("dining,activities", "2", {"dining", "activities"}, ["lunch", "dinner"]),
-        ("dining,shops", "4", {"dining", "shops"}, ["lunch", "afternoon", "afternoon", "dinner"]),
-        ("dining", "4", {"dining"}, ["lunch", "dinner"]),
-    ):
-        dropped = {"count": 0}
-
-        def _drop_first_two_routes(op: str, inp: dict[str, Any], state_ref: dict[str, int] = dropped) -> Any:
-            if op == "compute_routes" and state_ref["count"] < 2:
-                state_ref["count"] += 1
-                return None
-            return base_fake(op, inp)
-
-        st_r = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
-        ns_r = _load_synthetic_rewards_ns(st_r, maps_handler=_drop_first_two_routes, catalog=catalog)
-        ns_r["assist_rewards"](
-            query_type="weekend_itinerary",
-            categories=cats_arg,
-            location_override="London",
-            day_parts="lunch,dinner",
-            stop_count=stop_arg,
-        )
-        assert st_r["rewards_state"]["pending_itinerary_retry"] is True
-        first_ids = list(st_r["ui_view_state"]["rewards_merchant_ids"])
-        retry_res = ns_r["assist_rewards"](query_type="weekend_itinerary")
-        _assert_rewards_envelope(retry_res, st_r, ui_view_state_schema)
-        assert set(st_r["ui_view_state"]["rewards_categories"]) == exp_cats
-        assert st_r["ui_view_state"]["rewards_merchant_ids"] == first_ids
-        assert [
-            st_r["ui_view_state"]["rewards_items"][mid]["itinerary_role"] for mid in first_ids
-        ] == exp_roles
 
 
 def test_unsupported_meal_roles_and_filler_pruning_honesty(
@@ -4208,10 +3545,10 @@ def test_unsupported_meal_roles_and_filler_pruning_honesty(
     """Verify unsupported meal slots and afternoon fillers never mislabel non-food venues or stack food/workouts."""
     catalog = _make_london_multi_stop_catalog()
 
-    # Dining-only repeated afternoon drops both unsupported fillers and keeps upsell
+    # Dining-only repeated afternoon drops both unsupported fillers cleanly
     st_do = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
     ns_do = _load_synthetic_rewards_ns(st_do, catalog=catalog)
-    do_txt = _assert_rewards_envelope(
+    _assert_rewards_envelope(
         ns_do["assist_rewards"](
             query_type="weekend_itinerary",
             categories="dining",
@@ -4225,9 +3562,8 @@ def test_unsupported_meal_roles_and_filler_pruning_honesty(
         st_do["ui_view_state"]["rewards_items"][mid]["itinerary_role"]
         for mid in st_do["ui_view_state"]["rewards_merchant_ids"]
     ] == ["lunch", "dinner"]
-    assert "between lunch and dinner" in do_txt
 
-    # Non-food categories with lunch+dinner never label cinema as Lunch and save pending_stop_count
+    # Non-food categories with lunch+dinner never label cinema as Lunch and save pending['stop_count']
     st_nf = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
     ns_nf = _load_synthetic_rewards_ns(st_nf, catalog=catalog)
     nf_res = ns_nf["assist_rewards"](
@@ -4239,7 +3575,7 @@ def test_unsupported_meal_roles_and_filler_pruning_honesty(
     )
     assert "no matching venues open for lunch or dinner" in nf_res["agent_action"].lower()
     assert st_nf["ui_view_state"]["rewards_merchant_ids"] == []
-    assert st_nf["rewards_state"]["pending_stop_count"] == 4
+    assert st_nf["rewards_state"]["pending"]["stop_count"] == 4
 
     # Single open food venue (Koya Soho) + activities with lunch+dinner keeps only Dinner and notes missing lunch
     one_food_cat = {
@@ -4339,76 +3675,25 @@ def test_browse_preserves_itinerary_add_stop_locks_existing_and_caps_walkable_di
     catalog = _make_london_multi_stop_catalog()
     catalog["merchants"].extend(
         [
-            {
-                "id": "london-kaffeine",
-                "name": "Kaffeine",
-                "city": "london",
-                "neighbourhood": "Fitzrovia",
-                "address": "66 Great Titchfield Street, London",
-                "postcode": "W1W 7QJ",
-                "lat": 51.5185,
-                "lng": -0.1403,
-                "category": "coffee_and_bakery",
-                "reward_type": "percentage_off",
-                "discount_pct": 15,
-                "offer_title": "breakfast pastries and speciality coffee",
-                "typical_spend_pence": 1400,
-                "fallback_hours_by_day": {
-                    "weekday": "07:30-17:00",
-                    "saturday": "08:30-17:00",
-                    "sunday": "09:00-17:00",
-                },
-                "indoor": True,
-                "short_blurb": "Independent Fitzrovia breakfast cafe.",
-                "itinerary_slot": "morning",
-            },
-            {
-                "id": "london-the-common-press",
-                "name": "The Common Press",
-                "city": "london",
-                "neighbourhood": "Shoreditch",
-                "address": "118 Bethnal Green Road, London",
-                "postcode": "E2 6DG",
-                "lat": 51.5250,
-                "lng": -0.0712,
-                "category": "shops",
-                "reward_type": "percentage_off",
-                "discount_pct": 15,
-                "offer_title": "independent books and gifts",
-                "typical_spend_pence": 2000,
-                "fallback_hours_by_day": {
-                    "weekday": "10:00-18:00",
-                    "saturday": "10:00-18:00",
-                    "sunday": "11:00-17:00",
-                },
-                "indoor": True,
-                "short_blurb": "East London community bookshop.",
-                "itinerary_slot": "late_morning",
-            },
-            {
-                "id": "london-conservatory-archives",
-                "name": "Conservatory Archives",
-                "city": "london",
-                "neighbourhood": "Hackney Road",
-                "address": "493 Hackney Road, London",
-                "postcode": "E2 9ED",
-                "lat": 51.5325,
-                "lng": -0.0587,
-                "category": "florists",
-                "reward_type": "free_perk",
-                "reward_badge": "Free plant pot",
-                "estimated_saving_pence": 700,
-                "offer_title": "with any indoor botanical purchase",
-                "typical_spend_pence": 2800,
-                "fallback_hours_by_day": {
-                    "weekday": "10:00-18:00",
-                    "saturday": "10:00-18:00",
-                    "sunday": "11:00-17:00",
-                },
-                "indoor": True,
-                "short_blurb": "Hackney Road botanical studio.",
-                "itinerary_slot": "late_morning",
-            },
+            _make_merchant(
+                "london-kaffeine", "Kaffeine", "london", "coffee_and_bakery", 51.5185, -0.1403,
+                neighbourhood="Fitzrovia", address="66 Great Titchfield Street, London", postcode="W1W 7QJ",
+                reward_type="percentage_off", discount_pct=15, offer_title="breakfast pastries and speciality coffee",
+                typical_spend_pence=1400, hours=("07:30-17:00", "08:30-17:00", "09:00-17:00"), slot="morning",
+            ),
+            _make_merchant(
+                "london-the-common-press", "The Common Press", "london", "shops", 51.5250, -0.0712,
+                neighbourhood="Shoreditch", address="118 Bethnal Green Road, London", postcode="E2 6DG",
+                reward_type="percentage_off", discount_pct=15, offer_title="independent books and gifts",
+                typical_spend_pence=2000, hours=("10:00-18:00", "10:00-18:00", "11:00-17:00"), slot="late_morning",
+            ),
+            _make_merchant(
+                "london-conservatory-archives", "Conservatory Archives", "london", "florists", 51.5325, -0.0587,
+                neighbourhood="Hackney Road", address="493 Hackney Road, London", postcode="E2 9ED",
+                reward_type="free_perk", reward_badge="Free plant pot", estimated_saving_pence=700,
+                offer_title="with any indoor botanical purchase", typical_spend_pence=2800,
+                hours=("10:00-18:00", "10:00-18:00", "11:00-17:00"), slot="late_morning",
+            ),
         ]
     )
 
@@ -4443,7 +3728,7 @@ def test_browse_preserves_itinerary_add_stop_locks_existing_and_caps_walkable_di
         browse_ids = st["ui_view_state"]["rewards_merchant_ids"]
         assert "london-the-common-press" not in browse_ids
         assert "london-conservatory-archives" not in browse_ids
-        assert st["rewards_state"]["last_itinerary_stop_ids"] == base_ids
+        assert st["rewards_state"]["itinerary"]["stop_ids"] == base_ids
         assert "add one to your walk" in browse_txt
 
         # Turn 4: "Add one more nearby stop to our trip" locks all 3 original stops and adds 1 nearby gift stop
@@ -4495,6 +3780,11 @@ def test_browse_preserves_itinerary_add_stop_locks_existing_and_caps_walkable_di
     full_res = ns_n["assist_rewards"](query_type="add_itinerary_stop")
     assert "already has 4 stops" in full_res["agent_action"]
 
+    full_named_res = ns_n["assist_rewards"](
+        query_type="add_itinerary_stop", merchant_name="Prince Charles Cinema"
+    )
+    assert "already has 4 stops" in full_named_res["agent_action"]
+
     # "Gay's The Word" matches Google Maps title without extra "Bookshop" token
     gays_merchant = next(m for m in catalog["merchants"] if m["id"] == "london-gays-the-word")
     verified = ns_n["_verify_place_match"](
@@ -4526,199 +3816,63 @@ def test_browse_preserves_itinerary_add_stop_locks_existing_and_caps_walkable_di
 _RAW_24H_RE = re.compile(r"\b\d{2}:\d{2}\b")
 
 
-def _build_single_city_catalog(
-    city_slug: str,
-    display_name: str,
-    area_label: str,
-    lat: float,
-    lng: float,
-    merchants: list[dict[str, Any]],
-    *,
-    catalog_mode: str = "partner_pilot",
-) -> dict[str, Any]:
-    """Build a compact synthetic single-city rewards catalogue for isolated speech tests."""
-    return {
-        "catalog_mode": catalog_mode,
-        "cities": {
-            city_slug: {
-                "display_name": display_name,
-                "area_label": area_label,
-                "center_lat": lat,
-                "center_lng": lng,
-                "default_for_personas": ["chloe"],
-            }
-        },
-        "merchants": merchants,
-    }
-
-
 def _build_manchester_four_catalog() -> dict[str, Any]:
     """Return a 4-venue Manchester catalogue covering spend thresholds, cashback, free perks, and pronunciation hints."""
-    return _build_single_city_catalog(
-        "manchester",
-        "Manchester",
-        "Northern Quarter, Manchester",
-        53.4824,
-        -2.2356,
+    return _make_catalog(
         [
-            {
-                "id": "manchester-piccadilly-records",
-                "name": "Piccadilly Records",
-                "city": "manchester",
-                "neighbourhood": "Northern Quarter",
-                "address": "53 Oldham Street, Manchester",
-                "postcode": "M1 1JR",
-                "lat": 53.4822,
-                "lng": -2.2348,
-                "category": "shops",
-                "reward_type": "fixed_off",
-                "discount_pence": 500,
-                "min_spend_pence": 3000,
-                "offer_title": "vinyl records and independent releases",
-                "typical_spend_pence": 3400,
-                "fallback_hours_by_day": {
-                    "weekday": "10:00-18:00",
-                    "saturday": "10:00-18:00",
-                    "sunday": "11:00-17:00",
-                },
-                "indoor": True,
-                "short_blurb": "Independent record shop.",
-                "itinerary_slot": "afternoon",
-            },
-            {
-                "id": "manchester-foundation-coffee",
-                "name": "Foundation Coffee House",
-                "city": "manchester",
-                "neighbourhood": "Northern Quarter",
-                "address": "11 Lever Street, Manchester",
-                "postcode": "M1 1BY",
-                "lat": 53.4819,
-                "lng": -2.2345,
-                "category": "coffee_and_bakery",
-                "reward_type": "cashback",
-                "discount_pct": 12,
-                "offer_title": "artisan coffee and breakfast bowls",
-                "typical_spend_pence": 1300,
-                "fallback_hours_by_day": {
-                    "weekday": "07:30-18:00",
-                    "saturday": "08:00-18:00",
-                    "sunday": "09:00-17:00",
-                },
-                "indoor": True,
-                "short_blurb": "Northern Quarter coffee house.",
-                "itinerary_slot": "morning",
-            },
-            {
-                "id": "manchester-unitom",
-                "name": "UNITOM",
-                "pronunciation_hint": "UNITOM as Unitom",
-                "city": "manchester",
-                "neighbourhood": "Northern Quarter",
-                "address": "1a Stevenson Square, Manchester",
-                "postcode": "M1 1DN",
-                "lat": 53.4820,
-                "lng": -2.2347,
-                "category": "shops",
-                "reward_type": "percentage_off",
-                "discount_pct": 15,
-                "offer_title": "design books and prints",
-                "typical_spend_pence": 2600,
-                "fallback_hours_by_day": {
-                    "weekday": "10:00-18:00",
-                    "saturday": "10:00-18:00",
-                    "sunday": "11:00-17:00",
-                },
-                "indoor": True,
-                "short_blurb": "Independent design shop.",
-                "itinerary_slot": "late_morning",
-            },
-            {
-                "id": "manchester-siop-shop",
-                "name": "Siop Shop",
-                "pronunciation_hint": "Siop Shop as Shop Shop",
-                "city": "manchester",
-                "neighbourhood": "Northern Quarter",
-                "address": "53 Tib Street, Manchester",
-                "postcode": "M4 1LS",
-                "lat": 53.4833,
-                "lng": -2.2359,
-                "category": "coffee_and_bakery",
-                "reward_type": "free_perk",
-                "reward_badge": "Free doughnut",
-                "estimated_saving_pence": 350,
-                "offer_title": "with any speciality coffee",
-                "typical_spend_pence": 900,
-                "fallback_hours_by_day": {
-                    "weekday": "08:30-16:00",
-                    "saturday": "09:00-16:00",
-                    "sunday": "09:30-15:30",
-                },
-                "indoor": True,
-                "short_blurb": "Independent doughnut and coffee shop.",
-                "itinerary_slot": "afternoon",
-            },
+            _make_merchant(
+                "manchester-piccadilly-records", "Piccadilly Records", "manchester", "shops", 53.4822, -2.2348,
+                neighbourhood="Northern Quarter", address="53 Oldham Street, Manchester", postcode="M1 1JR",
+                reward_type="fixed_off", discount_pence=500, min_spend_pence=3000,
+                offer_title="vinyl records and independent releases", typical_spend_pence=3400,
+                hours=("10:00-18:00", "10:00-18:00", "11:00-17:00"), slot="afternoon",
+            ),
+            _make_merchant(
+                "manchester-foundation-coffee", "Foundation Coffee House", "manchester", "coffee_and_bakery",
+                53.4819, -2.2345, neighbourhood="Northern Quarter", address="11 Lever Street, Manchester",
+                postcode="M1 1BY", reward_type="cashback", discount_pct=12,
+                offer_title="artisan coffee and breakfast bowls", typical_spend_pence=1300,
+                hours=("07:30-18:00", "08:00-18:00", "09:00-17:00"), slot="morning",
+            ),
+            _make_merchant(
+                "manchester-unitom", "UNITOM", "manchester", "shops", 53.4820, -2.2347,
+                neighbourhood="Northern Quarter", address="1a Stevenson Square, Manchester", postcode="M1 1DN",
+                pronunciation_hint="UNITOM as Unitom", reward_type="percentage_off", discount_pct=15,
+                offer_title="design books and prints", typical_spend_pence=2600,
+                hours=("10:00-18:00", "10:00-18:00", "11:00-17:00"), slot="late_morning",
+            ),
+            _make_merchant(
+                "manchester-siop-shop", "Siop Shop", "manchester", "coffee_and_bakery", 53.4833, -2.2359,
+                neighbourhood="Northern Quarter", address="53 Tib Street, Manchester", postcode="M4 1LS",
+                pronunciation_hint="Siop Shop as Shop Shop", reward_type="free_perk",
+                reward_badge="Free doughnut", estimated_saving_pence=350,
+                offer_title="with any speciality coffee", typical_spend_pence=900,
+                hours=("08:30-16:00", "09:00-16:00", "09:30-15:30"), slot="afternoon",
+            ),
         ],
-        catalog_mode="sample_demo",
     )
 
 
 def _build_punctuation_catalog() -> dict[str, Any]:
     """Return a 2-venue catalogue with punctuation and parentheticals in merchant names."""
-    return _build_single_city_catalog(
-        "manchester",
-        "Manchester",
-        "Northern Quarter, Manchester",
-        53.4824,
-        -2.2356,
+    return _make_catalog(
         [
-            {
-                "id": "manchester-st-marks-east",
-                "name": "St. Mark's (East)",
-                "city": "manchester",
-                "neighbourhood": "Northern Quarter",
-                "address": "12 Oak Street, Manchester",
-                "postcode": "M4 5JD",
-                "lat": 53.4821,
-                "lng": -2.2345,
-                "category": "coffee_and_bakery",
-                "reward_type": "fixed_off",
-                "discount_pence": 500,
-                "min_spend_pence": 3000,
-                "offer_title": "espresso and sourdough",
-                "typical_spend_pence": 3400,
-                "fallback_hours_by_day": {
-                    "weekday": "08:30-16:30",
-                    "saturday": "08:30-16:30",
-                    "sunday": "09:00-16:00",
-                },
-                "indoor": True,
-                "short_blurb": "Bakery and espresso bar.",
-                "itinerary_slot": "morning",
-            },
-            {
-                "id": "manchester-la-books",
-                "name": "L.A. Books & Print (Soho)",
-                "city": "manchester",
-                "neighbourhood": "Northern Quarter",
-                "address": "24 Tib Street, Manchester",
-                "postcode": "M4 1SH",
-                "lat": 53.4828,
-                "lng": -2.2360,
-                "category": "shops",
-                "reward_type": "percentage_off",
-                "discount_pct": 15,
-                "offer_title": "art monographs",
-                "typical_spend_pence": 2800,
-                "fallback_hours_by_day": {
-                    "weekday": "10:00-18:00",
-                    "saturday": "10:00-18:00",
-                    "sunday": "11:00-17:00",
-                },
-                "indoor": True,
-                "short_blurb": "Art bookshop.",
-                "itinerary_slot": "afternoon",
-            },
+            _make_merchant(
+                "manchester-st-marks-east", "St. Mark's (East)", "manchester", "coffee_and_bakery",
+                53.4821, -2.2345, neighbourhood="Northern Quarter", address="12 Oak Street, Manchester",
+                postcode="M4 5JD", reward_type="fixed_off", discount_pence=500, min_spend_pence=3000,
+                offer_title="espresso and sourdough", typical_spend_pence=3400,
+                hours=("08:30-16:30", "08:30-16:30", "09:00-16:00"), slot="morning",
+            ),
+            _make_merchant(
+                "manchester-la-books", "L.A. Books & Print (Soho)", "manchester", "shops",
+                53.4828, -2.2360, neighbourhood="Northern Quarter", address="24 Tib Street, Manchester",
+                postcode="M4 1SH", reward_type="percentage_off", discount_pct=15,
+                offer_title="art monographs", typical_spend_pence=2800,
+                hours=("10:00-18:00", "10:00-18:00", "11:00-17:00"), slot="afternoon",
+            ),
         ],
+        catalog_mode="partner_pilot",
     )
 
 
@@ -4746,7 +3900,7 @@ def test_rewards_direct_prose_manchester_nearby_grouped_itinerary_and_pronunciat
     assert itin.count("afternoon at") == 1
     assert "Typical spend saves around £13.96, with 4 minutes of walking between stops (separate from getting to the first stop)." in itin
     assert "Today's weather is light showers with a high around 11 degrees Celsius, with a 65% chance of rain. All stops on this route are indoors" in itin
-    assert "[Diagnosis context: Pronunciation: Siop Shop as Shop Shop; UNITOM as Unitom.]" in itin
+    assert "[Diagnosis context: Pronunciation: UNITOM as Unitom; Siop Shop as Shop Shop.]" in itin
 
     # merchant_details also emits validated pronunciation hint
     det = ns["assist_rewards"](query_type="merchant_details", merchant_name="UNITOM")["agent_action"]
@@ -4804,36 +3958,17 @@ def test_rewards_direct_prose_single_venue_sparse_no_weather_and_current_temp(
     struct_fixtures: dict[str, dict[str, Any]],
 ) -> None:
     """Verify 1-venue nearby/itinerary, sparse 2-stop no-weather itinerary, and current vs daily-high temp."""
-    one_catalog = _build_single_city_catalog(
-        "bristol",
-        "Bristol",
-        "Clifton Village, Bristol",
-        51.4557,
-        -2.6164,
+    one_catalog = _make_catalog(
         [
-            {
-                "id": "bristol-avon-roasters",
-                "name": "Avon Roasters",
-                "city": "bristol",
-                "neighbourhood": "Clifton Village",
-                "address": "12 Regent Street, Bristol",
-                "postcode": "BS8 4HG",
-                "lat": 51.4561,
-                "lng": -2.6170,
-                "category": "coffee_and_bakery",
-                "offer_title": "single-origin coffee and bakes",
-                "discount_pct": 12,
-                "typical_spend_pence": 1500,
-                "fallback_hours_by_day": {
-                    "weekday": "08:00-17:00",
-                    "saturday": "09:00-17:00",
-                    "sunday": "10:00-16:00",
-                },
-                "indoor": True,
-                "short_blurb": "Independent roastery.",
-                "itinerary_slot": "morning",
-            }
+            _make_merchant(
+                "bristol-avon-roasters", "Avon Roasters", "bristol", "coffee_and_bakery",
+                51.4561, -2.6170, neighbourhood="Clifton Village", address="12 Regent Street, Bristol",
+                postcode="BS8 4HG", offer_title="single-origin coffee and bakes", discount_pct=12,
+                typical_spend_pence=1500, hours=("08:00-17:00", "09:00-17:00", "10:00-16:00"), slot="morning",
+            )
         ],
+        cities={"bristol": _make_city("Bristol", "Clifton Village, Bristol", 51.4557, -2.6164, ["chloe"])},
+        catalog_mode="partner_pilot",
     )
     b_state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
     b_ns = _load_synthetic_rewards_ns(b_state, catalog=one_catalog)
@@ -4848,65 +3983,25 @@ def test_rewards_direct_prose_single_venue_sparse_no_weather_and_current_temp(
     )["agent_action"]
     assert "\n- " not in one_stop
     assert "Typical spend saves around £1.80." in one_stop
-    assert "add another category" not in one_stop
-    assert (
-        "Only 1 participating stop is open in Bristol for Saturday; "
-        "would you like more details on it or to check a different area?"
-    ) in one_stop
-    assert b_state["rewards_state"]["pending_itinerary_extend"] is False
+    assert "Only 1 participating stop is listed in Bristol right now." in one_stop
 
-    ed_catalog = _build_single_city_catalog(
-        "edinburgh",
-        "Edinburgh",
-        "Old Town, Edinburgh",
-        55.9502,
-        -3.1883,
+    ed_catalog = _make_catalog(
         [
-            {
-                "id": "edinburgh-cairn-roasters",
-                "name": "Cairn Roasters",
-                "city": "edinburgh",
-                "neighbourhood": "Old Town",
-                "address": "14 Victoria Street, Edinburgh",
-                "postcode": "EH1 2HG",
-                "lat": 55.9486,
-                "lng": -3.1932,
-                "category": "coffee_and_bakery",
-                "offer_title": "speciality coffee",
-                "discount_pct": 15,
-                "typical_spend_pence": 1200,
-                "fallback_hours_by_day": {
-                    "weekday": "08:00-17:00",
-                    "saturday": "08:30-17:00",
-                    "sunday": "09:30-16:00",
-                },
-                "indoor": True,
-                "short_blurb": "Old Town coffee roastery.",
-                "itinerary_slot": "morning",
-            },
-            {
-                "id": "edinburgh-old-town-books",
-                "name": "Old Town Books",
-                "city": "edinburgh",
-                "neighbourhood": "Grassmarket",
-                "address": "8 West Bow, Edinburgh",
-                "postcode": "EH1 2HH",
-                "lat": 55.9481,
-                "lng": -3.1945,
-                "category": "shops",
-                "offer_title": "independent books",
-                "discount_pct": 20,
-                "typical_spend_pence": 2000,
-                "fallback_hours_by_day": {
-                    "weekday": "10:00-18:00",
-                    "saturday": "10:00-18:00",
-                    "sunday": "11:00-17:00",
-                },
-                "indoor": True,
-                "short_blurb": "Scottish bookshop.",
-                "itinerary_slot": "afternoon",
-            },
+            _make_merchant(
+                "edinburgh-cairn-roasters", "Cairn Roasters", "edinburgh", "coffee_and_bakery",
+                55.9486, -3.1932, neighbourhood="Old Town", address="14 Victoria Street, Edinburgh",
+                postcode="EH1 2HG", offer_title="speciality coffee", discount_pct=15,
+                typical_spend_pence=1200, hours=("08:00-17:00", "08:30-17:00", "09:30-16:00"), slot="morning",
+            ),
+            _make_merchant(
+                "edinburgh-old-town-books", "Old Town Books", "edinburgh", "shops",
+                55.9481, -3.1945, neighbourhood="Grassmarket", address="8 West Bow, Edinburgh",
+                postcode="EH1 2HH", offer_title="independent books", discount_pct=20,
+                typical_spend_pence=2000, hours=("10:00-18:00", "10:00-18:00", "11:00-17:00"), slot="afternoon",
+            ),
         ],
+        cities={"edinburgh": _make_city("Edinburgh", "Old Town, Edinburgh", 55.9502, -3.1883, ["chloe"])},
+        catalog_mode="partner_pilot",
     )
     ed_fake = _load_fake_maps_with_catalog(ed_catalog)
     ed_state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
@@ -4924,6 +4019,17 @@ def test_rewards_direct_prose_single_venue_sparse_no_weather_and_current_temp(
     assert "Typical spend saves around £5.80" in sparse_itin
     assert "Only 2 participating stops are listed in Edinburgh right now." in sparse_itin
     assert "degrees" not in sparse_itin
+
+    # Role-limited 2-merchant Edinburgh pilot ('day_parts="morning"') must NOT falsely claim only 1 stop is listed
+    role_limited_itin = ed_ns["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="Edinburgh",
+        day_preference="saturday",
+        day_parts="morning",
+    )["agent_action"]
+    assert "Cairn Roasters" in role_limited_itin
+    assert "Only 1 participating stop is listed" not in role_limited_itin
 
     # Verify is_daily_high=False uses "around N degrees Celsius" (not "a high around")
     cur_temp_line = ed_ns["_format_itinerary_weather_clause"](
@@ -4967,49 +4073,21 @@ def test_rewards_direct_prose_full_outage_and_empty_fallback(
     assert "Live Google Maps routes, hours, and weather are unavailable right now" in out_itin
     assert "This uses Google Maps data" not in out_itin
 
-    cardiff_catalog: dict[str, Any] = {
-        "catalog_mode": "partner_pilot",
-        "cities": {
-            "cardiff": {
-                "display_name": "Cardiff",
-                "area_label": "City Centre, Cardiff",
-                "center_lat": 51.4816,
-                "center_lng": -3.1791,
-                "default_for_personas": ["chloe"],
-            },
-            "bristol": {
-                "display_name": "Bristol",
-                "area_label": "Clifton Village, Bristol",
-                "center_lat": 51.4557,
-                "center_lng": -2.6164,
-                "default_for_personas": [],
-            },
-        },
-        "merchants": [
-            {
-                "id": "bristol-avon-roasters",
-                "name": "Avon Roasters",
-                "city": "bristol",
-                "neighbourhood": "Clifton Village",
-                "address": "12 Regent Street, Bristol",
-                "postcode": "BS8 4HG",
-                "lat": 51.4561,
-                "lng": -2.6170,
-                "category": "coffee_and_bakery",
-                "offer_title": "single-origin coffee and bakes",
-                "discount_pct": 12,
-                "typical_spend_pence": 1500,
-                "fallback_hours_by_day": {
-                    "weekday": "08:00-17:00",
-                    "saturday": "09:00-17:00",
-                    "sunday": "10:00-16:00",
-                },
-                "indoor": True,
-                "short_blurb": "Independent roastery.",
-                "itinerary_slot": "morning",
-            }
+    cardiff_catalog = _make_catalog(
+        [
+            _make_merchant(
+                "bristol-avon-roasters", "Avon Roasters", "bristol", "coffee_and_bakery",
+                51.4561, -2.6170, neighbourhood="Clifton Village", address="12 Regent Street, Bristol",
+                postcode="BS8 4HG", offer_title="single-origin coffee and bakes", discount_pct=12,
+                typical_spend_pence=1500, hours=("08:00-17:00", "09:00-17:00", "10:00-16:00"), slot="morning",
+            )
         ],
-    }
+        cities={
+            "cardiff": _make_city("Cardiff", "City Centre, Cardiff", 51.4816, -3.1791, ["chloe"]),
+            "bristol": _make_city("Bristol", "Clifton Village, Bristol", 51.4557, -2.6164),
+        },
+        catalog_mode="partner_pilot",
+    )
     c_state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
     c_ns = _load_synthetic_rewards_ns(c_state, catalog=cardiff_catalog)
     empty_reply = c_ns["assist_rewards"](
@@ -5052,20 +4130,20 @@ def test_merchant_details_preserves_same_origin_itinerary_and_invalidates_on_ori
         stop_count="2",
     )
     _assert_rewards_envelope(plan_res, state, ui_view_state_schema)
-    stop_ids_before = list(state["rewards_state"]["last_itinerary_stop_ids"])
+    stop_ids_before = list(state["rewards_state"]["itinerary"]["stop_ids"])
     assert len(stop_ids_before) == 2
 
-    # Same-origin merchant_details MUST preserve last_itinerary_stop_ids so add_itinerary_stop still appends.
+    # Same-origin merchant_details MUST preserve itinerary so add_itinerary_stop still appends.
     details_res = ns["assist_rewards"](
         query_type="merchant_details",
         merchant_name="Chapter One Books",
     )
     _assert_rewards_envelope(details_res, state, ui_view_state_schema)
-    assert state["rewards_state"]["last_itinerary_stop_ids"] == stop_ids_before
+    assert state["rewards_state"]["itinerary"]["stop_ids"] == stop_ids_before
 
     added_res = ns["assist_rewards"](query_type="add_itinerary_stop")
     _assert_rewards_envelope(added_res, state, ui_view_state_schema)
-    stop_ids_after = list(state["rewards_state"]["last_itinerary_stop_ids"])
+    stop_ids_after = list(state["rewards_state"]["itinerary"]["stop_ids"])
     assert len(stop_ids_after) == 3
     for prior_id in stop_ids_before:
         assert prior_id in stop_ids_after
@@ -5077,7 +4155,7 @@ def test_merchant_details_preserves_same_origin_itinerary_and_invalidates_on_ori
         location_override="London",
     )
     _assert_rewards_envelope(london_res, state, ui_view_state_schema)
-    assert state["rewards_state"]["last_itinerary_stop_ids"] == []
+    assert state["rewards_state"]["itinerary"] == {}
 
     # Browser-location revocation before merchant_details MUST also invalidate the old itinerary.
     st_rev = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
@@ -5091,13 +4169,54 @@ def test_merchant_details_preserves_same_origin_itinerary_and_invalidates_on_ori
     ns_rev["assist_rewards"](
         query_type="weekend_itinerary", categories="all", stop_count="2"
     )
-    assert len(st_rev["rewards_state"]["last_itinerary_stop_ids"]) == 2
+    assert len(st_rev["rewards_state"]["itinerary"]["stop_ids"]) == 2
     st_rev["customer_location"] = {}
     rev_details = ns_rev["assist_rewards"](
         query_type="merchant_details", merchant_name="Chapter One Books"
     )
     _assert_rewards_envelope(rev_details, st_rev, ui_view_state_schema)
-    assert st_rev["rewards_state"]["last_itinerary_stop_ids"] == []
+    assert st_rev["rewards_state"]["itinerary"] == {}
+
+    # Same-origin merchant_details while awaiting_categories preserves pending itinerary intent/day/mode
+    st_pend_md = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_pend_md = _load_synthetic_rewards_ns(st_pend_md, catalog=_make_meal_briefing_catalog())
+    ns_pend_md["assist_rewards"](
+        query_type="weekend_itinerary",
+        location_override="London",
+        day_preference="saturday",
+        travel_mode="driving",
+    )
+    assert st_pend_md["rewards_state"]["stage"] == "awaiting_categories"
+    ns_pend_md["assist_rewards"](query_type="merchant_details", merchant_name="Koya Soho")
+    resumed = ns_pend_md["assist_rewards"](categories="dining")
+    resumed_txt = _assert_rewards_envelope(resumed, st_pend_md, ui_view_state_schema)
+    assert "London walk for Saturday:" in resumed_txt
+    assert "drive from Soho, London" in resumed_txt
+    assert st_pend_md["ui_view_state"]["rewards_view"] == "itinerary"
+
+    # Declining awaiting_location after browser walk + ambiguous geocode invalidates stale browser itinerary
+    st_amb = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    st_amb["customer_location"] = {
+        "lat": 51.5128,
+        "lng": -0.1322,
+        "source": "browser",
+        "grant_id": 2,
+    }
+    ns_amb = _load_synthetic_rewards_ns(st_amb, catalog=_make_meal_briefing_catalog())
+    ns_amb["assist_rewards"](query_type="weekend_itinerary", categories="dining", day_parts="lunch,dinner")
+    assert len(st_amb["rewards_state"]["itinerary"]["stop_ids"]) == 2
+    ns_amb["assist_rewards"](location_override="Newtown")
+    assert st_amb["rewards_state"]["stage"] == "awaiting_location"
+    ns_amb["assist_rewards"](location_confirmed="no")
+    assert st_amb["rewards_state"]["itinerary"] == {}
+    assert st_amb["rewards_state"]["last_browser_grant_id"] == 2
+    st_amb["customer_location"] = {}
+    mcr_after = ns_amb["assist_rewards"](
+        query_type="nearby_offers", location_confirmed="yes", categories="dining"
+    )
+    mcr_txt = _assert_rewards_envelope(mcr_after, st_amb, ui_view_state_schema)
+    assert "Northern Quarter, Manchester" in mcr_txt
+    assert "add one to your walk" not in mcr_txt
 
 
 def test_uk_street_names_near_participating_cities_corroborated_and_non_uk_rejected(
@@ -5110,8 +4229,10 @@ def test_uk_street_names_near_participating_cities_corroborated_and_non_uk_rejec
 
     assert check("Jersey Street, Ancoats, Manchester", "Ancoats, Manchester M4 6JG", 450.0) is True
     assert check("Cork Street, Mayfair, London", "Mayfair, London W1S 3NQ", 1200.0) is True
+    assert check("Belfast, Northern Ireland", "Belfast BT1 5GS", 260_000.0) is True
     assert check("Cork, Ireland", "County Cork, Ireland", 310_000.0) is False
     assert check("Saint Helier, Jersey", "Channel Islands, Jersey", 280_000.0) is False
+    assert check("Saint Helier, Jersey", "Saint Helier, Jersey JE2 3XX", 280_000.0) is False
 
 
 def test_navigate_home_and_profile_clear_transient_rewards_stage(
@@ -5128,8 +4249,8 @@ def test_navigate_home_and_profile_clear_transient_rewards_stage(
         res = ns["assist_rewards"](switch_intent=nav_intent)
         _assert_rewards_envelope(res, state, ui_view_state_schema)
         assert state["rewards_state"]["stage"] == ""
-        assert state["rewards_state"]["pending_intent"] == ""
-        assert state["rewards_state"]["last_itinerary_stop_ids"] == []
+        assert state["rewards_state"]["pending"] == {}
+        assert state["rewards_state"]["itinerary"] == {}
 
 
 def test_mcp_error_diagnostics_and_top_level_exception_are_pii_safe(
@@ -5284,3 +4405,34 @@ def test_rewards_merchant_saving_pence_and_coord_3dp_vectors(
     for case_id, raw_val, expected_float, expected_str in coord_cases:
         assert ns["_quantize_coord_3dp"](raw_val) == expected_float, case_id
         assert ns["_format_coord_3dp"](raw_val) == expected_str, case_id
+
+
+def test_add_category_stop_on_all_walk_prefers_requested_category_over_nearer_other_category(
+    struct_fixtures: dict[str, dict[str, Any]],
+    ui_view_state_schema: dict[str, Any],
+) -> None:
+    """Adding an explicit category to an 'all' walk must pick from that category even when another shop is closer."""
+    state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns = _load_synthetic_rewards_ns(state)
+
+    dinner_res = ns["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="all",
+        location_override="Manchester",
+        day_parts="dinner",
+    )
+    _assert_rewards_envelope(dinner_res, state, ui_view_state_schema)
+    assert state["ui_view_state"]["rewards_merchant_ids"] == ["manchester-evelyns-cafe-bar"]
+
+    add_res = ns["assist_rewards"](
+        query_type="add_itinerary_stop",
+        categories="activities",
+    )
+    add_txt = _assert_rewards_envelope(add_res, state, ui_view_state_schema)
+    assert state["ui_view_state"]["rewards_merchant_ids"] == [
+        "manchester-home",
+        "manchester-evelyns-cafe-bar",
+    ]
+    assert state["ui_view_state"]["rewards_categories"] == []
+    assert state["rewards_state"]["selected_categories"] == ["all"]
+    assert "HOME Manchester" in add_txt and "Evelyn's Cafe Bar" in add_txt

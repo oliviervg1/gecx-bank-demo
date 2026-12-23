@@ -1,120 +1,98 @@
 common_session_parameters:
-  persona_id: "chloe"
-  first_name: "Chloe"
-  demo_date: "2026-11-24"
-  time_of_day: "afternoon"
+  persona_id: chloe
+  first_name: Chloe
+  demo_date: '2026-11-24'
+  time_of_day: afternoon
   customer_snapshot:
     user:
-      first_name: "Chloe"
-      last_name: "Williams"
+      first_name: Chloe
+      last_name: Williams
       age: 29
-      location: "Manchester, UK"
-      employment: "Product Manager"
-      email: "chloe.williams@example.com"
+      location: Manchester, UK
+      employment: Product Manager
+      email: chloe.williams@example.com
       annual_income_pence: 5200000
-      goals:
-        - "Build a £10,000 Home Emergency Pot"
-        - "Trim recurring subscriptions and overpay the mortgage"
+      goals: ['Build a £10,000 Home Emergency Pot', Trim recurring subscriptions and overpay the mortgage]
     accounts:
-      current:
-        name: "Cloudbank Everyday Account"
-        sort_code: "00-00-99"
-        account_number_last4: "4821"
-        balance_pence: 425075
-        currency: "GBP"
-      savings:
-        name: "Cloudbank Easy Access Saver"
-        balance_pence: 485000
-        gross_rate_bps: 441
-        aer_bps: 450
-        monthly_contribution_pence: 20000
-        goal_name: "Home Emergency Pot"
-        goal_target_pence: 1000000
+      current: {name: Cloudbank Everyday Account, sort_code: 00-00-99, account_number_last4: '4821', balance_pence: 425075, currency: GBP}
+      savings: {name: Cloudbank Easy Access Saver, balance_pence: 485000, gross_rate_bps: 441, aer_bps: 450, monthly_contribution_pence: 20000, goal_name: Home Emergency Pot, goal_target_pence: 1000000}
       mortgage:
         balance_pence: 21450000
-        address: "123 Forest Avenue, Manchester"
+        address: 123 Forest Avenue, Manchester
         interest_rate_bps: 420
-        rate_type: "Fixed"
-        fixed_until: "2027-09-30"
+        rate_type: Fixed
+        fixed_until: '2027-09-30'
         term_remaining_months: 220
-        next_payment:
-          amount_pence: 139971
-          day_of_month: 1
+        next_payment: {amount_pence: 139971, day_of_month: 1}
         annual_overpayment_allowance_pence: 2145000
         overpaid_this_year_pence: 0
         renewal_options:
-          - id: "fix-2yr"
-            label: "2-year Fixed"
-            term_years: 2
-            rate_bps: 389
-          - id: "fix-5yr"
-            label: "5-year Fixed"
-            term_years: 5
-            rate_bps: 374
+        - {id: fix-2yr, label: 2-year Fixed, term_years: 2, rate_bps: 389}
+        - {id: fix-5yr, label: 5-year Fixed, term_years: 5, rate_bps: 374}
     transactions:
-      - { id: "txn-salary", month_offset: 0, day: 1, vendor: "Salary", category: "income", amount_pence: -320000 }
-      - { id: "txn-mortgage-01", month_offset: 0, day: 1, vendor: "Cloudbank Mortgage", category: "bills", amount_pence: 139971, is_subscription: true }
-      - { id: "txn-council-01", month_offset: 0, day: 3, vendor: "Manchester City Council", category: "bills", amount_pence: 16500, is_subscription: true }
-      - { id: "txn-tesco-01", month_offset: 0, day: 4, vendor: "Tesco", category: "groceries", amount_pence: 3850 }
-      - { id: "txn-pret-01", month_offset: 0, day: 5, vendor: "Pret a Manger", category: "coffee_shops", amount_pence: 495 }
-      - { id: "txn-northern-01", month_offset: 0, day: 6, vendor: "Northern Rail", category: "transport", amount_pence: 1420 }
-      - { id: "txn-deliveroo-01", month_offset: 0, day: 7, vendor: "Deliveroo", category: "eating_out", amount_pence: 2130 }
-      - { id: "txn-amazon-01", month_offset: 0, day: 8, vendor: "Amazon", category: "shopping", amount_pence: 2499 }
-      - { id: "txn-costa-01", month_offset: 0, day: 9, vendor: "Costa Coffee", category: "coffee_shops", amount_pence: 385 }
-      - { id: "txn-mns-01", month_offset: 0, day: 10, vendor: "M&S Food", category: "groceries", amount_pence: 2215 }
-      - { id: "txn-bills-elec-01", month_offset: 0, day: 11, vendor: "British Gas", category: "bills", amount_pence: 7820, is_subscription: true }
-      - { id: "txn-asda-01", month_offset: 0, day: 12, vendor: "Asda", category: "groceries", amount_pence: 4130 }
-      - { id: "txn-pret-02", month_offset: 0, day: 13, vendor: "Pret a Manger", category: "coffee_shops", amount_pence: 495 }
-      - { id: "txn-cinema-01", month_offset: 0, day: 14, vendor: "Odeon", category: "entertainment", amount_pence: 1250 }
-      - { id: "txn-bills-phone-01", month_offset: 0, day: 15, vendor: "EE", category: "bills", amount_pence: 3200, is_subscription: true }
-      - { id: "txn-tfl-01", month_offset: 0, day: 16, vendor: "TfGM Metrolink", category: "transport", amount_pence: 640 }
-      - { id: "txn-amazon-02", month_offset: 0, day: 17, vendor: "Amazon", category: "shopping", amount_pence: 1750 }
-      - { id: "txn-spotify-01", month_offset: 0, day: 18, vendor: "Spotify", category: "subscriptions", amount_pence: 1199, is_subscription: true }
-      - { id: "txn-tesco-02", month_offset: 0, day: 19, vendor: "Tesco", category: "groceries", amount_pence: 2985 }
-      - { id: "txn-deliveroo-02", month_offset: 0, day: 20, vendor: "Deliveroo", category: "eating_out", amount_pence: 1875 }
-      - { id: "txn-netflix", month_offset: 0, day: 21, vendor: "Netflix", category: "subscriptions", amount_pence: 4500, is_subscription: true, is_anomaly: true }
-      - { id: "txn-uber-01", month_offset: 0, day: 22, vendor: "Uber", category: "transport", amount_pence: 820 }
-      - { id: "txn-pret-03", month_offset: 0, day: 22, vendor: "Pret a Manger", category: "coffee_shops", amount_pence: 495 }
-      - { id: "txn-tesco-03", month_offset: 0, day: 23, vendor: "Tesco Express", category: "groceries", amount_pence: 1240 }
-      - { id: "txn-salary-2", month_offset: 1, day: 1, vendor: "Salary", category: "income", amount_pence: -320000 }
-      - { id: "txn-mortgage-02", month_offset: 1, day: 1, vendor: "Cloudbank Mortgage", category: "bills", amount_pence: 139971, is_subscription: true }
-      - { id: "txn-council-02", month_offset: 1, day: 3, vendor: "Manchester City Council", category: "bills", amount_pence: 16500, is_subscription: true }
-      - { id: "txn-tesco-04", month_offset: 1, day: 4, vendor: "Tesco", category: "groceries", amount_pence: 2840 }
-      - { id: "txn-pret-04", month_offset: 1, day: 5, vendor: "Pret a Manger", category: "coffee_shops", amount_pence: 495 }
-      - { id: "txn-northern-02", month_offset: 1, day: 7, vendor: "Northern Rail", category: "transport", amount_pence: 1420 }
-      - { id: "txn-deliveroo-03", month_offset: 1, day: 9, vendor: "Deliveroo", category: "eating_out", amount_pence: 1950 }
-      - { id: "txn-bills-elec-02", month_offset: 1, day: 11, vendor: "British Gas", category: "bills", amount_pence: 7820, is_subscription: true }
-      - { id: "txn-asda-02", month_offset: 1, day: 12, vendor: "Asda", category: "groceries", amount_pence: 4200 }
-      - { id: "txn-costa-02", month_offset: 1, day: 14, vendor: "Costa Coffee", category: "coffee_shops", amount_pence: 385 }
-      - { id: "txn-bills-phone-02", month_offset: 1, day: 15, vendor: "EE", category: "bills", amount_pence: 3200, is_subscription: true }
-      - { id: "txn-amazon-03", month_offset: 1, day: 16, vendor: "Amazon", category: "shopping", amount_pence: 3240 }
-      - { id: "txn-spotify-02", month_offset: 1, day: 18, vendor: "Spotify", category: "subscriptions", amount_pence: 1199, is_subscription: true }
-      - { id: "txn-cinema-02", month_offset: 1, day: 19, vendor: "Odeon", category: "entertainment", amount_pence: 1250 }
-      - { id: "txn-mns-02", month_offset: 1, day: 20, vendor: "M&S Food", category: "groceries", amount_pence: 1875 }
-      - { id: "txn-netflix-02", month_offset: 1, day: 21, vendor: "Netflix", category: "subscriptions", amount_pence: 1799, is_subscription: true }
-      - { id: "txn-deliveroo-04", month_offset: 1, day: 23, vendor: "Deliveroo", category: "eating_out", amount_pence: 1520 }
-      - { id: "txn-tfl-02", month_offset: 1, day: 24, vendor: "TfGM Metrolink", category: "transport", amount_pence: 640 }
-      - { id: "txn-tesco-05", month_offset: 1, day: 25, vendor: "Tesco", category: "groceries", amount_pence: 2410 }
-      - { id: "txn-uber-02", month_offset: 1, day: 26, vendor: "Uber", category: "transport", amount_pence: 940 }
-      - { id: "txn-pret-05", month_offset: 1, day: 27, vendor: "Pret a Manger", category: "coffee_shops", amount_pence: 495 }
-      - { id: "txn-salary-3", month_offset: 2, day: 1, vendor: "Salary", category: "income", amount_pence: -320000 }
-      - { id: "txn-mortgage-03", month_offset: 2, day: 1, vendor: "Cloudbank Mortgage", category: "bills", amount_pence: 139971, is_subscription: true }
-      - { id: "txn-council-03", month_offset: 2, day: 3, vendor: "Manchester City Council", category: "bills", amount_pence: 16500, is_subscription: true }
-      - { id: "txn-tesco-06", month_offset: 2, day: 5, vendor: "Tesco", category: "groceries", amount_pence: 2630 }
-      - { id: "txn-northern-03", month_offset: 2, day: 7, vendor: "Northern Rail", category: "transport", amount_pence: 1420 }
-      - { id: "txn-deliveroo-05", month_offset: 2, day: 9, vendor: "Deliveroo", category: "eating_out", amount_pence: 1840 }
-      - { id: "txn-bills-elec-03", month_offset: 2, day: 11, vendor: "British Gas", category: "bills", amount_pence: 7820, is_subscription: true }
-      - { id: "txn-asda-03", month_offset: 2, day: 13, vendor: "Asda", category: "groceries", amount_pence: 4520 }
-      - { id: "txn-bills-phone-03", month_offset: 2, day: 15, vendor: "EE", category: "bills", amount_pence: 3200, is_subscription: true }
-      - { id: "txn-amazon-04", month_offset: 2, day: 16, vendor: "Amazon", category: "shopping", amount_pence: 2495 }
-      - { id: "txn-spotify-03", month_offset: 2, day: 18, vendor: "Spotify", category: "subscriptions", amount_pence: 1199, is_subscription: true }
-      - { id: "txn-mns-03", month_offset: 2, day: 19, vendor: "M&S Food", category: "groceries", amount_pence: 1520 }
-      - { id: "txn-netflix-03", month_offset: 2, day: 21, vendor: "Netflix", category: "subscriptions", amount_pence: 1799, is_subscription: true }
-      - { id: "txn-costa-03", month_offset: 2, day: 22, vendor: "Costa Coffee", category: "coffee_shops", amount_pence: 385 }
-      - { id: "txn-deliveroo-06", month_offset: 2, day: 24, vendor: "Deliveroo", category: "eating_out", amount_pence: 1690 }
-      - { id: "txn-uber-03", month_offset: 2, day: 25, vendor: "Uber", category: "transport", amount_pence: 840 }
-      - { id: "txn-pret-06", month_offset: 2, day: 26, vendor: "Pret a Manger", category: "coffee_shops", amount_pence: 495 }
-      - { id: "txn-tesco-07", month_offset: 2, day: 27, vendor: "Tesco", category: "groceries", amount_pence: 2010 }
+    - {id: txn-salary, month_offset: 0, day: 1, vendor: Salary, category: income, amount_pence: -320000}
+    - {id: txn-mortgage-01, month_offset: 0, day: 1, vendor: Cloudbank Mortgage, category: bills, amount_pence: 139971, is_subscription: true}
+    - {id: txn-council-01, month_offset: 0, day: 3, vendor: Manchester City Council, category: bills, amount_pence: 16500, is_subscription: true}
+    - {id: txn-tesco-01, month_offset: 0, day: 4, vendor: Tesco, category: groceries, amount_pence: 3850}
+    - {id: txn-pret-01, month_offset: 0, day: 5, vendor: Pret a Manger, category: coffee_shops, amount_pence: 495}
+    - {id: txn-northern-01, month_offset: 0, day: 6, vendor: Northern Rail, category: transport, amount_pence: 1420}
+    - {id: txn-deliveroo-01, month_offset: 0, day: 7, vendor: Deliveroo, category: eating_out, amount_pence: 2130}
+    - {id: txn-amazon-01, month_offset: 0, day: 8, vendor: Amazon, category: shopping, amount_pence: 2499}
+    - {id: txn-costa-01, month_offset: 0, day: 9, vendor: Costa Coffee, category: coffee_shops, amount_pence: 385}
+    - {id: txn-mns-01, month_offset: 0, day: 10, vendor: M&S Food, category: groceries, amount_pence: 2215}
+    - {id: txn-bills-elec-01, month_offset: 0, day: 11, vendor: British Gas, category: bills, amount_pence: 7820, is_subscription: true}
+    - {id: txn-asda-01, month_offset: 0, day: 12, vendor: Asda, category: groceries, amount_pence: 4130}
+    - {id: txn-pret-02, month_offset: 0, day: 13, vendor: Pret a Manger, category: coffee_shops, amount_pence: 495}
+    - {id: txn-cinema-01, month_offset: 0, day: 14, vendor: Odeon, category: entertainment, amount_pence: 1250}
+    - {id: txn-bills-phone-01, month_offset: 0, day: 15, vendor: EE, category: bills, amount_pence: 3200, is_subscription: true}
+    - {id: txn-tfl-01, month_offset: 0, day: 16, vendor: TfGM Metrolink, category: transport, amount_pence: 640}
+    - {id: txn-amazon-02, month_offset: 0, day: 17, vendor: Amazon, category: shopping, amount_pence: 1750}
+    - {id: txn-spotify-01, month_offset: 0, day: 18, vendor: Spotify, category: subscriptions, amount_pence: 1199, is_subscription: true}
+    - {id: txn-tesco-02, month_offset: 0, day: 19, vendor: Tesco, category: groceries, amount_pence: 2985}
+    - {id: txn-deliveroo-02, month_offset: 0, day: 20, vendor: Deliveroo, category: eating_out, amount_pence: 1875}
+    - {id: txn-netflix, month_offset: 0, day: 21, vendor: Netflix, category: subscriptions, amount_pence: 4500, is_subscription: true, is_anomaly: true}
+    - {id: txn-uber-01, month_offset: 0, day: 22, vendor: Uber, category: transport, amount_pence: 820}
+    - {id: txn-pret-03, month_offset: 0, day: 22, vendor: Pret a Manger, category: coffee_shops, amount_pence: 495}
+    - {id: txn-tesco-03, month_offset: 0, day: 23, vendor: Tesco Express, category: groceries, amount_pence: 1240}
+    - {id: txn-salary-2, month_offset: 1, day: 1, vendor: Salary, category: income, amount_pence: -320000}
+    - {id: txn-mortgage-02, month_offset: 1, day: 1, vendor: Cloudbank Mortgage, category: bills, amount_pence: 139971, is_subscription: true}
+    - {id: txn-council-02, month_offset: 1, day: 3, vendor: Manchester City Council, category: bills, amount_pence: 16500, is_subscription: true}
+    - {id: txn-tesco-04, month_offset: 1, day: 4, vendor: Tesco, category: groceries, amount_pence: 2840}
+    - {id: txn-pret-04, month_offset: 1, day: 5, vendor: Pret a Manger, category: coffee_shops, amount_pence: 495}
+    - {id: txn-northern-02, month_offset: 1, day: 7, vendor: Northern Rail, category: transport, amount_pence: 1420}
+    - {id: txn-deliveroo-03, month_offset: 1, day: 9, vendor: Deliveroo, category: eating_out, amount_pence: 1950}
+    - {id: txn-bills-elec-02, month_offset: 1, day: 11, vendor: British Gas, category: bills, amount_pence: 7820, is_subscription: true}
+    - {id: txn-asda-02, month_offset: 1, day: 12, vendor: Asda, category: groceries, amount_pence: 4200}
+    - {id: txn-costa-02, month_offset: 1, day: 14, vendor: Costa Coffee, category: coffee_shops, amount_pence: 385}
+    - {id: txn-bills-phone-02, month_offset: 1, day: 15, vendor: EE, category: bills, amount_pence: 3200, is_subscription: true}
+    - {id: txn-amazon-03, month_offset: 1, day: 16, vendor: Amazon, category: shopping, amount_pence: 3240}
+    - {id: txn-spotify-02, month_offset: 1, day: 18, vendor: Spotify, category: subscriptions, amount_pence: 1199, is_subscription: true}
+    - {id: txn-cinema-02, month_offset: 1, day: 19, vendor: Odeon, category: entertainment, amount_pence: 1250}
+    - {id: txn-mns-02, month_offset: 1, day: 20, vendor: M&S Food, category: groceries, amount_pence: 1875}
+    - {id: txn-netflix-02, month_offset: 1, day: 21, vendor: Netflix, category: subscriptions, amount_pence: 1799, is_subscription: true}
+    - {id: txn-deliveroo-04, month_offset: 1, day: 23, vendor: Deliveroo, category: eating_out, amount_pence: 1520}
+    - {id: txn-tfl-02, month_offset: 1, day: 24, vendor: TfGM Metrolink, category: transport, amount_pence: 640}
+    - {id: txn-tesco-05, month_offset: 1, day: 25, vendor: Tesco, category: groceries, amount_pence: 2410}
+    - {id: txn-uber-02, month_offset: 1, day: 26, vendor: Uber, category: transport, amount_pence: 940}
+    - {id: txn-pret-05, month_offset: 1, day: 27, vendor: Pret a Manger, category: coffee_shops, amount_pence: 495}
+    - {id: txn-salary-3, month_offset: 2, day: 1, vendor: Salary, category: income, amount_pence: -320000}
+    - {id: txn-mortgage-03, month_offset: 2, day: 1, vendor: Cloudbank Mortgage, category: bills, amount_pence: 139971, is_subscription: true}
+    - {id: txn-council-03, month_offset: 2, day: 3, vendor: Manchester City Council, category: bills, amount_pence: 16500, is_subscription: true}
+    - {id: txn-tesco-06, month_offset: 2, day: 5, vendor: Tesco, category: groceries, amount_pence: 2630}
+    - {id: txn-northern-03, month_offset: 2, day: 7, vendor: Northern Rail, category: transport, amount_pence: 1420}
+    - {id: txn-deliveroo-05, month_offset: 2, day: 9, vendor: Deliveroo, category: eating_out, amount_pence: 1840}
+    - {id: txn-bills-elec-03, month_offset: 2, day: 11, vendor: British Gas, category: bills, amount_pence: 7820, is_subscription: true}
+    - {id: txn-asda-03, month_offset: 2, day: 13, vendor: Asda, category: groceries, amount_pence: 4520}
+    - {id: txn-bills-phone-03, month_offset: 2, day: 15, vendor: EE, category: bills, amount_pence: 3200, is_subscription: true}
+    - {id: txn-amazon-04, month_offset: 2, day: 16, vendor: Amazon, category: shopping, amount_pence: 2495}
+    - {id: txn-spotify-03, month_offset: 2, day: 18, vendor: Spotify, category: subscriptions, amount_pence: 1199, is_subscription: true}
+    - {id: txn-mns-03, month_offset: 2, day: 19, vendor: M&S Food, category: groceries, amount_pence: 1520}
+    - {id: txn-netflix-03, month_offset: 2, day: 21, vendor: Netflix, category: subscriptions, amount_pence: 1799, is_subscription: true}
+    - {id: txn-costa-03, month_offset: 2, day: 22, vendor: Costa Coffee, category: coffee_shops, amount_pence: 385}
+    - {id: txn-deliveroo-06, month_offset: 2, day: 24, vendor: Deliveroo, category: eating_out, amount_pence: 1690}
+    - {id: txn-uber-03, month_offset: 2, day: 25, vendor: Uber, category: transport, amount_pence: 840}
+    - {id: txn-pret-06, month_offset: 2, day: 26, vendor: Pret a Manger, category: coffee_shops, amount_pence: 495}
+    - {id: txn-tesco-07, month_offset: 2, day: 27, vendor: Tesco, category: groceries, amount_pence: 2010}
 
 conversations:
   - conversation: "rewards_nearby_filter_and_source_journey"
@@ -161,7 +139,7 @@ conversations:
           - action: assist_rewards
             args:
               query_type: "weekend_itinerary"
-        agent: "Your 4-stop Manchester walk for Saturday: morning at Foundation Coffee House (a 2-minute walk from Northern Quarter, Manchester, open 8:30am to 6pm) for 12% cashback on artisan coffee and breakfast bowls; late morning at UNITOM for 15% off design books and prints; and afternoon at Siop Shop for a free doughnut with any speciality coffee and Piccadilly Records for £5 off vinyl records and independent releases when you spend £30 or more. Typical spend saves around £13.96, with 8 minutes of walking between stops (separate from getting to the first stop). Saturday weather is light showers with a high around 11 degrees Celsius, with a 65% chance of rain. All stops on this route are indoors if showers arrive. This uses Google Maps data; full hours and source links are in the Rewards panel."
+        agent: "Your 4-stop Manchester walk for Saturday: morning at Foundation Coffee House (a 2-minute walk from Northern Quarter, Manchester, open 8:30am to 6pm) for 12% cashback on artisan coffee and breakfast bowls; late morning at UNITOM for 15% off design books and prints; and afternoon at Piccadilly Records for £5 off vinyl records and independent releases when you spend £30 or more and Siop Shop for a free doughnut with any speciality coffee. Typical spend saves around £13.96, with 7 minutes of walking between stops (separate from getting to the first stop). Saturday weather is light showers with a high around 11 degrees Celsius, with a 65% chance of rain. All stops on this route are indoors if showers arrive. This uses Google Maps data; full hours and source links are in the Rewards panel."
 
       - user: "Where do those offers and opening hours come from?"
         tool_calls:
@@ -207,7 +185,7 @@ conversations:
               day_preference: "saturday"
         agent:
           - "# silent"
-          - "Your 4-stop Manchester walk for Saturday: morning at Foundation Coffee House (a 2-minute walk from Northern Quarter, Manchester, open 8:30am to 6pm) for 12% cashback on artisan coffee and breakfast bowls; late morning at Piccadilly Records for £5 off vinyl records and independent releases when you spend £30 or more; lunch at Evelyn's Cafe Bar for 15% off brunch and lunch dishes; and afternoon at Frog Flowers for 15% off seasonal bouquets and plants. Typical spend saves around £15.26, with 5 minutes of walking between stops (separate from getting to the first stop). Saturday weather is light showers with a high around 11 degrees Celsius, with a 65% chance of rain. All stops on this route are indoors if showers arrive. This uses Google Maps data; full hours and source links are in the Rewards panel."
+          - "Your 4-stop Manchester walk for Saturday: morning at Foundation Coffee House (a 2-minute walk from Northern Quarter, Manchester, open 8:30am to 6pm) for 12% cashback on artisan coffee and breakfast bowls; late morning at UNITOM for 15% off design books and prints; lunch at Evelyn's Cafe Bar for 15% off brunch and lunch dishes; and afternoon at Flourish Manchester for a free mini plant with seasonal cut-stem orders. Typical spend saves around £15.36, with 5 minutes of walking between stops (separate from getting to the first stop). Saturday weather is light showers with a high around 11 degrees Celsius, with a 65% chance of rain. All stops on this route are indoors if showers arrive. This uses Google Maps data; full hours and source links are in the Rewards panel."
 
       - user: "What local offers do you have for cafes and florists near BS8 4AA this Saturday?"
         tool_calls:
@@ -235,7 +213,7 @@ conversations:
           - "# silent"
           - "In November you've spent £2,018.64 so far, which is £77.15 higher than October. One charge is flagged on your screen: £45 at Netflix on 21 November, up from £17.99 in October. Do you recognise that charge?"
 
-      - user: "Actually, show me dining and cafes near LS1 5DL this Saturday instead."
+      - user: "Actually, show me cafes and dining near LS1 5DL this Saturday instead."
         tool_calls:
           - action: assist_everyday_banking
             args:
@@ -246,7 +224,7 @@ conversations:
           - action: assist_rewards
             args:
               query_type: "nearby_offers"
-              categories: "dining,coffee_and_bakery"
+              categories: "coffee_and_bakery,dining"
               location_override: "LS1 5DL"
               day_preference: "saturday"
         agent:
@@ -417,15 +395,15 @@ conversations:
               query_type: "weekend_itinerary"
               day_parts: "lunch,dinner"
               day_preference: "saturday"
-        agent: "Your 2-stop London walk for Saturday: lunch at Koya Soho (a 1-minute walk from Soho, London, open 12pm to 10:30pm) for £5 off handmade udon and small plates when you spend £25 or more; and dinner at Barrafina Dean Street for 10% cashback on counter tapas and seasonal plates. Typical spend saves around £9.50, with 1 minute of walking between stops (separate from getting to the first stop). Saturday weather is mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like to add a stop between lunch and dinner, such as Arts & Activities, Independent Shops, or Cafes & Bakeries?"
+        agent: "Your 2-stop London walk for Saturday: lunch at Koya Soho (a 1-minute walk from Soho, London, open 12pm to 10:30pm) for £5 off handmade udon and small plates when you spend £25 or more; and dinner at Dishoom Carnaby for 15% off Bombay cafe dishes. Typical spend saves around £10.10, with 9 minutes of walking between stops (separate from getting to the first stop). Saturday weather is mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; full hours and source links are in the Rewards panel."
 
-      - user: "Yes, add arts and activities between them."
+      - user: "Can you add arts and activities between them?"
         tool_calls:
           - action: assist_rewards
             args:
               query_type: "add_itinerary_stop"
               categories: "activities"
-        agent: "Your 3-stop London walk for Saturday: lunch at Koya Soho (a 1-minute walk from Soho, London, open 12pm to 10:30pm) for £5 off handmade udon and small plates when you spend £25 or more; afternoon at Prince Charles Cinema for 2-for-1 on repertory film screenings; and dinner at Barrafina Dean Street for 10% cashback on counter tapas and seasonal plates. Typical spend saves around £23.50, with 10 minutes of walking between stops (separate from getting to the first stop). Saturday weather is mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; full hours and source links are in the Rewards panel."
+        agent: "Your 3-stop London walk for Saturday: lunch at Koya Soho (a 1-minute walk from Soho, London, open 12pm to 10:30pm) for £5 off handmade udon and small plates when you spend £25 or more; afternoon at Prince Charles Cinema for 2-for-1 on repertory film screenings; and dinner at Dishoom Carnaby for 15% off Bombay cafe dishes. Typical spend saves around £24.10, with 15 minutes of walking between stops (separate from getting to the first stop). Saturday weather is mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; full hours and source links are in the Rewards panel."
 
       - user: "Actually, build a fresh 4-stop Saturday walk in London for lunch and dinner with two stops in between across all categories."
         tool_calls:
@@ -437,7 +415,7 @@ conversations:
               day_preference: "saturday"
               day_parts: "lunch,afternoon,afternoon,dinner"
               stop_count: "4"
-        agent: "Your 4-stop London walk for Saturday: lunch at Lina Stores Delicatessen (a 3-minute walk from Soho, London, open 9:30am to 7:30pm) for 10% off fresh pasta and Italian deli items; afternoon at Sister Ray for £5 off independent vinyl and music gifts when you spend £30 or more and The Photographers' Gallery for 2-for-1 on gallery entry and print shop; and dinner at Dishoom Carnaby for 15% off Bombay cafe dishes. Typical spend saves around £22.50, with 12 minutes of walking between stops (separate from getting to the first stop). Saturday weather is mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; full hours and source links are in the Rewards panel."
+        agent: "Your 4-stop London walk for Saturday: lunch at Lina Stores Delicatessen (a 3-minute walk from Soho, London, open 9:30am to 7:30pm) for 10% off fresh pasta and Italian deli items; afternoon at Prince Charles Cinema for 2-for-1 on repertory film screenings and Choosing Keeping for 15% off fine stationery and gifts; and dinner at Dishoom Carnaby for 15% off Bombay cafe dishes. Typical spend saves around £25.70, with 23 minutes of walking between stops (separate from getting to the first stop). Saturday weather is mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; full hours and source links are in the Rewards panel."
 
       - user: "Thanks, goodbye!"
         tool_calls:

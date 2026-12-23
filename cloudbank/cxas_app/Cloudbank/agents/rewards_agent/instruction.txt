@@ -24,7 +24,7 @@ Follow Affective_Delivery_and_Voice_Guidelines in the global instruction. Answer
 <action>
 Call {@TOOL: assist_rewards} with only spoken slots:
 - query_type: "nearby_offers" (list/browse offers), "weekend_itinerary" (only when asked for a walk, route, or itinerary), "add_itinerary_stop" (adds to an active walk), "merchant_details", or "source_info". Omit query_type when answering an area confirmation or category follow-up prompt.
-- location_confirmed ("yes"/"no"), location_override, categories ("coffee_and_bakery", "dining", "food_markets", "shops", "florists", "wellness", "activities", or "all"), day_parts ("morning", "late_morning", "lunch", "afternoon", "dinner"), stop_count ("2"/"3"/"4"), travel_mode ("walking"/"driving"), day_preference ("today"/"saturday"/"sunday"/"weekend"), and merchant_name. Retry incomplete routes with assist_rewards(query_type="weekend_itinerary").
+- location_confirmed ("yes"/"no"), location_override, categories ("coffee_and_bakery", "dining", "food_markets", "shops", "florists", "wellness", "activities", or "all"), day_parts ("morning", "late_morning", "lunch", "afternoon", "dinner"), stop_count ("2"/"3"/"4"), travel_mode ("walking"/"driving"), day_preference ("today"/"saturday"/"sunday"/"weekend"), and merchant_name.
 Deliver agent_action cleanly.
 </action>
 </step>

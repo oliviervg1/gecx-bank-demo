@@ -1030,6 +1030,23 @@ def test_disputed_subscription_repeat_cancel_omits_offer_and_superseding_turns_b
     assert s_decl["everyday_state"]["pending_redirect_offer"] == {}
     assert s_decl.get("target_agent", "") == ""
 
+    # F18d: Simultaneous redirect_confirmed="yes" + domain query + SAVINGS/MORTGAGES clears the
+    # offer and answers the account query without staging a transfer or carrying freed funds.
+    for spoke_switch in ("SAVINGS", "MORTGAGES"):
+        s_mixed = make_seeded_state("chloe", struct_fixtures)
+        e_mixed = load_controller_namespace("assist_everyday_banking", s_mixed)
+        e_mixed["assist_everyday_banking"](
+            query_type="cancel_subscription", vendor_name="Netflix", anomaly_confirmed="yes"
+        )
+        mixed_res = e_mixed["assist_everyday_banking"](
+            redirect_confirmed="yes", query_type="balance", switch_intent=spoke_switch
+        )
+        mixed_txt = _assert_envelope_and_ui(mixed_res, s_mixed, ui_view_state_schema)
+        assert "£4,250.75" in mixed_txt
+        assert s_mixed["everyday_state"]["pending_redirect_offer"] == {}
+        assert s_mixed.get("target_agent", "") == ""
+        assert s_mixed.get("handoff_context", {}) == {}
+
 
 def test_handoff_context_survives_missing_snapshot_and_strike1_retries_and_oversized_lump_caps(
     struct_fixtures: dict[str, dict[str, Any]],

@@ -52,7 +52,7 @@ from iap_helpers import (
     sign_es256_jwt as _sign_es256_jwt,
 )
 from proxy import __main__ as cli_entry
-from proxy import config, iap, main, maps_static_url, middleware, sessions
+from proxy import config, iap, main, maps_static_url, middleware, polyline_utils, sessions
 from proxy.config import build_session_variables, validate_persona_snapshot
 from proxy.main import app
 from proxy.protocol import MAX_CLIENT_FRAME_BYTES, ClientStart
@@ -2392,7 +2392,11 @@ def test_maps_static_url_itinerary_polylines_and_length_cap(
     test_api_key = "AIzaSyTestPolyMapsKey123456"
     monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", test_api_key)
 
-    pipe_poly = "_p~iF|ps\\U_ulLnnqC"
+    # Valid encoded polyline whose ASCII encoding contains both `|` and `\`.
+    pipe_poly = polyline_utils._encode_polyline_e5(
+        [(5595000, -318800), (5594521, -318321)]
+    )
+    assert "|" in pipe_poly and "\\" in pipe_poly
     r_itin = client.post(
         "/api/maps/static-url",
         headers=_MAPS_VALID_HEADERS,
@@ -2409,8 +2413,30 @@ def test_maps_static_url_itinerary_polylines_and_length_cap(
     assert qs_itin["path"] == [f"color:0x0A4D35FF|weight:5|enc:{pipe_poly}"]
     assert qs_itin["key"] == [test_api_key]
 
-    # 5 huge polylines whose URL-encoded length exceeds 8,192 chars -> drop ALL path params cleanly
-    huge_poly = "|" * 1200
+    # Truncated varint polyline ("~~") is rejected cleanly to markers-only.
+    r_truncated = client.post(
+        "/api/maps/static-url",
+        headers=_MAPS_VALID_HEADERS,
+        json={
+            "merchantIds": ["pilot-roasters", "pilot-bookshop"],
+            "mode": "itinerary",
+            "encodedPolylines": ["~~"],
+        },
+    )
+    assert r_truncated.status_code == 200
+    qs_trunc = urllib.parse.parse_qs(urllib.parse.urlsplit(r_truncated.json()["url"]).query)
+    assert "path" not in qs_trunc
+    assert len(qs_trunc["markers"]) == 2
+
+    # 5 valid high-amplitude zigzag polylines that still exceed 8,192 chars after RDP
+    # simplification -> drop ALL path params cleanly to markers-only.
+    huge_poly = polyline_utils._encode_polyline_e5(
+        [
+            (5595000 + i * 25, -318800 + (500 if i % 2 else -500))
+            for i in range(340)
+        ]
+    )
+    assert 1500 <= len(huge_poly) <= 1800
     r_oversize_poly = client.post(
         "/api/maps/static-url",
         headers=_MAPS_VALID_HEADERS,

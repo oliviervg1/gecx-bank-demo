@@ -269,13 +269,6 @@ export function RewardsPage({ catalog = REWARDS_CATALOG, manualDayKey }: Rewards
         }
       : undefined
 
-  const handleRetryWalkingRoute =
-    agent && rewardsHasLiveAgentData && rewardsView === 'itinerary'
-      ? () => {
-          agent.submitText('Please try loading the full walking route again.')
-        }
-      : undefined
-
   return (
     <div className="pb-6">
       {/* Editorial Page Header */}
@@ -451,7 +444,6 @@ export function RewardsPage({ catalog = REWARDS_CATALOG, manualDayKey }: Rewards
         showOriginPin={mapShowOriginPin}
         areaLabel={activeAreaLabel}
         hasLiveRoutes={hasLiveRoutes}
-        onRetryWalkingRoute={handleRetryWalkingRoute}
       />
 
       {/* Active view panel */}

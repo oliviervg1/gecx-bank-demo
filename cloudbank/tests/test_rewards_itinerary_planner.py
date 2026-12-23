@@ -35,7 +35,6 @@ def test_rewards_itinerary_selection_case(
         day_parts=case.get("day_parts"),
         target_stops=int(case.get("target_stops") or 0),
         locked_ids=case.get("locked_ids"),
-        explicit_include_ids=case.get("explicit_include_ids"),
     )
     assert [m["id"] for m, _ in planned] == case["expected_ids"], case["id"]
     assert [role for _, role in planned] == case["expected_roles"], case["id"]

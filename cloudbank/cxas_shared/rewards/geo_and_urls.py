@@ -1,9 +1,31 @@
 import math
 import re
 from datetime import date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
+
+_COORD_3DP_QUANT = Decimal("0.001")
+
+
+def _quantize_coord_3dp_decimal(coord: float) -> Decimal:
+    """Quantize a finite WGS-84 coordinate to exact 3dp (~110 m) using Decimal ROUND_HALF_UP."""
+    quantized = Decimal(str(float(coord))).quantize(
+        _COORD_3DP_QUANT, rounding=ROUND_HALF_UP
+    )
+    return Decimal("0.000") if quantized == 0 else quantized
+
+
+def _quantize_coord_3dp(coord: float) -> float:
+    """Return exact half-up 3dp quantized float coordinate (never -0.0)."""
+    val = float(_quantize_coord_3dp_decimal(coord))
+    return 0.0 if val == 0.0 else val
+
+
+def _format_coord_3dp(coord: float) -> str:
+    """Format exact half-up 3dp quantized coordinate string (e.g. '53.481', '-2.004', '0.000')."""
+    return str(_quantize_coord_3dp_decimal(coord))
 
 
 def _clean_text_input(raw_text: str) -> str:
@@ -111,8 +133,37 @@ def _is_valid_google_maps_link(raw_url: str) -> bool:
 
 
 def _is_valid_polyline(raw_poly: Any) -> bool:
-    """Validate Google encoded polyline charset (ASCII 0x3F..0x7E) and schema length 2..1800."""
-    return _is_valid_polyline_chars(raw_poly, _MAX_POLYLINE_CHARS)
+    """Validate Google encoded polyline charset, length 2..1800, and >=2 complete WGS-84 varint pairs."""
+    if not isinstance(raw_poly, str) or not (2 <= len(raw_poly) <= _MAX_POLYLINE_CHARS):
+        return False
+    if not all(0x3F <= ord(ch) <= 0x7E for ch in raw_poly):
+        return False
+    n = len(raw_poly)
+    idx = 0
+    lat_e5 = 0
+    lng_e5 = 0
+    points = 0
+    while idx < n:
+        deltas: list[int] = []
+        for _ in range(2):
+            result = 0
+            shift = 0
+            while True:
+                if idx >= n or shift >= 35:
+                    return False
+                chunk = ord(raw_poly[idx]) - 63
+                idx += 1
+                result |= (chunk & 0x1F) << shift
+                shift += 5
+                if chunk < 0x20:
+                    break
+            deltas.append(~(result >> 1) if (result & 1) else (result >> 1))
+        lat_e5 += deltas[0]
+        lng_e5 += deltas[1]
+        if abs(lat_e5) > 9_000_000 or abs(lng_e5) > 18_000_000:
+            return False
+        points += 1
+    return points >= 2
 
 
 def _coerce_grant_id(raw_val: Any) -> int | None:

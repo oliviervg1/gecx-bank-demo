@@ -209,6 +209,19 @@
       }
     },
     {
+      "id": "sparse-activity-afternoon",
+      "city": "sparseville",
+      "category": "activities",
+      "lat": 53.4832,
+      "lng": -2.2351,
+      "itinerary_slot": "afternoon",
+      "fallback_hours_by_day": {
+        "weekday": "11:00-19:00",
+        "saturday": "11:00-19:00",
+        "sunday": "11:00-18:00"
+      }
+    },
+    {
       "id": "onefood-koya",
       "city": "onefoodville",
       "category": "dining",
@@ -351,9 +364,9 @@
       "day_parts": [],
       "expected_ids": [
         "pool-cafe-morning",
-        "pool-shop-records",
+        "pool-shop-late-morning",
         "pool-dining-lunch",
-        "pool-florist-sun-closed"
+        "pool-florist-sun-open"
       ],
       "expected_roles": [
         "morning",
@@ -363,7 +376,7 @@
       ]
     },
     {
-      "id": "shops_and_cafes_overview_carryover_alternates_food_and_shops",
+      "id": "shops_and_cafes_overview_carryover_avoids_stacked_cafes",
       "city_slug": "testville",
       "selected_categories": [
         "shops",
@@ -382,8 +395,8 @@
       "expected_ids": [
         "pool-cafe-morning",
         "pool-shop-late-morning",
-        "pool-cafe-morning-2",
-        "pool-shop-records"
+        "pool-shop-records",
+        "pool-cafe-morning-2"
       ],
       "expected_roles": [
         "morning",
@@ -478,7 +491,7 @@
       "day_parts": [],
       "expected_ids": [
         "pool-wellness-afternoon",
-        "pool-dining-dinner"
+        "pool-dining-lunch"
       ],
       "expected_roles": [
         "morning",
@@ -639,8 +652,8 @@
       ],
       "expected_ids": [
         "pool-deli-late-morning",
-        "pool-shop-late-morning",
-        "pool-florist-sun-open",
+        "pool-shop-records",
+        "pool-florist-sun-closed",
         "pool-dining-dinner"
       ],
       "expected_roles": [
@@ -841,7 +854,7 @@
       "target_stops": 4,
       "expected_ids": [
         "daytime-wellness",
-        "daytime-lunch-2"
+        "daytime-lunch-1"
       ],
       "expected_roles": [
         "morning",
@@ -865,7 +878,7 @@
       ],
       "expected_ids": [
         "pool-deli-late-morning",
-        "pool-cafe-morning-2"
+        "pool-cafe-morning"
       ],
       "expected_roles": [
         "lunch",
@@ -969,13 +982,184 @@
         "pool-cafe-morning",
         "pool-shop-late-morning",
         "pool-dining-lunch",
-        "pool-florist-sun-closed"
+        "pool-florist-sun-open"
       ],
       "expected_roles": [
         "morning",
         "late_morning",
         "lunch",
         "afternoon"
+      ]
+    },
+    {
+      "id": "sunday_food_market_and_activities_morning_lunch_reserves_deli_for_lunch",
+      "city_slug": "testville",
+      "selected_categories": [
+        "food_markets",
+        "activities"
+      ],
+      "day_key": "sunday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [
+        "morning",
+        "lunch"
+      ],
+      "expected_ids": [
+        "pool-activity-near",
+        "pool-deli-late-morning"
+      ],
+      "expected_roles": [
+        "morning",
+        "lunch"
+      ]
+    },
+    {
+      "id": "dining_and_shops_four_stops_uses_dinner_not_afternoon",
+      "city_slug": "testville",
+      "selected_categories": [
+        "dining",
+        "shops"
+      ],
+      "day_key": "saturday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [],
+      "target_stops": 4,
+      "expected_ids": [
+        "pool-shop-records",
+        "pool-dining-dinner",
+        "pool-shop-late-morning",
+        "pool-dining-lunch"
+      ],
+      "expected_roles": [
+        "late_morning",
+        "lunch",
+        "afternoon",
+        "dinner"
+      ]
+    },
+    {
+      "id": "one_activity_and_two_dining_schedules_lunch_afternoon_dinner",
+      "city_slug": "sparseville",
+      "selected_categories": [
+        "dining",
+        "activities"
+      ],
+      "day_key": "weekday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [],
+      "target_stops": 3,
+      "expected_ids": [
+        "sparse-dining-lunch",
+        "sparse-activity-afternoon",
+        "sparse-dining-dinner"
+      ],
+      "expected_roles": [
+        "lunch",
+        "afternoon",
+        "dinner"
+      ]
+    },
+    {
+      "id": "dining_morning_and_lunch_reserves_sole_early_opener_for_morning",
+      "city_slug": "testville",
+      "selected_categories": [
+        "dining"
+      ],
+      "day_key": "saturday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [
+        "morning",
+        "lunch"
+      ],
+      "expected_ids": [
+        "pool-dining-lunch",
+        "pool-dining-dinner"
+      ],
+      "expected_roles": [
+        "morning",
+        "lunch"
+      ]
+    },
+    {
+      "id": "noon_only_dining_never_fills_morning_slot",
+      "city_slug": "testville",
+      "selected_categories": [
+        "dining"
+      ],
+      "day_key": "sunday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [
+        "morning",
+        "lunch"
+      ],
+      "expected_ids": [
+        "pool-dining-lunch"
+      ],
+      "expected_roles": [
+        "lunch"
+      ]
+    },
+    {
+      "id": "noon_only_dining_never_fills_late_morning_slot",
+      "city_slug": "testville",
+      "selected_categories": [
+        "dining"
+      ],
+      "day_key": "sunday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [
+        "late_morning",
+        "lunch"
+      ],
+      "expected_ids": [
+        "pool-dining-lunch"
+      ],
+      "expected_roles": [
+        "lunch"
+      ]
+    },
+    {
+      "id": "locked_dinner_preferred_over_later_closing_unlocked_restaurant_when_extending_all",
+      "city_slug": "testville",
+      "selected_categories": [],
+      "day_key": "saturday",
+      "prioritized_ids": [
+        "pool-deli-late-morning",
+        "pool-dining-far"
+      ],
+      "locked_ids": [
+        "pool-deli-late-morning",
+        "pool-dining-far"
+      ],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [
+        "lunch",
+        "afternoon",
+        "dinner"
+      ],
+      "target_stops": 3,
+      "expected_ids": [
+        "pool-deli-late-morning",
+        "pool-shop-records",
+        "pool-dining-far"
+      ],
+      "expected_roles": [
+        "lunch",
+        "afternoon",
+        "dinner"
       ]
     }
   ]

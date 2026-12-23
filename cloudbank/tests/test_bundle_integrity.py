@@ -607,55 +607,50 @@ def test_callbacks_byte_for_byte_identical_across_all_five_agents() -> None:
             )
 
 
-def test_selective_controller_common_groups_and_deterministic_rewards_regeneration(
+def test_synced_controller_common_and_deterministic_rewards_regeneration(
     tmp_path: Path,
 ) -> None:
-    """Verify selective controller_common groups, proxy polyline import, and byte-identical assist_rewards rebuild."""
-    common_groups = sync_shared.parse_controller_common_groups(
-        (CLOUDBANK_DIR / "cxas_shared" / "controller_common.py").read_text(encoding="utf-8")
+    """Verify full canonical controller_common sync, proxy polyline import, and byte-identical assist_rewards rebuild."""
+    common_src = (CLOUDBANK_DIR / "cxas_shared" / "controller_common.py").read_text(
+        encoding="utf-8"
     )
-    group_defs: dict[str, set[str]] = {}
-    for gname, gcode in common_groups.items():
-        gtree = ast.parse(gcode)
-        group_defs[gname] = {
-            n.name for n in gtree.body if isinstance(n, ast.FunctionDef)
-        }
+    expected_block, _ = sync_shared.render_controller_common_block(common_src)
+    common_fns = {
+        n.name
+        for n in ast.parse(common_src).body
+        if isinstance(n, ast.FunctionDef)
+    }
+    assert common_fns
 
     for ctrl in CONTROLLER_NAMES:
         src = (
             BUNDLE_DIR / "tools" / ctrl / "python_function" / "python_code.py"
         ).read_text(encoding="utf-8")
-        expected_block = sync_shared.render_controller_common_block(
-            common_groups, sync_shared.CONTROLLER_COMMON_GROUPS[ctrl]
-        )
-        assert expected_block in src, f"Selective controller_common drift in {ctrl}"
+        assert expected_block in src, f"controller_common drift in {ctrl}"
 
         tree = ast.parse(src, filename=ctrl)
         defined_fns = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
-        declared_groups = set(sync_shared.CONTROLLER_COMMON_GROUPS[ctrl])
-        for gname, fn_names in group_defs.items():
-            if gname in declared_groups:
-                assert fn_names.issubset(defined_fns), (
-                    f"{ctrl} missing helper(s) from declared group {gname!r}: {fn_names - defined_fns}"
-                )
-            else:
-                leaked = fn_names & defined_fns
-                assert not leaked, (
-                    f"{ctrl} includes undeclared controller_common helper(s) from {gname!r}: {leaked}"
-                )
+        assert common_fns.issubset(defined_fns), (
+            f"{ctrl} missing controller_common helper(s): {common_fns - defined_fns}"
+        )
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module:
                 assert not node.module.startswith(("cxas_shared", "proxy")), (
                     f"Internal import {node.module!r} leaked into {ctrl}"
                 )
 
-    # maps_static_url.py must import directly from proxy.polyline_utils with zero spliced block
+    # maps_static_url.py imports proxy.polyline_utils directly as the sole RDP compaction layer;
+    # assist_rewards keeps only the 3dp Decimal quantizer and charset/varint/length validation (no bundled RDP).
     static_src = (
         CLOUDBANK_DIR / "proxy" / "src" / "proxy" / "maps_static_url.py"
     ).read_text(encoding="utf-8")
-    assert sync_shared.POLYLINE_BEGIN not in static_src
+    assert "# BEGIN SYNCED_POLYLINE_UTILS" not in static_src
     assert "from proxy.polyline_utils import" in static_src
     assert not (CLOUDBANK_DIR / "cxas_shared" / "polyline_utils.py").exists()
+    rewards_bundle_src = (
+        BUNDLE_DIR / "tools" / "assist_rewards" / "python_function" / "python_code.py"
+    ).read_text(encoding="utf-8")
+    assert "_rdp_simplify_e5" not in rewards_bundle_src
 
     # Deterministic regeneration: deleting assist_rewards python_code.py in an isolated copy
     # and running sync_shared.py --write must reproduce the checked-in file byte-for-byte.
@@ -663,7 +658,6 @@ def test_selective_controller_common_groups_and_deterministic_rewards_regenerati
     work_cb.mkdir()
     for subdir in ("shared", "cxas_shared", "cxas_app", "evals", "scripts"):
         shutil.copytree(CLOUDBANK_DIR / subdir, work_cb / subdir)
-    shutil.copytree(CLOUDBANK_DIR / "proxy" / "src", work_cb / "proxy" / "src")
 
     target_rewards = (
         work_cb
