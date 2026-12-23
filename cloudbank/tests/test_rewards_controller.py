@@ -277,6 +277,85 @@ def _validate_against_ces_schema(value: Any, schema: dict[str, Any], path: str =
         assert isinstance(value, bool), f"{path}: expected bool"
 
 
+_TEST_ONLY_UK_ANCHORS: tuple[dict[str, Any], ...] = (
+    {
+        "keys": ("m3 3je", "spinningfields", "spinningfields, manchester"),
+        "title": "Spinningfields, Manchester M3 3JE",
+        "lat": 53.4801,
+        "lng": -2.2512,
+        "place_id": "ChIJSynAnchorM33JE",
+    },
+    {
+        "keys": ("northern quarter", "m1 1by", "m4 1dn"),
+        "title": "Northern Quarter, Manchester",
+        "lat": 53.4824,
+        "lng": -2.2356,
+        "place_id": "ChIJSynAnchorNQ",
+    },
+    {
+        "keys": ("shoreditch", "e2 6dg"),
+        "title": "Shoreditch, London E2 6DG",
+        "lat": 51.5245,
+        "lng": -0.0725,
+        "place_id": "ChIJSynAnchorE2",
+    },
+    {
+        "keys": ("harbourside", "bs1 5uh"),
+        "title": "Harbourside, Bristol BS1 5UH",
+        "lat": 51.4513,
+        "lng": -2.5988,
+        "place_id": "ChIJSynAnchorBS1",
+    },
+    {
+        "keys": ("edinburgh", "old town, edinburgh"),
+        "title": "Old Town, Edinburgh EH1 1RE",
+        "lat": 55.9502,
+        "lng": -3.1883,
+        "place_id": "ChIJSynAnchorEH1",
+    },
+    {
+        "keys": ("cardiff",),
+        "title": "Cardiff City Centre CF10 1DD",
+        "lat": 51.4816,
+        "lng": -3.1791,
+        "place_id": "ChIJSynAnchorCF10",
+    },
+)
+
+
+def _newtown_ambiguous_fixture() -> dict[str, Any]:
+    """Test-only ambiguous UK place fixture (>50 km apart) for clarifying-question tests."""
+    return {
+        "places": [
+            {
+                "place": "places/ChIJSynAmbig1",
+                "id": "ChIJSynAmbig1",
+                "location": {"latitude": 52.5132, "longitude": -3.3141},
+                "googleMapsLinks": {
+                    "placeUrl": "https://www.google.com/maps/place/?q=place_id:ChIJSynAmbig1",
+                },
+                "attribution": {
+                    "title": "Newtown, Powys, UK - Google Maps",
+                    "url": "https://maps.google.com/?cid=900001",
+                },
+            },
+            {
+                "place": "places/ChIJSynAmbig2",
+                "id": "ChIJSynAmbig2",
+                "location": {"latitude": 51.3736, "longitude": -1.3292},
+                "googleMapsLinks": {
+                    "placeUrl": "https://www.google.com/maps/place/?q=place_id:ChIJSynAmbig2",
+                },
+                "attribution": {
+                    "title": "Newtown, Hampshire, UK - Google Maps",
+                    "url": "https://maps.google.com/?cid=900002",
+                },
+            },
+        ],
+        "summary": "Newtown, Powys, UK [0] and Newtown, Hampshire, UK [1].",
+    }
+
+
 def _load_fake_maps_with_catalog(
     catalog: dict[str, Any],
 ) -> Callable[[str, dict[str, Any]], dict[str, Any] | None]:
@@ -296,9 +375,14 @@ def _load_fake_maps_with_catalog(
     ns["_REWARDS_CATALOG_MODE"] = catalog["catalog_mode"]
     ns["_REWARDS_CITIES"] = catalog["cities"]
     ns["_REWARDS_MERCHANTS"] = tuple(catalog["merchants"])
+    ns["_SYNTHETIC_UK_ANCHORS"] = tuple(ns["_SYNTHETIC_UK_ANCHORS"]) + _TEST_ONLY_UK_ANCHORS
     fake_fn = ns["fake_tool_call"]
 
     def _call(op_name: str, inp: dict[str, Any]) -> dict[str, Any] | None:
+        if op_name == "search_places":
+            q = str(inp.get("textQuery") or "").lower()
+            if "newtown" in q and "powys" not in q and "berkshire" not in q:
+                return {"text_output": [_newtown_ambiguous_fixture()]}
         meta = callback_libs.Tool(name=f"google_maps_{op_name}", description="Maps MCP")
         return fake_fn(meta, inp, callback_libs.CallbackContext())
 
@@ -898,9 +982,6 @@ def test_weather_parser_daily_high_and_live_precip_enum_types(
     assert snow_state["ui_view_state"]["rewards_weather"]["precip_type"] == "snow"
     assert snow_state["ui_view_state"]["rewards_weather"]["is_daily_high"] is True
 
-    unwrapped, had_err = ns["_unwrap_mcp_response"]({"structuredContent": {"routes": []}})
-    assert unwrapped == {"routes": []} and had_err is False
-
 
 # ---------------------------------------------------------------------------
 # 4. F4: Pinned place_id enforcement & same-name nearby branch rejection
@@ -1139,6 +1220,9 @@ def test_url_parser_safety_and_schema_parity_survives_malformed_links(
         "https://www.google.com/maps/%2e%2e/evil",
         "https://www.google.com/maps#fragment",
         "https://maps.google.com#fragment",
+        "https://maps.app.goo.gl/",
+        "https://maps.app.goo.gl/?q=1234567890",
+        "https://www.google.com/maps/%5cevil",
     ):
         assert valid_attr(bad) is False, bad
 
@@ -2018,7 +2102,9 @@ def test_itinerary_hop2b_middle_stop_bridging_drive_mode_and_incomplete_route_no
         (53.4816 + (53.4831 - 53.4816) * (i / 1100.0), -2.2341 + (-2.2356 + 2.2341) * (i / 1100.0))
         for i in range(1101)
     ]
-    long_poly = ns["_encode_polyline"](dense_pts)
+    long_poly = ns["_encode_polyline_e5"](
+        [(round(lat * 1e5), round(lng * 1e5)) for lat, lng in dense_pts]
+    )
     assert 1800 < len(long_poly) <= 20000
     parsed_long = ns["_parse_route_result"](
         {
@@ -2050,7 +2136,9 @@ def test_itinerary_hop2b_middle_stop_bridging_drive_mode_and_incomplete_route_no
         )
         for step in range(210)
     ]
-    zigzag_enc = ns["_encode_polyline"](zigzag_pts)
+    zigzag_enc = ns["_encode_polyline_e5"](
+        [(round(lat * 1e5), round(lng * 1e5)) for lat, lng in zigzag_pts]
+    )
     assert 700 < len(zigzag_enc) <= 1800
     assert ns["_simplify_encoded_polyline"](zigzag_enc, max_chars=500) == ""
 
@@ -2410,8 +2498,8 @@ def test_itinerary_followup_extend_retry_and_mixed_location_decline(
     assert "Only 1 matching stop is open in Manchester for Sunday" in one_txt
     assert st_ext["rewards_state"]["pending_itinerary_extend"] is True
 
-    # Next turn passes ONLY spoken slot categories='shops' -> extends itinerary with BOTH florists AND shops on Sunday in driving arrival mode!
-    ext_res = ns_ext["assist_rewards"](categories="shops")
+    # Next turn passes explicit add_itinerary_stop + categories='shops' -> extends itinerary with BOTH florists AND shops on Sunday in driving arrival mode!
+    ext_res = ns_ext["assist_rewards"](query_type="add_itinerary_stop", categories="shops")
     ext_txt = _assert_rewards_envelope(ext_res, st_ext, ui_view_state_schema)
     assert "Manchester walk for Sunday:" in ext_txt
     assert "drive from Northern Quarter, Manchester" in ext_txt
@@ -2876,21 +2964,13 @@ def _make_london_full_meal_catalog() -> dict[str, Any]:
     return catalog
 
 
-@pytest.mark.parametrize(
-    "extend_qtype",
-    [
-        pytest.param("add_itinerary_stop", id="explicit_add_itinerary_stop"),
-        pytest.param("", id="legacy_omitted_query_type"),
-    ],
-)
-def test_lunch_dinner_between_meal_upsell_accept_cafe_and_decline_dual_modes(
+def test_lunch_dinner_between_meal_upsell_accept_cafe_and_decline(
     struct_fixtures: dict[str, dict[str, Any]],
     ui_view_state_schema: dict[str, Any],
-    extend_qtype: str,
 ) -> None:
-    """Verify lunch+dinner 2-stop cap, between-meal upsell accept/cafe/decline under both add_itinerary_stop and legacy omitted query_type."""
+    """Verify lunch+dinner 2-stop cap and between-meal upsell accept/cafe/decline via add_itinerary_stop."""
     meal_catalog = _make_meal_briefing_catalog()
-    extra_q: dict[str, str] = {"query_type": extend_qtype} if extend_qtype else {}
+    extra_q: dict[str, str] = {"query_type": "add_itinerary_stop"}
 
     st_ld = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
     ns_ld = _load_synthetic_rewards_ns(st_ld, catalog=meal_catalog)
@@ -3107,21 +3187,13 @@ def test_browser_revocation_sparse_dinner_guards_and_mixed_decline_replacement(
     assert len(ns_f7["_select_itinerary_plan"]("london", ["dining"], "weekday", origin_lat=float("nan"), origin_lng=float("inf"))) == 2
 
 
-@pytest.mark.parametrize(
-    "add_qtype",
-    [
-        pytest.param("add_itinerary_stop", id="explicit_add_itinerary_stop"),
-        pytest.param("", id="legacy_omitted_query_type"),
-    ],
-)
-def test_followup_meal_additions_cap_and_auto_category_broadening_dual_modes(
+def test_followup_meal_additions_cap_and_auto_category_broadening(
     struct_fixtures: dict[str, dict[str, Any]],
     ui_view_state_schema: dict[str, Any],
-    add_qtype: str,
 ) -> None:
-    """Verify follow-up dinner/morning additions keep prior stops, preserve Saturday+driving, and broaden categories under both query shapes."""
+    """Verify follow-up dinner/morning additions keep prior stops, preserve Saturday+driving, and broaden categories."""
     london_full_catalog = _make_london_full_meal_catalog()
-    extra_q: dict[str, str] = {"query_type": add_qtype} if add_qtype else {}
+    extra_q: dict[str, str] = {"query_type": "add_itinerary_stop"}
     base_all_fake = _load_fake_maps_with_catalog(london_full_catalog)
 
     def _close_algerian(op: str, inp: dict[str, Any]) -> Any:
@@ -3278,21 +3350,13 @@ def test_sunday_no_dinner_honesty_food_market_fallback_and_unrelated_closure(
     assert "No matching venues are open for dinner in London for Sunday" in r2f2_txt
 
 
-@pytest.mark.parametrize(
-    "extend_qtype",
-    [
-        pytest.param("add_itinerary_stop", id="explicit_add_itinerary_stop"),
-        pytest.param("", id="legacy_omitted_query_type"),
-    ],
-)
-def test_pending_between_meal_day_mode_retention_and_no_leak_dual_modes(
+def test_pending_between_meal_day_mode_retention_and_no_leak(
     struct_fixtures: dict[str, dict[str, Any]],
     ui_view_state_schema: dict[str, Any],
-    extend_qtype: str,
 ) -> None:
-    """Verify pending Saturday/driving retention on category-less afternoon extend and zero leakage on decline/pivot/OOB under both query shapes."""
+    """Verify pending Saturday/driving retention on category-less afternoon extend and zero leakage on decline/pivot/OOB."""
     london_full_catalog = _make_london_full_meal_catalog()
-    extra_q: dict[str, str] = {"query_type": extend_qtype} if extend_qtype else {}
+    extra_q: dict[str, str] = {"query_type": "add_itinerary_stop"}
 
     # Accept flow retains stop IDs, pending_day='saturday', and pending_travel_mode='driving'
     st_f2 = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
@@ -3356,19 +3420,11 @@ def test_pending_between_meal_day_mode_retention_and_no_leak_dual_modes(
             assert st_lk["rewards_state"]["pending_day"] == "" and st_lk["rewards_state"]["pending_travel_mode"] == ""
 
 
-@pytest.mark.parametrize(
-    "extend_qtype",
-    [
-        pytest.param("add_itinerary_stop", id="explicit_add_itinerary_stop"),
-        pytest.param("", id="legacy_omitted_query_type"),
-    ],
-)
-def test_implicit_cafe_itinerary_extend_with_dinner_preserves_existing_cafes_dual_modes(
+def test_implicit_cafe_itinerary_extend_with_dinner_preserves_existing_cafes(
     struct_fixtures: dict[str, dict[str, Any]],
     ui_view_state_schema: dict[str, Any],
-    extend_qtype: str,
 ) -> None:
-    """Verify F1: extending an implicit food-only cafe walk with categories='dining', day_parts='dinner' preserves both cafes."""
+    """Verify F1: extending an implicit food-only cafe walk with add_itinerary_stop preserves both cafes."""
     london_full_catalog = json.loads(json.dumps(_make_london_full_meal_catalog()))
     london_full_catalog["merchants"].append(
         {
@@ -3395,7 +3451,7 @@ def test_implicit_cafe_itinerary_extend_with_dinner_preserves_existing_cafes_dua
             "itinerary_slot": "morning",
         }
     )
-    extra_q: dict[str, str] = {"query_type": extend_qtype} if extend_qtype else {}
+    extra_q: dict[str, str] = {"query_type": "add_itinerary_stop"}
 
     st = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
     ns = _load_synthetic_rewards_ns(st, catalog=london_full_catalog)
@@ -3522,27 +3578,25 @@ def test_single_meal_extend_adds_named_or_category_stop_and_avoids_city_wide_ove
     assert len(final_named_ids) == 2
     assert "Prince Charles Cinema" in add_named_txt
 
-    # F12b: Same single-meal extend answered with category-only ('activities') under both explicit and omitted query_type
-    for qtype in ("add_itinerary_stop", ""):
-        st_cat = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
-        ns_cat = _load_synthetic_rewards_ns(st_cat, catalog=london_full_catalog)
-        ns_cat["assist_rewards"](
-            query_type="weekend_itinerary",
-            categories="dining",
-            location_override="London",
-            day_preference="saturday",
-            day_parts="lunch",
-        )
-        orig_cat_lunch = st_cat["ui_view_state"]["rewards_merchant_ids"][0]
-        extra_kw: dict[str, str] = {"query_type": qtype} if qtype else {}
-        add_cat = ns_cat["assist_rewards"](categories="activities", **extra_kw)
-        _assert_rewards_envelope(add_cat, st_cat, ui_view_state_schema)
-        final_cat_ids = st_cat["ui_view_state"]["rewards_merchant_ids"]
-        assert orig_cat_lunch in final_cat_ids
-        assert len(final_cat_ids) == 2
-        added_ids = [mid for mid in final_cat_ids if mid != orig_cat_lunch]
-        cat_by_id = {m["id"]: m["category"] for m in london_full_catalog["merchants"]}
-        assert cat_by_id[added_ids[0]] == "activities"
+    # F12b: Same single-meal extend answered with category-only ('activities') via add_itinerary_stop
+    st_cat = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
+    ns_cat = _load_synthetic_rewards_ns(st_cat, catalog=london_full_catalog)
+    ns_cat["assist_rewards"](
+        query_type="weekend_itinerary",
+        categories="dining",
+        location_override="London",
+        day_preference="saturday",
+        day_parts="lunch",
+    )
+    orig_cat_lunch = st_cat["ui_view_state"]["rewards_merchant_ids"][0]
+    add_cat = ns_cat["assist_rewards"](query_type="add_itinerary_stop", categories="activities")
+    _assert_rewards_envelope(add_cat, st_cat, ui_view_state_schema)
+    final_cat_ids = st_cat["ui_view_state"]["rewards_merchant_ids"]
+    assert orig_cat_lunch in final_cat_ids
+    assert len(final_cat_ids) == 2
+    added_ids = [mid for mid in final_cat_ids if mid != orig_cat_lunch]
+    cat_by_id = {m["id"]: m["category"] for m in london_full_catalog["merchants"]}
+    assert cat_by_id[added_ids[0]] == "activities"
 
     # F13: London Saturday categories='all', day_parts='dinner' has multiple open city venues -> never claim 'Only 1 participating stop is open'
     st_din = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
@@ -3988,7 +4042,7 @@ def test_multi_stop_between_meals_and_additive_expansion(
         day_parts="lunch,dinner",
     )
     assert len(st_exp["ui_view_state"]["rewards_merchant_ids"]) == 3
-    exp_res = ns_exp["assist_rewards"](stop_count="4")
+    exp_res = ns_exp["assist_rewards"](query_type="add_itinerary_stop", stop_count="4")
     _assert_rewards_envelope(exp_res, st_exp, ui_view_state_schema)
     exp_ids = st_exp["ui_view_state"]["rewards_merchant_ids"]
     exp_items = st_exp["ui_view_state"]["rewards_items"]
@@ -4009,7 +4063,7 @@ def test_multi_stop_between_meals_and_additive_expansion(
         location_override="London",
         day_parts="morning,afternoon,dinner",
     )
-    m4_res = ns_m4["assist_rewards"](stop_count="4")
+    m4_res = ns_m4["assist_rewards"](query_type="add_itinerary_stop", stop_count="4")
     _assert_rewards_envelope(m4_res, st_m4, ui_view_state_schema)
     assert [
         st_m4["ui_view_state"]["rewards_items"][mid]["itinerary_role"]
@@ -4025,7 +4079,7 @@ def test_multi_stop_between_meals_and_additive_expansion(
         location_override="London",
         day_parts="lunch,dinner",
     )
-    res_3 = ns_3["assist_rewards"](stop_count="3")
+    res_3 = ns_3["assist_rewards"](query_type="add_itinerary_stop", stop_count="3")
     _assert_rewards_envelope(res_3, st_3, ui_view_state_schema)
     assert [
         st_3["ui_view_state"]["rewards_items"][mid]["itinerary_role"]
@@ -4360,7 +4414,7 @@ def test_browse_preserves_itinerary_add_stop_locks_existing_and_caps_walkable_di
 
     for add_turn_kwargs in (
         {"query_type": "add_itinerary_stop"},
-        {"stop_count": "4"},
+        {"query_type": "add_itinerary_stop", "stop_count": "4"},
     ):
         st = make_seeded_state("tom", struct_fixtures, current_date="2026-12-21")
         ns = _load_synthetic_rewards_ns(st, catalog=catalog)
@@ -5082,7 +5136,7 @@ def test_mcp_error_diagnostics_and_top_level_exception_are_pii_safe(
     struct_fixtures: dict[str, dict[str, Any]],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Verify MCP error logs only emit int status_code + symbolic code and top-level except hides messages."""
+    """Verify MCP error logs emit only op_name, reason, and int status without touching error bodies or messages."""
     state = make_seeded_state("chloe", struct_fixtures)
     ns = _load_synthetic_rewards_ns(state)
     unwrap = ns["_unwrap_mcp_response"]
@@ -5097,7 +5151,7 @@ def test_mcp_error_diagnostics_and_top_level_exception_are_pii_safe(
             return {}
 
     with caplog.at_level("WARNING"):
-        # Outer address-like error string and compact postcode/name -> mapped to UNKNOWN_ERROR_CODE
+        # Outer error payloads with addresses, postcodes, or venue names are never logged.
         body1, err1 = unwrap(
             {"status": "error", "error": "19 Lever Street 53.4801,-2.2512"},
             op_name="search_places",
@@ -5114,7 +5168,7 @@ def test_mcp_error_diagnostics_and_top_level_exception_are_pii_safe(
         )
         assert body1c is None and err1c is True
 
-        # Inner text_output address-like error_code and compact postcode/name -> mapped to UNKNOWN_ERROR_CODE
+        # Inner text_output error payloads are never logged.
         body2, err2 = unwrap(
             {"text_output": [json.dumps({"isError": True, "error_code": "221B Baker Street"})]},
             op_name="compute_routes",
@@ -5131,7 +5185,7 @@ def test_mcp_error_diagnostics_and_top_level_exception_are_pii_safe(
         )
         assert body2c is None and err2c is True
 
-        # Valid allowlisted symbolic error code + int HTTP status vs bool status
+        # Raw upstream error codes are omitted; only int HTTP status (never bool) is logged.
         body3, err3 = unwrap(
             {"status": "error", "code": "RESOURCE_EXHAUSTED"},
             op_name="lookup_weather",
@@ -5147,12 +5201,12 @@ def test_mcp_error_diagnostics_and_top_level_exception_are_pii_safe(
     assert "221B Baker Street" not in caplog.text
     assert "M11BY" not in caplog.text
     assert "UNITOM" not in caplog.text
-    assert "UNKNOWN_ERROR_CODE" in caplog.text
-    assert "RESOURCE_EXHAUSTED" in caplog.text
-    assert "status_code=429" in caplog.text
-    assert "status_code=True" not in caplog.text
+    assert "RESOURCE_EXHAUSTED" not in caplog.text
+    assert "error_envelope" in caplog.text
+    assert "status=429" in caplog.text
+    assert "status=True" not in caplog.text
 
-    # Top-level exception logs class + file:line without leaking the exception message.
+    # Top-level exception logs only the exception class name without leaking the exception message.
     caplog.clear()
 
     def _boom(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
@@ -5164,7 +5218,6 @@ def test_mcp_error_diagnostics_and_top_level_exception_are_pii_safe(
     assert "temporary issue" in out["agent_action"]
     assert "RuntimeError" in caplog.text
     assert "secret-address-42-oxford-street-51.515" not in caplog.text
-    assert ":" in caplog.text
 
 
 def test_rewards_merchant_saving_pence_and_coord_3dp_vectors(

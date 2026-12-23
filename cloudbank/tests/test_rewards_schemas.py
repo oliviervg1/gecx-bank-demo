@@ -191,7 +191,7 @@ def test_sparse_partner_pilot_catalog_passes_push_validator() -> None:
         ("city", "edinburgh\n"),
         ("postcode", "EH1 2HG\n"),
         ("name", "Pilot Blooms\n"),
-        ("category", "food_and_drink"),
+        ("category", "unknown_category"),
         ("pronunciation_hint", ""),
         ("pronunciation_hint", "UNITOM as Unitom\n"),
         ("pronunciation_hint", "UNITOM as Unitom\r"),
@@ -377,8 +377,7 @@ def test_ui_view_state_schema_validates_rewards_payload_and_attribution_bounds(
         lambda p: p["rewards_weather"].__setitem__("precip_type", "tornado"),
         lambda p: p["rewards_weather"].__setitem__("is_daily_high", "yes"),
         lambda p: p.__setitem__("rewards_categories", ["shops", "shops"]),
-        lambda p: p.__setitem__("rewards_categories", ["food_and_drink"]),
-        lambda p: p.__setitem__("rewards_category", "all"),
+        lambda p: p.__setitem__("rewards_categories", ["unknown_category"]),
         lambda p: p.__setitem__("rewards_location_grant_id", 2),
         lambda p: p.__setitem__("rewards_location_source", "browser"),
         lambda p: p["rewards_items"]["manchester-chapter-one-books"].__setitem__(
@@ -439,7 +438,9 @@ def test_ui_view_state_schema_validates_rewards_payload_and_attribution_bounds(
 def test_ws_protocol_schema_validates_client_location_and_revocation(
     ui_view_state_schema: dict[str, Any],
 ) -> None:
-    """Verify ClientStart.clientVersion and ClientLocation.grantId pairing rules."""
+    """Verify ClientStart, ClientLocation.grantId pairing rules, and Maps URL schema/controller parity."""
+    from conftest import load_controller_namespace, make_seeded_state
+
     ws_schema = json.loads(
         (SHARED_DIR / "ws_protocol.schema.json").read_text(encoding="utf-8")
     )
@@ -449,7 +450,7 @@ def test_ws_protocol_schema_validates_client_location_and_revocation(
     ] @ Registry()
     validator = jsonschema.Draft7Validator(ws_schema, registry=registry)
 
-    validator.validate({"type": "start", "persona": "chloe", "clientVersion": 3})
+    validator.validate({"type": "start", "persona": "chloe"})
     validator.validate(
         {
             "type": "location",
@@ -462,15 +463,12 @@ def test_ws_protocol_schema_validates_client_location_and_revocation(
     validator.validate({"type": "location", "lat": None, "lng": None, "grantId": None})
 
     for invalid in (
-        {"type": "start", "persona": "chloe", "clientVersion": 0},
-        {"type": "start", "persona": "chloe", "clientVersion": 101},
-        {"type": "start", "persona": "chloe", "clientVersion": "3"},
+        {"type": "start", "persona": "chloe", "clientVersion": 3},
         {"type": "location", "lat": 53.4824, "lng": None},
         {"type": "location", "lat": None, "lng": -2.2356},
         {"type": "location", "lat": 53.4824, "lng": -2.2356},
         {"type": "location", "lat": 53.4824, "lng": -2.2356, "grantId": None},
         {"type": "location", "lat": 53.4824, "lng": -2.2356, "grantId": 0},
-        {"type": "location", "lat": 53.4824, "lng": -2.2356, "grantId": 1, "resetOverride": True},
         {"type": "location", "lat": None, "lng": None, "grantId": 3},
         {"type": "location", "lat": 91.0, "lng": 0.0, "grantId": 1},
         {"type": "location", "lat": 0.0, "lng": -181.0, "grantId": 1},
@@ -478,3 +476,63 @@ def test_ws_protocol_schema_validates_client_location_and_revocation(
     ):
         with pytest.raises(jsonschema.ValidationError):
             validator.validate(invalid)
+
+    # Verify exact Maps link & attribution URL parity between ui_view_state.schema.json and assist_rewards.
+    ui_validator = jsonschema.Draft7Validator(ui_view_state_schema)
+    chloe_fixture = json.loads((SHARED_DIR / "personas" / "chloe.json").read_text(encoding="utf-8"))
+    ns = load_controller_namespace(
+        "assist_rewards", make_seeded_state("chloe", {"chloe": chloe_fixture})
+    )
+    ctrl_link = ns["_is_valid_google_maps_link"]
+    ctrl_attr = ns["_is_valid_maps_attribution_url"]
+
+    def _schema_link(uri: str) -> bool:
+        return ui_validator.is_valid(
+            {
+                "seq": 1,
+                "page": "rewards",
+                "rewards_items": {
+                    "m-1": {
+                        "distance_meters": 100,
+                        "duration_minutes": 2,
+                        "distance_status": "live",
+                        "hours_text": "Open 09:00-17:00",
+                        "hours_status": "verified",
+                        "maps_uri": uri,
+                    }
+                },
+            }
+        )
+
+    def _schema_attr(uri: str) -> bool:
+        return ui_validator.is_valid(
+            {
+                "seq": 1,
+                "page": "rewards",
+                "maps_sources": [{"title": "Google Maps", "uri": uri, "kind": "place"}],
+            }
+        )
+
+    url_cases: list[tuple[str, bool, bool]] = [
+        ("https://maps.google.com/?cid=1234567890", True, True),
+        ("https://www.google.com/maps/place/?q=place_id:ChIJ1", True, True),
+        ("https://maps.app.goo.gl/abcDEF123456", True, True),
+        ("https://www.google.com/search?q=weather+Manchester", False, True),
+        ("https://www.google.com/search?", False, False),
+        ("https://www.google.com/search?#frag1234567890", False, False),
+        ("https://maps.app.goo.gl/", False, False),
+        ("https://maps.app.goo.gl/?q=1234567890", False, False),
+        ("https://maps.google.com:443/?cid=1234567890", False, False),
+        ("https://MAPS.GOOGLE.COM/?cid=1234567890", False, False),
+        ("https://maps.google.com#frag1234567890", False, False),
+        ("https://www.google.com/maps#frag1234567890", False, False),
+        ("https://www.google.com/maps/../evil12345", False, False),
+        ("https://www.google.com/maps/%2e%2e/evil1", False, False),
+        ("https://www.google.com/maps/%5cevil12345", False, False),
+        ("https://help.netflix.com/en/node/407", False, False),
+    ]
+    for uri, expect_link, expect_attr in url_cases:
+        assert ctrl_link(uri) is expect_link, f"controller link mismatch: {uri}"
+        assert _schema_link(uri) is expect_link, f"schema link mismatch: {uri}"
+        assert ctrl_attr(uri) is expect_attr, f"controller attr mismatch: {uri}"
+        assert _schema_attr(uri) is expect_attr, f"schema attr mismatch: {uri}"

@@ -6,7 +6,7 @@ This document traces four concrete multi-turn conversations across the 5-agent t
 
 ## 1. Hero Journey: Chloe (`Homeowner`, 6 Turns + Disputed Charge Branch)
 
-**Session Handshake on `ClientStart`:** The browser sends `{type: "start", clientVersion: 3, persona: "chloe", timeOfDay: "morning", demoDate: "2026-11-24"}` (validated against `cloudbank/shared/ws_protocol.schema.json`; `cloudbank/proxy` rejects stale `v1` and `v2` tabs omitting or sending `clientVersion < 3` with `ServerSessionExpired` before opening an upstream stream). `cloudbank/proxy` loads `cloudbank/shared/personas/chloe.json` on the server, derives `first_name = "Chloe"` from `snapshot.user.first_name`, binds the upstream `sessionId` to `"chloe"`, and seeds `persona_id`, `first_name`, `demo_date`, `time_of_day`, and `customer_snapshot` into `BidiRunSession` `realtimeInput.variables`.
+**Session Handshake on `ClientStart`:** The browser sends `{type: "start", persona: "chloe", timeOfDay: "morning", demoDate: "2026-11-24"}` (validated against `cloudbank/shared/ws_protocol.schema.json`). `cloudbank/proxy` loads `cloudbank/shared/personas/chloe.json` on the server, derives `first_name = "Chloe"` from `snapshot.user.first_name`, binds the upstream `sessionId` to `"chloe"`, and seeds `persona_id`, `first_name`, `demo_date`, `time_of_day`, and `customer_snapshot` into `BidiRunSession` `realtimeInput.variables`.
 
 | Turn | Caller Utterance | Active Agent(s) | Python Controller Call(s) & Key State Updates | `ui_view_state` (`seq`) & Screen Effect | Concierge Response Summary |
 | :--- | :--- | :--- | :--- | :--- | :--- |

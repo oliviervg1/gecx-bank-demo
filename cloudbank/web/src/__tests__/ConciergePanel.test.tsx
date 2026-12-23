@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, within, fireEvent, act, cleanup } from '@testing-library/react'
 import App from '../App'
-import { buildSandboxedSuggestionDoc } from '../workbench/ConciergePanel'
+import { buildSandboxedSuggestionDoc } from '../workbench/ConciergeMessage'
 
 interface CapturedSocket {
   url: string
@@ -152,7 +152,6 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     await act(async () => {
       ws.deliver({
         type: 'ui_state',
-        tier: 1,
         state: {
           seq: 1,
           page: 'spending',
@@ -176,7 +175,6 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     await act(async () => {
       ws.deliver({
         type: 'ui_state',
-        tier: 1,
         state: {
           seq: 2,
           page: 'spending',
@@ -194,7 +192,6 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     await act(async () => {
       ws.deliver({
         type: 'ui_state',
-        tier: 1,
         state: {
           seq: 3,
           page: 'spending',
@@ -271,7 +268,6 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     await act(async () => {
       ws.deliver({
         type: 'ui_state',
-        tier: 1,
         state: {
           seq: 4,
           page: 'savings',
@@ -288,7 +284,6 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     await act(async () => {
       ws.deliver({
         type: 'ui_state',
-        tier: 1,
         state: {
           seq: 5,
           page: 'mortgage',
@@ -305,13 +300,13 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     )
 
     await act(async () => {
-      ws.deliver({ type: 'ui_state', tier: 1, state: { seq: 6, page: 'profile' } })
+      ws.deliver({ type: 'ui_state', state: { seq: 6, page: 'profile' } })
     })
     expect(document.title).toBe('Cloudbank — Profile')
     expect(await screen.findByText('Debit Card Controls')).toBeInTheDocument()
 
     await act(async () => {
-      ws.deliver({ type: 'ui_state', tier: 1, state: { seq: 7, page: 'home' } })
+      ws.deliver({ type: 'ui_state', state: { seq: 7, page: 'home' } })
     })
     expect(document.title).toBe('Cloudbank — Home')
     expect(await screen.findByText('Accounts Overview')).toBeInTheDocument()
@@ -467,7 +462,6 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     await act(async () => {
       wsMob.deliver({
         type: 'ui_state',
-        tier: 1,
         state: { seq: 1, page: 'spending', view: 'subscriptions' },
       })
       wsMob.deliver({
@@ -593,7 +587,6 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
       ws.deliver({ type: 'transcript', text: 'Weekend plan?', isFinal: true })
       ws.deliver({
         type: 'ui_state',
-        tier: 1,
         state: {
           seq: 1,
           page: 'rewards',
@@ -632,8 +625,7 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
       ws.deliver({ type: 'ready', sessionId: 'sess-voice-bolding' })
     })
 
-    // 1. Empty transcript: ordinary idle pause renders "Session paused" without reload button;
-    //    outdated-client reload notice renders "Update available" with "Reload page" button.
+    // 1. Empty transcript: idle pause renders "Session paused" without reload button
     await act(async () => {
       ws.deliver({ type: 'session_expired', message: 'Session paused due to inactivity' })
     })
@@ -642,25 +634,7 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     expect(idleEmpty).toHaveTextContent(/Session paused due to inactivity/)
     expect(within(idleEmpty).queryByRole('button', { name: 'Reload page' })).toBeNull()
 
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Hold to talk/i }))
-    })
-    const ws2 = sockets[sockets.length - 1]!
-    await act(async () => {
-      ws2.open()
-      ws2.deliver({
-        type: 'session_expired',
-        message: 'A newer version of Cloudbank is available. Reload the page to continue.',
-      })
-    })
-    const reloadEmpty = screen.getByTestId('concierge-paused-state')
-    expect(reloadEmpty).toHaveTextContent('Update available')
-    expect(reloadEmpty).toHaveTextContent(
-      'A newer version of Cloudbank is available. Reload the page to continue.',
-    )
-    expect(within(reloadEmpty).getByRole('button', { name: 'Reload page' })).toBeInTheDocument()
-
-    // Reconnect fresh to test populated transcript formatting + populated paused banners
+    // Reconnect fresh to test populated transcript formatting + populated paused banner
     await act(async () => {
       const input = screen.getByLabelText('Ask your Cloudbank concierge')
       fireEvent.change(input, { target: { value: 'food' } })
@@ -731,36 +705,16 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     expect(summaryItems[3]!.querySelector('strong strong')).toBeNull()
     expect(latest.textContent).not.toContain('**')
 
-    // 2. Populated transcript: ordinary idle expiry shows paused banner (no reload button),
-    //    and version-upgrade expiry shows reload notice with "Reload page" button.
+    // 2. Populated transcript: idle expiry shows paused banner (no reload button)
     await act(async () => {
       ws3.deliver({ type: 'session_expired', message: 'Session paused due to inactivity' })
     })
     const idlePopulated = screen.getByTestId('concierge-paused-banner')
     expect(idlePopulated).toHaveTextContent(/Session paused due to inactivity/)
     expect(within(idlePopulated).queryByRole('button', { name: 'Reload page' })).toBeNull()
-
-    await act(async () => {
-      const input = screen.getByLabelText('Ask your Cloudbank concierge')
-      fireEvent.change(input, { target: { value: 'hello again' } })
-      fireEvent.submit(input.closest('form')!)
-    })
-    const ws4 = sockets[sockets.length - 1]!
-    await act(async () => {
-      ws4.open()
-      ws4.deliver({
-        type: 'session_expired',
-        message: 'A newer version of Cloudbank is available. Reload the page to continue.',
-      })
-    })
-    const reloadPopulated = screen.getByTestId('concierge-paused-banner')
-    expect(reloadPopulated).toHaveTextContent(
-      'A newer version of Cloudbank is available. Reload the page to continue.',
-    )
-    expect(within(reloadPopulated).getByRole('button', { name: 'Reload page' })).toBeInTheDocument()
   })
 
-  it('gives paused expiry and reload notices priority over micDenied in both empty and populated transcripts (F6)', async () => {
+  it('gives paused expiry priority over micDenied in both empty and populated transcripts (F6)', async () => {
     const origMediaDevices = navigator.mediaDevices
     const origAudioCtx = globalThis.AudioContext
     Object.defineProperty(navigator, 'mediaDevices', {
@@ -791,7 +745,7 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
 
       render(<App />)
 
-      // 1. Empty transcript: micDenied followed by session_expired shows paused reload prompt (not mic-blocked state)
+      // 1. Empty transcript: micDenied followed by session_expired shows paused notice (not mic-blocked state)
       const ws1 = sockets[sockets.length - 1]!
       await act(async () => {
         ws1.open()
@@ -806,15 +760,13 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
       await act(async () => {
         ws1.deliver({
           type: 'session_expired',
-          message: 'A newer version of Cloudbank is available. Reload the page to continue.',
+          message: 'Session paused due to inactivity',
         })
       })
       expect(screen.queryByTestId('concierge-mic-blocked-state')).toBeNull()
       const emptyPaused = screen.getByTestId('concierge-paused-state')
-      expect(emptyPaused).toHaveTextContent(
-        'A newer version of Cloudbank is available. Reload the page to continue.',
-      )
-      expect(within(emptyPaused).getByRole('button', { name: 'Reload page' })).toBeInTheDocument()
+      expect(emptyPaused).toHaveTextContent('Session paused')
+      expect(emptyPaused).toHaveTextContent(/Session paused due to inactivity/)
 
       // 2. Populated transcript: micDenied followed by idle expiry shows paused banner (not mic-blocked banner)
       const input = screen.getByLabelText('Ask your Cloudbank concierge')

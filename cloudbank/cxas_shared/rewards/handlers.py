@@ -59,13 +59,10 @@ def _resolve_effective_intent(
     day_preference: str,
     stage: str,
     *,
-    cats_provided: bool = False,
     day_parts_provided: bool = False,
     stop_count_provided: bool = False,
-    pending_itinerary_extend: bool = False,
-    location_confirmed: str = "",
 ) -> str:
-    """Apply explicit intent precedence: explicit query > day_parts/stop_count > pending_intent > extend > inferred."""
+    """Apply explicit intent precedence: explicit query > day_parts/stop_count > pending_intent > inferred."""
     if query == "add_itinerary_stop":
         return "weekend_itinerary"
     if query in ("nearby_offers", "weekend_itinerary"):
@@ -74,13 +71,6 @@ def _resolve_effective_intent(
         return "weekend_itinerary"
     if pending_intent in ("nearby_offers", "weekend_itinerary"):
         return pending_intent
-    if (
-        stage == "itinerary_shown"
-        and pending_itinerary_extend
-        and cats_provided
-        and location_confirmed != "no"
-    ):
-        return "weekend_itinerary"
     if day_preference in ("saturday", "sunday", "weekend") and stage not in (
         "offers_shown",
         "awaiting_categories",
@@ -402,7 +392,7 @@ def _is_pending_between_meal_gap_prompt(
         and pending_extend
         and location_confirmed != "no"
         and not origin_changed
-        and query in ("", "add_itinerary_stop")
+        and query == "add_itinerary_stop"
         and not cats_provided
         and not has_named_stop
         and day_parts_provided
@@ -445,31 +435,16 @@ def _resolve_followup_flags(
         and bool(last_itin_stop_ids)
         and bool(last_itin_roles)
     )
-    is_additive_query = query in ("", "add_itinerary_stop")
     is_itinerary_extend = (
         same_origin_itinerary
         and pending_extend
-        and is_additive_query
+        and query == "add_itinerary_stop"
         and (cats_provided or has_named_stop)
         and location_confirmed != "no"
     )
     is_explicit_add_stop = (
         query == "add_itinerary_stop"
         and has_saved_itinerary
-        and location_confirmed != "no"
-        and not day_changed
-    )
-    is_day_part_add = (
-        has_saved_itinerary
-        and not query
-        and day_parts_provided
-        and location_confirmed != "no"
-        and not day_changed
-    )
-    is_stop_expand = (
-        has_saved_itinerary
-        and not query
-        and stop_count_provided
         and location_confirmed != "no"
         and not day_changed
     )
@@ -496,15 +471,8 @@ def _resolve_followup_flags(
     return {
         "is_itinerary_extend": is_itinerary_extend,
         "is_explicit_add_stop": is_explicit_add_stop,
-        "is_day_part_add": is_day_part_add,
-        "is_stop_expand": is_stop_expand,
         "is_itinerary_retry": is_itinerary_retry,
-        "is_additive_followup": (
-            is_itinerary_extend
-            or is_day_part_add
-            or is_stop_expand
-            or is_explicit_add_stop
-        ),
+        "is_additive_followup": is_itinerary_extend or is_explicit_add_stop,
         "is_pending_gap_prompt": is_pending_gap_prompt,
     }
 
@@ -553,8 +521,8 @@ def _resolve_effective_categories_and_parts(
     else:
         eff_categories = []
 
-    if flags["is_day_part_add"] or (
-        (flags["is_explicit_add_stop"] or flags["is_itinerary_extend"])
+    if (
+        flags["is_additive_followup"]
         and day_parts_provided
         and bool(last_itin_roles)
     ):
@@ -576,7 +544,7 @@ def _resolve_effective_categories_and_parts(
                 list(last_itin_day_parts)
                 + (list(parsed_day_parts) if day_parts_provided else [])
             )
-    elif flags["is_stop_expand"] or flags["is_explicit_add_stop"]:
+    elif flags["is_explicit_add_stop"]:
         eff_day_parts = _expand_active_roles_for_stop_count(
             last_itin_roles,
             eff_stop_count or min(_MAX_ITINERARY_STOPS, len(last_itin_roles) + 1),
@@ -605,7 +573,7 @@ def _resolve_effective_categories_and_parts(
         and not flags["is_pending_gap_prompt"]
         and not flags["is_itinerary_retry"]
     ):
-        if flags["is_day_part_add"] or (flags["is_explicit_add_stop"] and day_parts_provided):
+        if flags["is_explicit_add_stop"] and day_parts_provided:
             eff_categories = _auto_add_day_part_categories(
                 city_slug,
                 resolved_day_key,
@@ -957,15 +925,12 @@ def _prepare_dispatch_context(
         pending_intent,
         day_preference,
         stage,
-        cats_provided=cats_provided,
         day_parts_provided=day_parts_provided,
         stop_count_provided=stop_count_provided,
-        pending_itinerary_extend=pending_extend,
-        location_confirmed=location_confirmed,
     )
     carry_itinerary_pending = stage != "itinerary_shown" or (
         pending_extend
-        and query in ("", "add_itinerary_stop")
+        and query == "add_itinerary_stop"
         and not location_override
         and (cats_provided or bool(merchant_name))
         and location_confirmed != "no"
@@ -1229,8 +1194,8 @@ def _dispatch_rewards(
         origin_changed, city_slug, has_named_stop=bool(merchant_name),
     )
 
-    # Category-less, unnamed between-meal follow-up on a food-only plan prompts for which category to add
-    # BEFORE any day-change clears saved stops, supporting both explicit add_itinerary_stop and legacy omitted query.
+    # Category-less, unnamed between-meal add_itinerary_stop prompts for which category to add
+    # BEFORE any day-change clears saved stops.
     if _is_pending_between_meal_gap_prompt(
         stage=cur_stage,
         pending_extend=cur_pending_extend,
@@ -2358,15 +2323,17 @@ def _handle_switch_intent(switch_intent: str) -> dict:
             "MORTGAGES": ("mortgage_agent", "mortgage options"),
         }
         target, label = targets[switch_intent]
-        if int(context.state.get("pass_count") or "0") > 4:
-            return _stage_spoke_transfer(target, label, clear_handoff=True)
-        # Clear transient multi-turn stage and pending slots on cross-spoke pivots.
-        rewards_st = dict(context.state.get("rewards_state") or {})
-        if rewards_st:
-            _clear_transient_stage(rewards_st)
-            rewards_st["last_overview_ids"] = []
-            context.state["rewards_state"] = rewards_st
-        return _stage_spoke_transfer(target, label, clear_handoff=True)
+
+        def _clear_rewards_on_pivot() -> None:
+            rewards_st = dict(context.state.get("rewards_state") or {})
+            if rewards_st:
+                _clear_transient_stage(rewards_st)
+                rewards_st["last_overview_ids"] = []
+                context.state["rewards_state"] = rewards_st
+
+        return _stage_spoke_transfer(
+            target, label, clear_handoff=True, on_stage=_clear_rewards_on_pivot
+        )
 
     return _handle_unclear()
 

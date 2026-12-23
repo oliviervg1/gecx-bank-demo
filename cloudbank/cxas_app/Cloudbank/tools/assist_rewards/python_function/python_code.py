@@ -4,10 +4,11 @@ import json
 import logging
 import math
 import re
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 # --- module: entrypoint.py ---
@@ -110,11 +111,6 @@ _CATEGORY_SPOKEN_NAMES: dict[str, str] = {
     "florists": "florists and plants",
     "wellness": "wellness and fitness",
     "activities": "arts and activities",
-}
-
-
-_LEGACY_CATEGORY_MAP: dict[str, tuple[str, ...]] = {
-    "food_and_drink": ("coffee_and_bakery", "dining"),
 }
 
 
@@ -316,45 +312,10 @@ def assist_rewards(
             _clean_text_input(merchant_name),
         )
     except Exception as exc:
-        file_name, line_no = _deepest_traceback_location(exc)
-        logger.error(
-            "assist_rewards failed (%s at %s:%d)",
-            type(exc).__name__,
-            file_name,
-            line_no,
-        )
+        logger.error("assist_rewards failed (%s)", type(exc).__name__)
         return {
             "agent_action": "I'm sorry, I ran into a temporary issue checking local rewards. Please try asking again in a moment."
         }
-
-
-_ALLOWED_MCP_ERROR_CODES = frozenset(
-    {
-        "CANCELLED",
-        "UNKNOWN",
-        "INVALID_ARGUMENT",
-        "DEADLINE_EXCEEDED",
-        "NOT_FOUND",
-        "ALREADY_EXISTS",
-        "PERMISSION_DENIED",
-        "RESOURCE_EXHAUSTED",
-        "FAILED_PRECONDITION",
-        "ABORTED",
-        "OUT_OF_RANGE",
-        "UNIMPLEMENTED",
-        "INTERNAL",
-        "UNAVAILABLE",
-        "DATA_LOSS",
-        "UNAUTHENTICATED",
-        "BAD_REQUEST",
-        "UNAUTHORIZED",
-        "FORBIDDEN",
-        "TOO_MANY_REQUESTS",
-        "SERVICE_UNAVAILABLE",
-        "GATEWAY_TIMEOUT",
-        "TIMEOUT",
-    }
-)
 
 
 _PRECIP_TYPE_MAP: dict[str, str] = {
@@ -2110,23 +2071,30 @@ def _unclear_reset_home_response() -> dict[str, str]:
 
 
 # BEGIN GROUP: spoke_pivot
+_DEFAULT_SPOKE_PASS_LIMIT = 4
+
+
 def _stage_spoke_transfer(
     target_agent: str,
     label: str,
     *,
     clear_handoff: bool = False,
-    pass_limit: int = 4,
+    pass_limit: int = _DEFAULT_SPOKE_PASS_LIMIT,
+    on_stage: Callable[[], None] | None = None,
+    action: str = "",
 ) -> dict[str, str]:
-    """Guard pass count and stage target_agent for silent cross-spoke routing."""
+    """Guard pass count, run optional on_stage cleanup, and stage target_agent silently."""
     if int(context.state.get("pass_count") or "0") > pass_limit:
         return {
             "agent_action": f"Sure, tell me what you'd like to check on your {label}."
         }
+    if on_stage is not None:
+        on_stage()
     context.state["unclear_count"] = "0"
     if clear_handoff:
         context.state["handoff_context"] = {}
     context.state["target_agent"] = target_agent
-    return {"agent_action": f"Customer wants to explore {label}."}
+    return {"agent_action": action or f"Customer wants to explore {label}."}
 # END GROUP: spoke_pivot
 
 
@@ -2200,14 +2168,6 @@ def _is_valid_polyline_chars(
     return all(0x3F <= ord(ch) <= 0x7E for ch in raw_poly)
 
 
-def _round_e5(coord: float) -> int:
-    """Convert a finite degree coordinate to nearest integer 1e5 units without round()."""
-    scaled = coord * 100000.0
-    if scaled >= 0.0:
-        return int(math.floor(scaled + 0.5))
-    return -int(math.floor(-scaled + 0.5))
-
-
 def _decode_polyline_e5(
     encoded: str, max_chars: int = _MAX_RAW_POLYLINE_CHARS
 ) -> list[tuple[int, int]]:
@@ -2249,16 +2209,6 @@ def _decode_polyline_e5(
     return points
 
 
-def _decode_polyline(
-    encoded: str, max_chars: int = _MAX_RAW_POLYLINE_CHARS
-) -> list[tuple[float, float]]:
-    """Decode a Google encoded polyline into (lat, lng) degree pairs, or []."""
-    pts_e5 = _decode_polyline_e5(encoded, max_chars)
-    if not pts_e5:
-        return []
-    return [(lat_e5 / 100000.0, lng_e5 / 100000.0) for lat_e5, lng_e5 in pts_e5]
-
-
 def _encode_signed_varint(delta: int) -> str:
     """Encode one signed integer coordinate delta in Google polyline varint format."""
     val = ~(delta << 1) if delta < 0 else (delta << 1)
@@ -2285,25 +2235,6 @@ def _encode_polyline_e5(points_e5: list[tuple[int, int]]) -> str:
         prev_lat = lat_e5
         prev_lng = lng_e5
     return "".join(out)
-
-
-def _encode_polyline(points: list[tuple[float, float]]) -> str:
-    """Encode finite (lat, lng) degree waypoints into a Google encoded polyline."""
-    if len(points) < 2:
-        return ""
-    pts_e5: list[tuple[int, int]] = []
-    for lat, lng in points:
-        if (
-            not math.isfinite(lat)
-            or not math.isfinite(lng)
-            or lat < -90.0
-            or lat > 90.0
-            or lng < -180.0
-            or lng > 180.0
-        ):
-            return ""
-        pts_e5.append((_round_e5(lat), _round_e5(lng)))
-    return _encode_polyline_e5(pts_e5)
 
 
 def _point_segment_dist_sq(
@@ -2464,73 +2395,37 @@ def _is_within_route_bounds(dist_meters: int, duration_minutes: int) -> bool:
     )
 
 
-def _parse_strict_https_url(raw_url: str) -> tuple[str, str, str] | None:
-    """Validate strict lowercase HTTPS URL aligned character-for-character with ui_view_state.schema.json."""
+# Aligned with shared/ui_view_state.schema.json (safeGoogleMapsHttpsUri / safeMapsAttributionHttpsUri).
+_MAPS_LINK_RE = re.compile(
+    r"^https://(?:maps\.google\.com(?:/|\?|$)|www\.google\.com/maps(?:/|\?|$)|maps\.app\.goo\.gl/[^\s#/?])"
+)
+_MAPS_ATTRIBUTION_RE = re.compile(
+    r"^https://(?:maps\.google\.com(?:/|\?|$)|www\.google\.com/maps(?:/|\?|$)|maps\.app\.goo\.gl/[^\s#/?]|www\.google\.com/search\?[^\s#])"
+)
+_UNSAFE_URL_CHARS_RE = re.compile(r"(?:\.\.|%2[eE]|%5[cC]|\\|[<>\s\x00-\x1f\x7f])")
+
+
+def _matches_maps_url(raw_url: str, pattern: re.Pattern[str]) -> bool:
+    """Validate bounded strict lowercase HTTPS Maps/attribution URL against schema regex."""
     if not isinstance(raw_url, str) or not (24 <= len(raw_url) <= 512):
-        return None
-    if not raw_url.startswith("https://"):
-        return None
-    if any(
-        ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() or ch in "<>\\"
-        for ch in raw_url
-    ):
-        return None
-    low_raw = raw_url.lower()
-    if ".." in raw_url or "%2e" in low_raw:
-        return None
+        return False
+    if _UNSAFE_URL_CHARS_RE.search(raw_url) or not pattern.match(raw_url):
+        return False
     try:
         parsed = urlsplit(raw_url)
     except ValueError:
-        return None
-    if parsed.scheme != "https" or parsed.username is not None or parsed.password is not None:
-        return None
-    # Exact lowercase netloc rejects mixed-case hosts, explicit :443 ports, userinfo, and trailing dots.
-    netloc = parsed.netloc
-    if netloc not in ("maps.google.com", "www.google.com", "maps.app.goo.gl"):
-        return None
-    # Match schema boundary: reject fragment immediately after host or /maps without '/' or '?'.
-    if parsed.fragment and not parsed.query:
-        if netloc == "maps.google.com" and not parsed.path:
-            return None
-        if netloc == "www.google.com" and parsed.path == "/maps":
-            return None
-    for candidate_path in (parsed.path, unquote(parsed.path)):
-        if "\\" in candidate_path or any(seg == ".." for seg in candidate_path.split("/")):
-            return None
-    return netloc, parsed.path, parsed.query
+        return False
+    return parsed.scheme == "https" and parsed.username is None and parsed.password is None
 
 
 def _is_valid_maps_attribution_url(raw_url: str) -> bool:
     """Allow exact Google Maps and Google Search attribution HTTPS URLs matching ui_view_state schema."""
-    parts = _parse_strict_https_url(raw_url)
-    if parts is None:
-        return False
-    host, path, query = parts
-    if host == "maps.google.com":
-        return path == "" or path.startswith("/")
-    if host == "maps.app.goo.gl":
-        return path.startswith("/") and len(path) > 1
-    if host == "www.google.com":
-        if path == "/maps" or path.startswith("/maps/"):
-            return True
-        if path == "/search" and bool(query):
-            return True
-    return False
+    return _matches_maps_url(raw_url, _MAPS_ATTRIBUTION_RE)
 
 
 def _is_valid_google_maps_link(raw_url: str) -> bool:
     """Allow exact Google Maps deep links (never Google Search URLs) for venue buttons."""
-    parts = _parse_strict_https_url(raw_url)
-    if parts is None:
-        return False
-    host, path, _ = parts
-    if host == "maps.google.com":
-        return path == "" or path.startswith("/")
-    if host == "maps.app.goo.gl":
-        return path.startswith("/") and len(path) > 1
-    if host == "www.google.com":
-        return path == "/maps" or path.startswith("/maps/")
-    return False
+    return _matches_maps_url(raw_url, _MAPS_LINK_RE)
 
 
 def _is_valid_polyline(raw_poly: Any) -> bool:
@@ -2680,41 +2575,6 @@ def _start_mcp_call(op_name: str, payload: dict[str, Any]) -> Any:
     raise ValueError(f"Unsupported Maps MCP operation: {op_name}")
 
 
-def _deepest_traceback_location(exc: BaseException) -> tuple[str, int]:
-    """Return safe (basename, lineno) for the deepest traceback frame without logging messages."""
-    try:
-        tb = exc.__traceback__
-        if tb is None:
-            return "<unknown>", 0
-        while tb.tb_next is not None:
-            tb = tb.tb_next
-        filename = str(tb.tb_frame.f_code.co_filename or "<unknown>")
-        basename = filename.rsplit("/", 1)[-1].rsplit("\\", 1)[-1] or "<unknown>"
-        return basename, int(tb.tb_lineno or 0)
-    except Exception:
-        return "<unknown>", 0
-
-
-def _safe_error_code(raw: Any) -> str:
-    """Allow only known canonical symbolic gRPC/HTTP error codes; map everything else safely."""
-    if isinstance(raw, str) and raw in _ALLOWED_MCP_ERROR_CODES:
-        return raw
-    return "UNKNOWN_ERROR_CODE"
-
-
-def _extract_mcp_error_code(body: dict[str, Any]) -> str:
-    """Extract an allowlisted symbolic error code strictly from structured code fields."""
-    for key in ("error_code", "errorCode", "code"):
-        if key in body:
-            return _safe_error_code(body.get(key))
-    err_field = body.get("error")
-    if isinstance(err_field, dict):
-        for key in ("code", "status", "error_code"):
-            if key in err_field:
-                return _safe_error_code(err_field.get(key))
-    return "UNKNOWN_ERROR_CODE"
-
-
 def _safe_http_status(resp: Any) -> int | None:
     """Read integer HTTP status_code if present on an ExternalResponse without raising."""
     try:
@@ -2726,35 +2586,14 @@ def _safe_http_status(resp: Any) -> int | None:
     return None
 
 
-def _log_mcp_error(
-    op_name: str,
-    status_code: int | None,
-    body: dict[str, Any] | None = None,
-    *,
-    reason: str = "error",
-) -> None:
-    """Log strictly safe integer status_code and symbolic error code; never raise."""
-    try:
-        label = op_name or "mcp"
-        status_str = str(status_code) if status_code is not None else "none"
-        if body is not None:
-            err_code = _extract_mcp_error_code(body)
-            logger.warning(
-                "assist_rewards %s %s (status_code=%s, error_code=%s)",
-                label,
-                reason,
-                status_str,
-                err_code,
-            )
-        else:
-            logger.warning(
-                "assist_rewards %s %s (status_code=%s)",
-                label,
-                reason,
-                status_str,
-            )
-    except Exception:
-        pass
+def _log_mcp_warning(op_name: str, reason: str, status_code: int | None) -> None:
+    """Log strictly op_name, reason, and integer status_code (never raw error bodies or PII)."""
+    logger.warning(
+        "assist_rewards %s %s (status=%s)",
+        op_name or "mcp",
+        reason,
+        status_code if status_code is not None else "none",
+    )
 
 
 def _unwrap_mcp_response(
@@ -2762,7 +2601,7 @@ def _unwrap_mcp_response(
 ) -> tuple[dict[str, Any] | None, bool]:
     """Unwrap live CXAS ExternalResponse or fake dict; return (payload_dict, had_error)."""
     if resp is None:
-        _log_mcp_error(op_name, None, reason="empty_response")
+        _log_mcp_warning(op_name, "empty_response", None)
         return None, True
     status_code: int | None = None
     if isinstance(resp, dict):
@@ -2770,56 +2609,41 @@ def _unwrap_mcp_response(
     else:
         status_code = _safe_http_status(resp)
         if not resp.ok or not resp.text:
-            _log_mcp_error(op_name, status_code, reason="http_error")
+            _log_mcp_warning(op_name, "http_error", status_code)
             return None, True
         try:
             body = resp.json()
         except Exception:
-            _log_mcp_error(op_name, status_code, reason="invalid_json")
+            _log_mcp_warning(op_name, "invalid_json", status_code)
             return None, True
     if not isinstance(body, dict):
-        _log_mcp_error(op_name, status_code, reason="non_dict_payload")
+        _log_mcp_warning(op_name, "non_dict_payload", status_code)
         return None, True
     if body.get("status") == "error" or body.get("isError") is True:
-        _log_mcp_error(op_name, status_code, body, reason="error_envelope")
+        _log_mcp_warning(op_name, "error_envelope", status_code)
         return None, True
 
-    if isinstance(body.get("structuredContent"), dict):
-        body = body["structuredContent"]
-    else:
-        text_out = body.get("text_output")
-        if isinstance(text_out, list) and text_out:
-            first = text_out[0]
-            if isinstance(first, dict):
-                body = first
-            elif isinstance(first, str) and first.strip():
-                try:
-                    parsed = json.loads(first)
-                except Exception:
-                    _log_mcp_error(op_name, status_code, reason="invalid_text_output_json")
-                    return None, True
-                if not isinstance(parsed, dict):
-                    _log_mcp_error(op_name, status_code, reason="non_dict_text_output")
-                    return None, True
-                body = parsed
-            else:
-                _log_mcp_error(op_name, status_code, reason="empty_text_output")
+    text_out = body.get("text_output")
+    if isinstance(text_out, list) and text_out:
+        first = text_out[0]
+        if isinstance(first, dict):
+            body = first
+        elif isinstance(first, str) and first.strip():
+            try:
+                parsed = json.loads(first)
+            except Exception:
+                _log_mcp_warning(op_name, "invalid_text_output_json", status_code)
                 return None, True
-        elif isinstance(body.get("content"), list) and body["content"]:
-            first_content = body["content"][0]
-            if isinstance(first_content, dict) and isinstance(first_content.get("text"), str):
-                try:
-                    parsed = json.loads(first_content["text"])
-                except Exception:
-                    _log_mcp_error(op_name, status_code, reason="invalid_content_json")
-                    return None, True
-                if not isinstance(parsed, dict):
-                    _log_mcp_error(op_name, status_code, reason="non_dict_content")
-                    return None, True
-                body = parsed
+            if not isinstance(parsed, dict):
+                _log_mcp_warning(op_name, "non_dict_text_output", status_code)
+                return None, True
+            body = parsed
+        else:
+            _log_mcp_warning(op_name, "empty_text_output", status_code)
+            return None, True
 
     if body.get("status") == "error" or body.get("isError") is True:
-        _log_mcp_error(op_name, status_code, body, reason="inner_error_envelope")
+        _log_mcp_warning(op_name, "inner_error_envelope", status_code)
         return None, True
     return body, False
 
@@ -3815,8 +3639,6 @@ def _parse_categories_arg(raw: str) -> tuple[list[str], bool]:
     for tok in tokens:
         if tok in _CATEGORY_DISPLAY_NAMES:
             found.add(tok)
-        elif tok in _LEGACY_CATEGORY_MAP:
-            found.update(_LEGACY_CATEGORY_MAP[tok])
     ordered = [cat for cat in _CANONICAL_CATEGORIES if cat in found]
     return ordered, True
 
@@ -3832,8 +3654,6 @@ def _coerce_saved_categories(raw: Any) -> list[str]:
     for val in str_vals:
         if val in _CATEGORY_DISPLAY_NAMES:
             found.add(val)
-        elif val in _LEGACY_CATEGORY_MAP:
-            found.update(_LEGACY_CATEGORY_MAP[val])
     return [cat for cat in _CANONICAL_CATEGORIES if cat in found]
 
 
@@ -5789,13 +5609,10 @@ def _resolve_effective_intent(
     day_preference: str,
     stage: str,
     *,
-    cats_provided: bool = False,
     day_parts_provided: bool = False,
     stop_count_provided: bool = False,
-    pending_itinerary_extend: bool = False,
-    location_confirmed: str = "",
 ) -> str:
-    """Apply explicit intent precedence: explicit query > day_parts/stop_count > pending_intent > extend > inferred."""
+    """Apply explicit intent precedence: explicit query > day_parts/stop_count > pending_intent > inferred."""
     if query == "add_itinerary_stop":
         return "weekend_itinerary"
     if query in ("nearby_offers", "weekend_itinerary"):
@@ -5804,13 +5621,6 @@ def _resolve_effective_intent(
         return "weekend_itinerary"
     if pending_intent in ("nearby_offers", "weekend_itinerary"):
         return pending_intent
-    if (
-        stage == "itinerary_shown"
-        and pending_itinerary_extend
-        and cats_provided
-        and location_confirmed != "no"
-    ):
-        return "weekend_itinerary"
     if day_preference in ("saturday", "sunday", "weekend") and stage not in (
         "offers_shown",
         "awaiting_categories",
@@ -6132,7 +5942,7 @@ def _is_pending_between_meal_gap_prompt(
         and pending_extend
         and location_confirmed != "no"
         and not origin_changed
-        and query in ("", "add_itinerary_stop")
+        and query == "add_itinerary_stop"
         and not cats_provided
         and not has_named_stop
         and day_parts_provided
@@ -6175,31 +5985,16 @@ def _resolve_followup_flags(
         and bool(last_itin_stop_ids)
         and bool(last_itin_roles)
     )
-    is_additive_query = query in ("", "add_itinerary_stop")
     is_itinerary_extend = (
         same_origin_itinerary
         and pending_extend
-        and is_additive_query
+        and query == "add_itinerary_stop"
         and (cats_provided or has_named_stop)
         and location_confirmed != "no"
     )
     is_explicit_add_stop = (
         query == "add_itinerary_stop"
         and has_saved_itinerary
-        and location_confirmed != "no"
-        and not day_changed
-    )
-    is_day_part_add = (
-        has_saved_itinerary
-        and not query
-        and day_parts_provided
-        and location_confirmed != "no"
-        and not day_changed
-    )
-    is_stop_expand = (
-        has_saved_itinerary
-        and not query
-        and stop_count_provided
         and location_confirmed != "no"
         and not day_changed
     )
@@ -6226,15 +6021,8 @@ def _resolve_followup_flags(
     return {
         "is_itinerary_extend": is_itinerary_extend,
         "is_explicit_add_stop": is_explicit_add_stop,
-        "is_day_part_add": is_day_part_add,
-        "is_stop_expand": is_stop_expand,
         "is_itinerary_retry": is_itinerary_retry,
-        "is_additive_followup": (
-            is_itinerary_extend
-            or is_day_part_add
-            or is_stop_expand
-            or is_explicit_add_stop
-        ),
+        "is_additive_followup": is_itinerary_extend or is_explicit_add_stop,
         "is_pending_gap_prompt": is_pending_gap_prompt,
     }
 
@@ -6283,8 +6071,8 @@ def _resolve_effective_categories_and_parts(
     else:
         eff_categories = []
 
-    if flags["is_day_part_add"] or (
-        (flags["is_explicit_add_stop"] or flags["is_itinerary_extend"])
+    if (
+        flags["is_additive_followup"]
         and day_parts_provided
         and bool(last_itin_roles)
     ):
@@ -6306,7 +6094,7 @@ def _resolve_effective_categories_and_parts(
                 list(last_itin_day_parts)
                 + (list(parsed_day_parts) if day_parts_provided else [])
             )
-    elif flags["is_stop_expand"] or flags["is_explicit_add_stop"]:
+    elif flags["is_explicit_add_stop"]:
         eff_day_parts = _expand_active_roles_for_stop_count(
             last_itin_roles,
             eff_stop_count or min(_MAX_ITINERARY_STOPS, len(last_itin_roles) + 1),
@@ -6335,7 +6123,7 @@ def _resolve_effective_categories_and_parts(
         and not flags["is_pending_gap_prompt"]
         and not flags["is_itinerary_retry"]
     ):
-        if flags["is_day_part_add"] or (flags["is_explicit_add_stop"] and day_parts_provided):
+        if flags["is_explicit_add_stop"] and day_parts_provided:
             eff_categories = _auto_add_day_part_categories(
                 city_slug,
                 resolved_day_key,
@@ -6687,15 +6475,12 @@ def _prepare_dispatch_context(
         pending_intent,
         day_preference,
         stage,
-        cats_provided=cats_provided,
         day_parts_provided=day_parts_provided,
         stop_count_provided=stop_count_provided,
-        pending_itinerary_extend=pending_extend,
-        location_confirmed=location_confirmed,
     )
     carry_itinerary_pending = stage != "itinerary_shown" or (
         pending_extend
-        and query in ("", "add_itinerary_stop")
+        and query == "add_itinerary_stop"
         and not location_override
         and (cats_provided or bool(merchant_name))
         and location_confirmed != "no"
@@ -6959,8 +6744,8 @@ def _dispatch_rewards(
         origin_changed, city_slug, has_named_stop=bool(merchant_name),
     )
 
-    # Category-less, unnamed between-meal follow-up on a food-only plan prompts for which category to add
-    # BEFORE any day-change clears saved stops, supporting both explicit add_itinerary_stop and legacy omitted query.
+    # Category-less, unnamed between-meal add_itinerary_stop prompts for which category to add
+    # BEFORE any day-change clears saved stops.
     if _is_pending_between_meal_gap_prompt(
         stage=cur_stage,
         pending_extend=cur_pending_extend,
@@ -8088,15 +7873,17 @@ def _handle_switch_intent(switch_intent: str) -> dict:
             "MORTGAGES": ("mortgage_agent", "mortgage options"),
         }
         target, label = targets[switch_intent]
-        if int(context.state.get("pass_count") or "0") > 4:
-            return _stage_spoke_transfer(target, label, clear_handoff=True)
-        # Clear transient multi-turn stage and pending slots on cross-spoke pivots.
-        rewards_st = dict(context.state.get("rewards_state") or {})
-        if rewards_st:
-            _clear_transient_stage(rewards_st)
-            rewards_st["last_overview_ids"] = []
-            context.state["rewards_state"] = rewards_st
-        return _stage_spoke_transfer(target, label, clear_handoff=True)
+
+        def _clear_rewards_on_pivot() -> None:
+            rewards_st = dict(context.state.get("rewards_state") or {})
+            if rewards_st:
+                _clear_transient_stage(rewards_st)
+                rewards_st["last_overview_ids"] = []
+                context.state["rewards_state"] = rewards_st
+
+        return _stage_spoke_transfer(
+            target, label, clear_handoff=True, on_stage=_clear_rewards_on_pivot
+        )
 
     return _handle_unclear()
 

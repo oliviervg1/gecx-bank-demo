@@ -3,7 +3,7 @@
 
 import rawRewardsCatalog from '../../../shared/rewards_merchants.json'
 import {
-  isAllowedMapsLinkUrl,
+  isAllowedGoogleMapsUrl,
   type PersonaId,
   type RewardsCanonicalCategoryId,
   type RewardsItemState,
@@ -490,7 +490,7 @@ export function resolveMerchantMapsLink(
   live: RewardsItemState | undefined,
   travelMode: RewardsTravelMode,
 ): { href: string; label: 'Directions' | 'Open in Google Maps' } {
-  if (live?.maps_uri && isAllowedMapsLinkUrl(live.maps_uri)) {
+  if (live?.maps_uri && isAllowedGoogleMapsUrl(live.maps_uri)) {
     const isDirections = /\/maps\/dir\b/i.test(live.maps_uri)
     return {
       href: live.maps_uri,

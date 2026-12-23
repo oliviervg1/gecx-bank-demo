@@ -1,8 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { formatDayOrdinal, ordinalSuffix } from '../util/dates'
 import {
-  defaultDemoDateForNow,
-  formatIsoDate,
   formatIsoDayMonthYear,
   isValidIsoCalendarDate,
   monthNameForOffset,
@@ -12,12 +10,6 @@ import {
 } from '../util/demoClock'
 
 describe('demoClock: timezone-safe integer-component dates', () => {
-  it('formats local calendar dates without UTC shift and anchors default day to 24 across all months', () => {
-    expect(formatIsoDate(new Date(2026, 1, 24))).toBe('2026-02-24')
-    expect(defaultDemoDateForNow(new Date(2026, 1, 28))).toBe('2026-02-24')
-    expect(defaultDemoDateForNow(new Date(2026, 10, 10))).toBe('2026-11-24')
-  })
-
   it('validates real calendar dates and rejects impossible dates', () => {
     expect(isValidIsoCalendarDate('2026-11-24')).toBe(true)
     expect(isValidIsoCalendarDate('2028-02-29')).toBe(true)

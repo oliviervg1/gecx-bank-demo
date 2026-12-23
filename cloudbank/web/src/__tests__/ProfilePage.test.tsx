@@ -9,21 +9,15 @@ import { AgentContext } from '../agent/AgentProvider'
 function makeAgent() {
   return {
     phase: 'ready' as const,
-    connState: 'ready' as const,
-    micState: 'idle' as const,
     sessionId: 'sess-1',
     turns: [],
     activeAgentName: 'root_agent',
     latestUiState: null,
-    latestUiTier: null,
-    transcript: null,
-    agentText: null,
     errorMessage: null,
     micDenied: false,
     pushToTalk: true,
     beginTalking: vi.fn().mockResolvedValue(undefined),
     endTalking: vi.fn(),
-    startMic: vi.fn().mockResolvedValue(undefined),
     stopMic: vi.fn(),
     submitText: vi.fn(),
     reconnect: vi.fn(),
@@ -58,18 +52,12 @@ describe('ProfilePage & app-level sign-out', () => {
     expect(screen.getByText('Your debit card is frozen.')).toBeInTheDocument()
   })
 
-  it('calls agent.disconnect({ clearTurns: true }) on standalone Log out and reconnects on Sign back in', () => {
+  it('calls agent.disconnect({ clearTurns: true }) on standalone Log out', () => {
     const a = renderProfile()
     act(() => {
       fireEvent.click(screen.getByRole('button', { name: /log out securely/i }))
     })
     expect(a.disconnect).toHaveBeenCalledWith({ clearTurns: true })
-    expect(screen.getByRole('heading', { level: 1, name: /signed out/i })).toBeInTheDocument()
-
-    act(() => {
-      fireEvent.click(screen.getByRole('button', { name: /sign back in/i }))
-    })
-    expect(a.reconnect).toHaveBeenCalled()
   })
 
   it('lifts Log out securely to app level, hiding TabBar, ConciergePanel, and turns until Sign back in or persona switch', async () => {

@@ -8,7 +8,6 @@ import {
   resolveTimeOfDay,
 } from '../util/demoClock'
 import {
-  CLIENT_PROTOCOL_VERSION,
   type ClientStartMsg,
   type PersonaId,
   type TimeOfDay,
@@ -37,7 +36,6 @@ export function buildClientStart(
     persona,
     timeOfDay,
     demoDate,
-    clientVersion: CLIENT_PROTOCOL_VERSION,
   }
 
   if (typeof opts.sessionId === 'string' && opts.sessionId.length > 0) {

@@ -134,8 +134,6 @@ function StateHandle() {
 function makeStubAgent(overrides: Partial<AgentContextValue> = {}): AgentContextValue {
   return {
     phase: 'ready',
-    connState: 'ready',
-    micState: 'idle',
     sessionId: 'sess-stub',
     micDenied: false,
     authExpired: false,
@@ -145,9 +143,6 @@ function makeStubAgent(overrides: Partial<AgentContextValue> = {}): AgentContext
     activeAgentName: 'root_agent',
     turns: [],
     latestUiState: null,
-    latestUiTier: null,
-    transcript: null,
-    agentText: null,
     errorMessage: null,
     locationStatus: 'unchanged',
     locationCoords: null,
@@ -158,7 +153,6 @@ function makeStubAgent(overrides: Partial<AgentContextValue> = {}): AgentContext
     clearBrowserLocation: vi.fn(),
     beginTalking: vi.fn(async () => {}),
     endTalking: vi.fn(),
-    startMic: vi.fn(async () => {}),
     stopMic: vi.fn(),
     submitText: vi.fn(),
     reconnect: vi.fn(),

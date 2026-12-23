@@ -17,16 +17,6 @@ from starlette.responses import PlainTextResponse
 
 from .auth import GoogleTokenProvider
 from .config import (
-    DEFAULT_BIND_HOST,
-    DEFAULT_DEMO_DATE,
-    DEFAULT_KEEPALIVE_SECONDS,
-    DEFAULT_MAX_IDLE_SECONDS,
-    DEFAULT_MAX_SESSION_SECONDS,
-    DEFAULT_MAX_SESSIONS,
-    DEFAULT_MAX_SESSIONS_PER_USER,
-    DEFAULT_START_TIMEOUT_SECONDS,
-    DEFAULT_TIME_OF_DAY,
-    MAX_SNAPSHOT_BYTES,
     MAX_UPSTREAM_FRAME_BYTES,
     VALID_PERSONAS,
     VariableValidationError,
@@ -38,7 +28,6 @@ from .config import (
     max_session_seconds,
     should_warm_credentials,
     start_timeout_seconds,
-    validate_persona_snapshot,
     validate_runtime_security_config,
     validate_start_params,
 )
@@ -63,42 +52,16 @@ from .protocol import (
     BrowserDisconnectError,
     ClientStart,
     ServerError,
-    ServerSessionExpired,
     parse_client_msg,
     serialize_server_msg,
 )
-from .relay import (
-    MIN_CLIENT_VERSION,
-    OUTDATED_CLIENT_MESSAGE,
-    Relay,
-    warm_shared_assets,
-)
-from .sessions import MAX_TRACKED_SESSIONS, SESSION_BINDING_TTL_SECONDS, SessionRegistry
+from .relay import Relay, warm_shared_assets
+from .sessions import SessionRegistry
 from .static_spa import register_static_spa_routes
 
 log = logging.getLogger("proxy")
 
-__all__ = [
-    "DEFAULT_BIND_HOST",
-    "DEFAULT_DEMO_DATE",
-    "DEFAULT_KEEPALIVE_SECONDS",
-    "DEFAULT_MAX_IDLE_SECONDS",
-    "DEFAULT_MAX_SESSIONS",
-    "DEFAULT_MAX_SESSIONS_PER_USER",
-    "DEFAULT_MAX_SESSION_SECONDS",
-    "DEFAULT_START_TIMEOUT_SECONDS",
-    "DEFAULT_TIME_OF_DAY",
-    "MAX_SNAPSHOT_BYTES",
-    "MAX_TRACKED_SESSIONS",
-    "SESSION_BINDING_TTL_SECONDS",
-    "SessionRegistry",
-    "VariableValidationError",
-    "app",
-    "build_session_variables",
-    "create_app",
-    "validate_persona_snapshot",
-    "validate_runtime_security_config",
-]
+__all__ = ["app", "create_app"]
 
 _NO_STORE_JSON_HEADERS: Mapping[str, str] = {
     "Cache-Control": "no-store",
@@ -108,7 +71,9 @@ _NO_STORE_JSON_HEADERS: Mapping[str, str] = {
 
 @contextlib.asynccontextmanager
 async def _lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
-    validate_runtime_security_config()
+    fastapi_app.state.static_bundle = validate_runtime_security_config(
+        static_dir=fastapi_app.state.static_dir or None
+    )
     warm_shared_assets()
     for persona in VALID_PERSONAS:
         load_persona_snapshot(persona)
@@ -216,18 +181,6 @@ async def _run_session(ws: WebSocket, *, iap_sub: str | None = None) -> None:
 
     if not isinstance(start, ClientStart):
         await _fail(ws, "expected start frame first")
-        return
-
-    if start.clientVersion is None or start.clientVersion < MIN_CLIENT_VERSION:
-        log.warning("rejecting outdated clientVersion=%r", start.clientVersion)
-        with contextlib.suppress(WebSocketDisconnect, RuntimeError):
-            await ws.send_text(
-                serialize_server_msg(
-                    ServerSessionExpired(message=OUTDATED_CLIENT_MESSAGE)
-                )
-            )
-        with contextlib.suppress(RuntimeError):
-            await ws.close(code=1008)
         return
 
     try:
@@ -452,6 +405,8 @@ def create_app(
     fastapi_app.state.sessions = SessionRegistry()
     fastapi_app.state.iap_verifier = iap_verifier or IapVerifier()
     fastapi_app.state.token_provider = token_provider or GoogleTokenProvider()
+    fastapi_app.state.static_dir = ""
+    fastapi_app.state.static_bundle = None
 
     # Starlette's `add_middleware` wraps LIFO: `ProxyTrustedHostMiddleware` added
     # second is outermost (runs 1st), and `ProxyIapMiddleware` runs 2nd.
@@ -481,6 +436,7 @@ def create_app(
         if static_dir is not None
         else os.environ.get("PROXY_STATIC_DIR", "").strip()
     )
+    fastapi_app.state.static_dir = effective_static_dir
     if effective_static_dir:
         register_static_spa_routes(fastapi_app, effective_static_dir)
 

@@ -1629,35 +1629,14 @@ _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
 )
 # END SYNCED_REWARDS_MERCHANTS
 
-# Synthetic UK postcode, neighbourhood, and out-of-area geocoding anchors for deterministic tests.
+# Synthetic UK postcode anchors called by FAKE-mode golden evaluations (rewards_journeys.yaml).
 _SYNTHETIC_UK_ANCHORS: tuple[dict[str, Any], ...] = (
-    {
-        "keys": ("m3 3je", "spinningfields", "spinningfields, manchester"),
-        "title": "Spinningfields, Manchester M3 3JE",
-        "lat": 53.4801,
-        "lng": -2.2512,
-        "place_id": "ChIJSynAnchorM33JE",
-    },
     {
         "keys": ("m1 1ae", "piccadilly", "piccadilly gardens"),
         "title": "Piccadilly Gardens, Manchester M1 1AE",
         "lat": 53.4809,
         "lng": -2.2374,
         "place_id": "ChIJSynAnchorM11AE",
-    },
-    {
-        "keys": ("northern quarter", "m1 1by", "m4 1dn"),
-        "title": "Northern Quarter, Manchester",
-        "lat": 53.4824,
-        "lng": -2.2356,
-        "place_id": "ChIJSynAnchorNQ",
-    },
-    {
-        "keys": ("ec2v 7hn", "guildhall", "bank, london", "city of london"),
-        "title": "Guildhall, London EC2V 7HN",
-        "lat": 51.5155,
-        "lng": -0.0919,
-        "place_id": "ChIJSynAnchorEC2V",
     },
     {
         "keys": ("w1d 4ub", "soho", "soho, london"),
@@ -1667,13 +1646,6 @@ _SYNTHETIC_UK_ANCHORS: tuple[dict[str, Any], ...] = (
         "place_id": "ChIJSynAnchorW1D",
     },
     {
-        "keys": ("shoreditch", "e2 6dg"),
-        "title": "Shoreditch, London E2 6DG",
-        "lat": 51.5245,
-        "lng": -0.0725,
-        "place_id": "ChIJSynAnchorE2",
-    },
-    {
         "keys": ("bs8 4aa", "clifton", "clifton village", "clifton, bristol"),
         "title": "Clifton Village, Bristol BS8 4AA",
         "lat": 51.4557,
@@ -1681,32 +1653,11 @@ _SYNTHETIC_UK_ANCHORS: tuple[dict[str, Any], ...] = (
         "place_id": "ChIJSynAnchorBS8",
     },
     {
-        "keys": ("harbourside", "bs1 5uh"),
-        "title": "Harbourside, Bristol BS1 5UH",
-        "lat": 51.4513,
-        "lng": -2.5988,
-        "place_id": "ChIJSynAnchorBS1",
-    },
-    {
-        "keys": ("ls1 5dl", "ls1 7br", "corn exchange", "leeds station"),
+        "keys": ("ls1 5dl", "leeds station"),
         "title": "City Centre, Leeds LS1 5DL",
         "lat": 53.7968,
         "lng": -1.5442,
         "place_id": "ChIJSynAnchorLS1",
-    },
-    {
-        "keys": ("edinburgh", "eh1 1re", "old town, edinburgh"),
-        "title": "Old Town, Edinburgh EH1 1RE",
-        "lat": 55.9502,
-        "lng": -3.1883,
-        "place_id": "ChIJSynAnchorEH1",
-    },
-    {
-        "keys": ("cardiff", "cf10 1dd"),
-        "title": "Cardiff City Centre CF10 1DD",
-        "lat": 51.4816,
-        "lng": -3.1791,
-        "place_id": "ChIJSynAnchorCF10",
     },
 )
 
@@ -1804,38 +1755,6 @@ def _fake_search_places(payload: dict[str, Any]) -> dict[str, Any]:
     norm_q = _norm(query)
     if not norm_q:
         return {"places": [], "summary": "No matching places found."}
-
-    # Ambiguous UK place fixture for testing clarifying-question handling (>50 km apart).
-    if "newtown" in norm_q and "powys" not in norm_q and "berkshire" not in norm_q:
-        return {
-            "places": [
-                {
-                    "place": "places/ChIJSynAmbig1",
-                    "id": "ChIJSynAmbig1",
-                    "location": {"latitude": 52.5132, "longitude": -3.3141},
-                    "googleMapsLinks": {
-                        "placeUrl": "https://www.google.com/maps/place/?q=place_id:ChIJSynAmbig1",
-                    },
-                    "attribution": {
-                        "title": "Newtown, Powys, UK - Google Maps",
-                        "url": "https://maps.google.com/?cid=900001",
-                    },
-                },
-                {
-                    "place": "places/ChIJSynAmbig2",
-                    "id": "ChIJSynAmbig2",
-                    "location": {"latitude": 51.3736, "longitude": -1.3292},
-                    "googleMapsLinks": {
-                        "placeUrl": "https://www.google.com/maps/place/?q=place_id:ChIJSynAmbig2",
-                    },
-                    "attribution": {
-                        "title": "Newtown, Hampshire, UK - Google Maps",
-                        "url": "https://maps.google.com/?cid=900002",
-                    },
-                },
-            ],
-            "summary": "Newtown, Powys, UK [0] and Newtown, Hampshire, UK [1].",
-        }
 
     # 1. Check participating merchants from synced catalogue first.
     for idx, merchant in enumerate(_REWARDS_MERCHANTS):

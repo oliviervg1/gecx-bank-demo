@@ -616,7 +616,6 @@ export function reduceSessionMachine(
                 turns: [],
                 activeAgentName: 'root_agent',
                 latestUiState: null,
-                latestUiTier: null,
                 errorMessage: null,
                 micDenied: false,
                 authExpired: false,

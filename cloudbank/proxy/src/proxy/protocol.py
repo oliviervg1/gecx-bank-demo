@@ -2,8 +2,8 @@
 
 Matches `cloudbank/shared/ws_protocol.schema.json` and mirrors
 `cloudbank/web/src/agent/protocol.ts`. Persona financial snapshots are owned
-and loaded strictly on the server; client-function round-trip messages are
-absent because screen state flows strictly server-to-browser via `ServerUiState`.
+and loaded strictly on the server; screen state flows strictly
+server-to-browser via `ServerUiState`.
 """
 from __future__ import annotations
 
@@ -23,7 +23,6 @@ from pydantic import (
     StrictStr,
     TypeAdapter,
     ValidationError,
-    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -34,8 +33,8 @@ TimeOfDay = Literal["morning", "afternoon", "evening"]
 
 # Cap on a single inbound browser frame (1 MiB outer envelope; 64 KiB PCM16 = 87,384 base64 chars).
 MAX_CLIENT_FRAME_BYTES = 1024 * 1024
+_MAX_AUDIO_PCM_BYTES = 65_536
 MAX_AUDIO_B64_LEN = 87_384
-_MAX_AUDIO_B64_LEN = MAX_AUDIO_B64_LEN
 _MAX_SERVER_AUDIO_B64_LEN = 4 * 1024 * 1024
 _MAX_TEXT_LEN = 8192
 
@@ -75,33 +74,29 @@ class ClientStart(BaseModel):
     demoDate: StrictStr | None = None
     sessionId: StrictStr | None = Field(default=None, min_length=1)
     lastUiSeq: StrictInt | None = Field(default=None, ge=0)
-    clientVersion: StrictInt | None = Field(default=None, ge=1, le=100)
 
 
-class AudioFrame(BaseModel):
-    """Base64-encoded 16-bit PCM audio frame used in both directions (`type='audio'`)."""
+class ClientAudio(BaseModel):
+    """Inbound browser 16-bit PCM audio frame capped at 64 KiB (`87,384` base64 chars)."""
 
     model_config = ConfigDict(extra="forbid")
 
     type: Literal["audio"] = "audio"
-    data: StrictStr = Field(min_length=1, max_length=_MAX_SERVER_AUDIO_B64_LEN)
+    data: StrictStr = Field(min_length=1, max_length=MAX_AUDIO_B64_LEN)
 
     @field_validator("data")
     @classmethod
-    def _validate_base64(cls, value: str, info: ValidationInfo) -> str:
-        is_server = isinstance(info.context, dict) and info.context.get("direction") == "server"
-        if not is_server and len(value) > _MAX_AUDIO_B64_LEN:
-            raise PydanticCustomError(
-                "string_too_long",
-                "String should have at most {max_length} characters",
-                {"max_length": _MAX_AUDIO_B64_LEN},
-            )
+    def _validate_base64_pcm16(cls, value: str) -> str:
         try:
             decoded = base64.b64decode(value, validate=True)
         except (binascii.Error, ValueError) as exc:
             raise ValueError("audio data must be valid standard base64") from exc
         if not decoded:
             raise ValueError("audio data must not decode to empty bytes")
+        if len(decoded) > _MAX_AUDIO_PCM_BYTES:
+            raise PydanticCustomError(
+                "audio_too_long", "audio frame exceeds maximum length"
+            )
         if len(decoded) % 2 != 0:
             raise ValueError("PCM16 audio data must have an even byte length")
         return value
@@ -164,72 +159,42 @@ class ClientStop(BaseModel):
 
 
 ClientMsg = Annotated[
-    ClientStart | AudioFrame | ClientText | ClientLocation | ClientStop,
+    ClientStart | ClientAudio | ClientText | ClientLocation | ClientStop,
     Field(discriminator="type"),
 ]
 
 _client_adapter: TypeAdapter[ClientMsg] = TypeAdapter(ClientMsg)
 _UNKNOWN_TYPE_CODES = {"union_tag_invalid", "union_tag_not_found"}
-_UNION_SAFE_FIELDS: dict[str, frozenset[str]] = {
-    "start": frozenset(
-        {
-            "persona",
-            "timeOfDay",
-            "demoDate",
-            "sessionId",
-            "lastUiSeq",
-            "clientVersion",
-        }
-    ),
-    "audio": frozenset({"data"}),
-    "text": frozenset({"text"}),
-    "location": frozenset({"lat", "lng", "grantId"}),
-    "stop": frozenset(),
-}
 
 
 def _classify_validation_error(exc: ValidationError) -> tuple[str, str, str | None]:
-    """Derive sanitized exception detail, safe client message, and field name."""
+    """Derive sanitized exception detail, safe client message, and union-scoped field name."""
     errors = exc.errors()
     for err in errors:
         if err["type"] in _UNKNOWN_TYPE_CODES:
             return "unknown client message", "unknown client message", "type"
         if err["type"] == "json_invalid":
             return "malformed client message", "malformed client message", None
+    if not errors:
+        return "malformed client message", "malformed client message", None
 
-    if errors:
-        first = errors[0]
-        err_type = first["type"]
-        loc_strs = [str(part) for part in first.get("loc", ()) if isinstance(part, str)]
-        # Branch on the discriminated union tag first so extra keys named after another
-        # message type (e.g. `text` or `persona` on a `location` frame) stay scoped to
-        # their own branch instead of leaking across branches.
-        branch = loc_strs[0] if loc_strs and loc_strs[0] in _UNION_SAFE_FIELDS else None
-        if branch is not None:
-            branch_fields = _UNION_SAFE_FIELDS[branch]
-            leaf = next(
-                (part for part in reversed(loc_strs[1:]) if part in branch_fields),
-                None,
-            )
-            field = leaf if leaf is not None else ("location" if branch == "location" else None)
-        else:
-            field = "type" if "type" in loc_strs else None
-
-        if err_type == "string_too_long" and field == "text":
-            return "text exceeds maximum length", "text exceeds maximum length", "text"
-        if err_type == "string_too_long" and field == "data":
+    first = errors[0]
+    err_type = first["type"]
+    branch = first["loc"][0] if first.get("loc") else None
+    if branch == "location":
+        return "invalid location", "invalid location", "location"
+    if branch == "audio":
+        if err_type in {"string_too_long", "audio_too_long"}:
             return (
                 "audio frame exceeds maximum length",
                 "audio frame exceeds maximum length",
                 "data",
             )
-        if field == "data":
-            # Static Pydantic/validator message only (never raw input values).
-            raw_msg = str(first.get("msg") or "invalid audio frame")
-            return raw_msg, "invalid audio frame", "data"
-        if field is not None:
-            msg = f"invalid {field}"
-            return msg, msg, field
+        return str(first.get("msg") or "invalid audio frame"), "invalid audio frame", "data"
+    if branch == "text":
+        if err_type == "string_too_long":
+            return "text exceeds maximum length", "text exceeds maximum length", "text"
+        return "invalid text", "invalid text", "text"
     return "malformed client message", "malformed client message", None
 
 
@@ -245,23 +210,6 @@ def parse_client_msg(raw: str) -> ClientMsg:
             client_message=client_message,
             field=field,
         ) from None
-
-
-def serialize_client_msg(msg: ClientMsg) -> str:
-    if isinstance(msg, ClientLocation):
-        # Preserve explicit `lat: null, lng: null` required by ws_protocol.schema.json,
-        # while omitting `grantId` when unset so non-null coordinate frames stay schema-valid.
-        dumped = msg.model_dump(mode="json")
-        if dumped.get("grantId") is None:
-            dumped.pop("grantId", None)
-        return json.dumps(
-            dumped,
-            separators=(",", ":"),
-        )
-    return json.dumps(
-        msg.model_dump(mode="json", exclude_none=True),
-        separators=(",", ":"),
-    )
 
 
 # -- Proxy -> Client ----------------------------------------------------------
@@ -290,12 +238,20 @@ class ServerText(BaseModel):
     partial: StrictBool = False
 
 
+class ServerAudio(BaseModel):
+    """Outbound upstream TTS audio frame (forwarded without re-decoding base64)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["audio"] = "audio"
+    data: StrictStr = Field(min_length=1, max_length=_MAX_SERVER_AUDIO_B64_LEN)
+
+
 class ServerUiState(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     type: Literal["ui_state"] = "ui_state"
     state: dict[str, Any]
-    tier: Literal[1, 2, 3] = 1
 
 
 class ServerTurnDiagnostics(BaseModel):
@@ -360,7 +316,7 @@ ServerMsg = Annotated[
     ServerReady
     | ServerTranscript
     | ServerText
-    | AudioFrame
+    | ServerAudio
     | ServerUiState
     | ServerTurnDiagnostics
     | ServerSearchSuggestions
@@ -372,15 +328,6 @@ ServerMsg = Annotated[
     | ServerError,
     Field(discriminator="type"),
 ]
-
-_server_adapter: TypeAdapter[ServerMsg] = TypeAdapter(ServerMsg)
-
-
-def parse_server_msg(raw: str) -> ServerMsg:
-    try:
-        return _server_adapter.validate_json(raw, context={"direction": "server"})
-    except ValidationError as exc:
-        raise ValueError(str(exc)) from exc
 
 
 def serialize_server_msg(msg: ServerMsg) -> str:

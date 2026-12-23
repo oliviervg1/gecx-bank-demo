@@ -165,7 +165,6 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     page,
   }) => {
     const startFrames: Array<{
-      clientVersion?: number
       sessionId?: string
       lastUiSeq?: number
     }> = []
@@ -181,8 +180,6 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
           const parsed = JSON.parse(payload) as Record<string, unknown>
           if (parsed.type === 'start') {
             startFrames.push({
-              clientVersion:
-                typeof parsed.clientVersion === 'number' ? parsed.clientVersion : undefined,
               sessionId: typeof parsed.sessionId === 'string' ? parsed.sessionId : undefined,
               lastUiSeq: typeof parsed.lastUiSeq === 'number' ? parsed.lastUiSeq : undefined,
             })
@@ -306,12 +303,10 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     expect(readySessionIds).toHaveLength(2)
     expect(goAwaySessionIds).toEqual([readySessionIds[0]])
     expect(startFrames[0]).toEqual({
-      clientVersion: 3,
       sessionId: undefined,
       lastUiSeq: undefined,
     })
     expect(startFrames[1]).toEqual({
-      clientVersion: 3,
       sessionId: readySessionIds[0],
       lastUiSeq: 3,
     })

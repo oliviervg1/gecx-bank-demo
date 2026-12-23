@@ -10,7 +10,6 @@ interface PersonaContextValue {
   persona: Persona
   setPersona: (next: Persona) => void
   demoDate: string
-  setDemoDate: (isoDate: string) => void
 }
 
 const PersonaContext = createContext<PersonaContextValue | null>(null)
@@ -32,7 +31,7 @@ export function PersonaProvider({
     return parsePersona(new URLSearchParams(search).get('persona'))
   })
 
-  const [demoDate, setDemoDateState] = useState<string>(() => {
+  const [demoDate] = useState<string>(() => {
     if (initialDemoDate && isValidIsoCalendarDate(initialDemoDate)) return initialDemoDate
     const search = typeof window === 'undefined' ? '' : window.location.search
     return readDemoDateFromSearch(search, DEFAULT_PINNED_DEMO_DATE)
@@ -47,19 +46,9 @@ export function PersonaProvider({
     }
   }, [])
 
-  const setDemoDate = useCallback((isoDate: string) => {
-    if (!isValidIsoCalendarDate(isoDate)) return
-    setDemoDateState(isoDate)
-    if (typeof window !== 'undefined' && window.history?.replaceState) {
-      const url = new URL(window.location.href)
-      url.searchParams.set('demo_date', isoDate)
-      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`)
-    }
-  }, [])
-
   const value = useMemo<PersonaContextValue>(
-    () => ({ persona, setPersona, demoDate, setDemoDate }),
-    [persona, setPersona, demoDate, setDemoDate],
+    () => ({ persona, setPersona, demoDate }),
+    [persona, setPersona, demoDate],
   )
 
   return <PersonaContext value={value}>{children}</PersonaContext>

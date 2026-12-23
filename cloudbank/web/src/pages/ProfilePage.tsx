@@ -13,16 +13,13 @@ function initialsFromName(first: string, last: string): string {
 
 export function ProfilePage() {
   const { show } = useToast()
-  const { disconnect, reconnect } = useAgent()
+  const { disconnect } = useAgent()
   const auth = useAuthSessionOptional()
-  const [fallbackLoggedOut, setFallbackLoggedOut] = useState(false)
   const [cardFrozen, setCardFrozen] = useState(false)
   const user = useFixture().user
   const initials = initialsFromName(user.first_name, user.last_name)
   const email =
     user.email ?? `${user.first_name.toLowerCase()}.${user.last_name.toLowerCase()}@example.com`
-
-  const loggedOut = auth ? auth.signedOut : fallbackLoggedOut
 
   function handleSignOut() {
     if (auth) {
@@ -30,38 +27,6 @@ export function ProfilePage() {
       return
     }
     disconnect({ clearTurns: true })
-    setFallbackLoggedOut(true)
-  }
-
-  function handleSignBackIn() {
-    if (auth) {
-      auth.signBackIn()
-      return
-    }
-    reconnect()
-    setFallbackLoggedOut(false)
-  }
-
-  if (loggedOut) {
-    return (
-      <div className="pt-12 flex flex-col items-center gap-4 text-center">
-        <div className="p-6 rounded-xl border border-brand-divider bg-white w-full">
-          <h1 tabIndex={-1} className="text-[1.125rem] font-semibold text-brand-text mb-2">
-            You&apos;ve been signed out
-          </h1>
-          <p className="text-[0.8125rem] text-brand-muted mb-4">
-            Your active concierge session has been closed.
-          </p>
-          <button
-            type="button"
-            onClick={handleSignBackIn}
-            className="min-h-10 px-4 py-2 rounded-lg bg-brand-green text-white text-[0.875rem] font-semibold"
-          >
-            Sign back in
-          </button>
-        </div>
-      </div>
-    )
   }
 
   return (

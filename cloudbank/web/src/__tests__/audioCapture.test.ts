@@ -8,7 +8,28 @@ import {
 interface FakeTrack {
   enabled: boolean
   stop: ReturnType<typeof vi.fn>
-  onended?: (() => void) | null
+  endedListeners: Set<() => void>
+  addEventListener: (type: string, cb: () => void) => void
+  removeEventListener: (type: string, cb: () => void) => void
+  fireEnded: () => void
+}
+
+function createFakeTrack(): FakeTrack {
+  const endedListeners = new Set<() => void>()
+  return {
+    enabled: true,
+    stop: vi.fn(),
+    endedListeners,
+    addEventListener(type: string, cb: () => void) {
+      if (type === 'ended') endedListeners.add(cb)
+    },
+    removeEventListener(type: string, cb: () => void) {
+      if (type === 'ended') endedListeners.delete(cb)
+    },
+    fireEnded() {
+      for (const cb of [...endedListeners]) cb()
+    },
+  }
 }
 let tracks: FakeTrack[] = []
 let lastAudioContextOptions: unknown = 'UNSET'
@@ -28,7 +49,7 @@ const originals = {
 }
 
 beforeEach(() => {
-  tracks = [{ enabled: true, stop: vi.fn(), onended: null }]
+  tracks = [createFakeTrack()]
   lastAudioContextOptions = 'UNSET'
   contextClosed = false
   mediaSourceThrow = null
@@ -90,7 +111,7 @@ function decode(b64: string): Int16Array {
   return new Int16Array(bytes.buffer)
 }
 
-describe('createAudioCapture: hardware-rate context, bundled TS worklet, abort leak guard, track.onended, and flush ordering', () => {
+describe('createAudioCapture: hardware-rate context, bundled TS worklet, abort leak guard, track ended, and flush ordering', () => {
   it('creates AudioContext at native hardware rate and cleans up stream/context if createMediaStreamSource throws', async () => {
     const sent: string[] = []
     const cap = await createAudioCapture((b64) => sent.push(b64), { startMuted: true })
@@ -98,7 +119,7 @@ describe('createAudioCapture: hardware-rate context, bundled TS worklet, abort l
     expect(cap.isMuted()).toBe(true)
     cap.stop()
 
-    tracks = [{ enabled: true, stop: vi.fn(), onended: null }]
+    tracks = [createFakeTrack()]
     contextClosed = false
     mediaSourceThrow = new Error('Connecting AudioNodes from AudioContexts with different sample-rate')
     await expect(createAudioCapture(() => {})).rejects.toThrow(/different sample-rate/)
@@ -109,9 +130,10 @@ describe('createAudioCapture: hardware-rate context, bundled TS worklet, abort l
   it('invokes onEnded and closes capture cleanly when a microphone hardware track ends unexpectedly', async () => {
     const onEnded = vi.fn()
     await createAudioCapture(() => {}, { onEnded })
-    expect(typeof tracks[0]!.onended).toBe('function')
-    tracks[0]!.onended?.()
+    expect(tracks[0]!.endedListeners.size).toBe(1)
+    tracks[0]!.fireEnded()
     expect(onEnded).toHaveBeenCalledTimes(1)
+    expect(tracks[0]!.endedListeners.size).toBe(0)
     expect(contextClosed).toBe(true)
   })
 
@@ -208,7 +230,7 @@ describe('createAudioCapture: hardware-rate context, bundled TS worklet, abort l
             workletPort!.onmessage!({
               data: { type: 'flushed', samples: new Float32Array(80).fill(0.25) },
             })
-          }, 5)
+          }, 60)
         }
       })
 
@@ -216,7 +238,11 @@ describe('createAudioCapture: hardware-rate context, bundled TS worklet, abort l
       expect(workletPort!.postMessage).toHaveBeenCalledWith({ type: 'flush' })
       expect(sent).toHaveLength(0)
 
-      vi.advanceTimersByTime(5)
+      // Waiting past 25ms proves no premature fallback silence fires before the worklet flushes.
+      vi.advanceTimersByTime(40)
+      expect(sent).toHaveLength(0)
+
+      vi.advanceTimersByTime(20)
       expect(sent).toHaveLength(2)
       expect(decode(sent[0]!)).toHaveLength(80)
       expect(decode(sent[0]!)[0]).toBeGreaterThan(8000)

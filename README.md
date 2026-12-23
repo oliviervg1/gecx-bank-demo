@@ -19,7 +19,7 @@ Customer (Voice / Text)
 
 ## 2-Minute Local Quickstart (Zero GCP Credentials)
 
-Requires Python 3.11+, [uv](https://docs.astral.sh/uv/getting-started/installation/), Node.js 22.13+, and `jq` (for `cloudbank/push.sh`). Package installation (`make install`), Playwright browser download, and vulnerability audits (`make audit`) access public PyPI, npmjs, and OSV registries; once installed, every structural lint, Composite v2 readiness audit, shared-bundle sync check, Ruff and Pyright check, Python controller/callback/parity test, proxy security test, React Vitest suite, and Playwright E2E test runs locally without cloud credentials:
+Requires Python 3.11+, [uv](https://docs.astral.sh/uv/getting-started/installation/), Node.js 22.13+, and `jq` (for `cloudbank/scripts/deploy_cloud_run.sh`). Package installation (`make install`), Playwright browser download, and vulnerability audits (`make audit`) access public PyPI, npmjs, and OSV registries; once installed, every structural and Composite v2 lint (`cxas lint`), shared-bundle sync check, Ruff and Pyright check, Python controller/callback/parity test, proxy security test, React Vitest suite, and Playwright E2E test runs locally without cloud credentials:
 
 ```bash
 # 1. Install locked Python environments (cloudbank, proxy) and npm packages (web, auth_ui)
@@ -32,8 +32,7 @@ make check
 make audit
 
 # 4. Optional: run individual component gates in isolated subshells
-(cd cloudbank && uv run --locked cxas lint && uv run --locked python scripts/audit_agent.py --workspace=cxas_app/Cloudbank --report)
-(cd cloudbank && uv run --locked python scripts/sync_shared.py --check && uv run --locked ruff check . && uv run --locked pyright && uv run --locked pytest -v)
+(cd cloudbank && uv run --locked cxas lint && uv run --locked python scripts/sync_shared.py --check && uv run --locked ruff check . && uv run --locked pyright && uv run --locked pytest -v)
 (cd cloudbank/proxy && uv run --locked ruff check . && uv run --locked pyright && uv run --locked pytest -v)
 (cd cloudbank/web && npm test && npm run typecheck && npm run lint && npm run build)
 (cd cloudbank/auth_ui && npm test && npm run typecheck && npm run lint && npm run build:ci)
@@ -97,7 +96,7 @@ See the [Developer & CI/CD Guide](docs/guides/developer_workflow_and_cicd_guide.
 | :--- | :--- | :--- |
 | Sub-Agents (`instruction.txt`) | `cloudbank/cxas_app/Cloudbank/agents/*/` | Concise persona, safety rules, and slot-extraction guidance; delegates all math, routing, and state to Python. |
 | Python Controllers (`python_code.py`) | `cloudbank/cxas_app/Cloudbank/tools/*/python_function/` | Deterministic integer-pence and basis-point calculators, state owners, `ui_view_state` emitters, and silent route stagers. |
-| Model Callbacks (`python_code.py`) | `cloudbank/cxas_shared/callbacks/` (synced to `agents/*/`) | Fail-closed hooks (`before_model_guard` and `after_model_guard`) that hide internal tools, execute validated `Part.from_agent_transfer` handoffs, stream Tier 1 `ui_view_state` JSON parts, strip `[Diagnosis context: ...]` notes and `<untrusted_web_snippet>` blocks, and close sessions cleanly. |
+| Model Callbacks (`python_code.py`) | `cloudbank/cxas_shared/callbacks/` (synced to `agents/*/`) | Fail-closed hooks (`before_model_guard` and `after_model_guard`) that hide internal tools, execute validated `Part.from_agent_transfer` handoffs, stream primary `partial=True` `ui_view_state` JSON parts, strip `[Diagnosis context: ...]` notes and `<untrusted_web_snippet>` blocks, and close sessions cleanly. |
 
 ## Repository Map
 
@@ -111,7 +110,7 @@ cloudbank/                          # Cloudbank application workspace
 ├── cxas_shared/                    # Canonical callbacks (before_model_guard, after_model_guard), rewards/ modules, controller_common.py, prompts/
 ├── evals/                          # Hand-authored NAIVE golden YAML suites (including rewards_journeys) and SimulationEvals
 ├── proxy/                          # Hardened FastAPI BidiRunSession WebSocket, Maps Static URL builder, polyline_utils.py, and static SPA proxy
-├── scripts/                        # Lifecycle (manage_app.py, manage_gcip_users.py), GCIP/IAP deploy orchestrator, sync, audit, goldens, simulations
+├── scripts/                        # Lifecycle (manage_app.py, manage_gcip_users.py), GCIP/IAP deploy orchestrator, sync, goldens, simulations
 ├── shared/                         # Server-owned personas/*.json, rewards_merchants.json, JSON Schemas, parity_vectors, allowlists
 ├── tests/                          # Offline pytest suite (bundle AST, controllers, rewards/swap, callbacks, parity, pipelines)
 ├── web/                            # React 19 + Tailwind v4 6-tab banking & Rewards app, Concierge UI, and Playwright E2E

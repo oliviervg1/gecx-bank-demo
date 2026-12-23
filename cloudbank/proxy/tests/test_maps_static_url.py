@@ -20,12 +20,30 @@ from proxy.maps_static_url import (
     build_static_map_url,
 )
 from proxy.polyline_utils import (
-    _decode_polyline,
-    _encode_polyline,
+    _decode_polyline_e5,
+    _encode_polyline_e5,
     _format_coord_3dp,
     _quantize_coord_3dp,
     _simplify_encoded_polyline,
 )
+
+
+def _round_e5(coord: float) -> int:
+    scaled = coord * 100000.0
+    if scaled >= 0.0:
+        return int(math.floor(scaled + 0.5))
+    return -int(math.floor(-scaled + 0.5))
+
+
+def _decode_polyline(encoded: str) -> list[tuple[float, float]]:
+    return [
+        (lat_e5 / 100000.0, lng_e5 / 100000.0)
+        for lat_e5, lng_e5 in _decode_polyline_e5(encoded)
+    ]
+
+
+def _encode_polyline(points: list[tuple[float, float]]) -> str:
+    return _encode_polyline_e5([(_round_e5(lat), _round_e5(lng)) for lat, lng in points])
 
 _ISOLATED_CATALOG: dict[str, Any] = {
     "catalog_mode": "partner_pilot",
@@ -149,8 +167,9 @@ def test_polyline_codec_round_trip_and_malformed_rejection() -> None:
         assert _decode_polyline(bad) == [], bad
         assert _simplify_encoded_polyline(bad, max_chars=200) == "", bad
 
-    assert _encode_polyline([(91.0, 0.0), (50.0, 0.0)]) == ""
-    assert _encode_polyline([(53.48, -2.23)]) == ""
+    assert _encode_polyline_e5([(9_100_000, 0), (5_000_000, 0)]) == ""
+    assert _encode_polyline_e5([(5_348_000, -223_000)]) == ""
+    assert _encode_polyline_e5([]) == ""
 
 
 def test_rdp_simplification_preserves_right_angle_bend_and_never_fabricates_straight_chords() -> None:

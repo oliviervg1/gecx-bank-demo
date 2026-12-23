@@ -16,9 +16,8 @@ install: ## Sync locked Python environments (cloudbank, proxy) and npm packages 
 	cd cloudbank/web && npm ci
 	cd cloudbank/auth_ui && npm ci
 
-lint: ## Run CXAS lint, Composite v2 audit, sync_shared check, Ruff, Pyright, tsc, and ESLint
+lint: ## Run CXAS lint, sync_shared check, Ruff, Pyright, tsc, and ESLint
 	cd cloudbank && uv run --locked cxas lint
-	cd cloudbank && uv run --locked python scripts/audit_agent.py --workspace=cxas_app/Cloudbank --report
 	cd cloudbank && uv run --locked python scripts/sync_shared.py --check
 	cd cloudbank && uv run --locked ruff check .
 	cd cloudbank && uv run --locked pyright

@@ -105,7 +105,14 @@ COMMON_GROUP_DEPS: dict[str, tuple[str, ...]] = {
 
 CONTROLLER_COMMON_GROUPS: dict[str, tuple[str, ...]] = {
     "route_banking_intent": ("core",),
-    "assist_everyday_banking": ("core", "dates_iso", "dates", "money_gbp", "money_bps"),
+    "assist_everyday_banking": (
+        "core",
+        "spoke_pivot",
+        "dates_iso",
+        "dates",
+        "money_gbp",
+        "money_bps",
+    ),
     "assist_savings": (
         "core",
         "spoke_pivot",
@@ -435,7 +442,11 @@ def assemble_assist_rewards(
 ) -> str:
     """Assemble standalone assist_rewards controller from cxas_shared/rewards/*.py + shared blocks."""
     plain_imports: set[str] = set()
-    from_imports: dict[str, set[str]] = {"datetime": {"date"}, "typing": {"Any"}}
+    from_imports: dict[str, set[str]] = {
+        "collections.abc": {"Callable"},
+        "datetime": {"date"},
+        "typing": {"Any"},
+    }
     module_bodies: dict[str, str] = {}
 
     for filename in REWARDS_SOURCE_MODULES:

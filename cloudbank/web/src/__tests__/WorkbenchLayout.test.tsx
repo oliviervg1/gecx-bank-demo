@@ -1,10 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
-import { AgentProvider, getIapSignOutHref, type AuthMode } from '../agent/AgentProvider'
-import { BankingViewStateProvider } from '../agent/BankingViewStateProvider'
-import { HeaderBar } from '../components/HeaderBar'
-import { PersonaProvider } from '../personas/PersonaProvider'
+import { getIapSignOutHref, type AuthMode } from '../agent/AgentProvider'
 
 afterEach(() => {
   cleanup()
@@ -89,24 +86,6 @@ describe('WorkbenchLayout IAP sign-out links', () => {
           expect(screen.queryByTestId('iap-signout-link')).toBeNull()
         }
         mobile.unmount()
-
-        // Standalone HeaderBar with showIapSignOut renders the shared link cleanly
-        if (expectedHref) {
-          render(
-            <PersonaProvider>
-              <BankingViewStateProvider>
-                <AgentProvider>
-                  <HeaderBar showIapSignOut />
-                </AgentProvider>
-              </BankingViewStateProvider>
-            </PersonaProvider>,
-          )
-          await act(async () => {
-            await Promise.resolve()
-            await Promise.resolve()
-          })
-          expect(screen.getByTestId('iap-signout-link')).toHaveAttribute('href', expectedHref)
-        }
       } finally {
         globalThis.fetch = origFetch
       }

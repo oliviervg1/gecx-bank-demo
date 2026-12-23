@@ -41,3 +41,13 @@ export function formatBps(rateBps: number): string {
   const fracStr = frac < 10 ? `0${frac}` : `${frac}`
   return `${rateBps < 0 ? '-' : ''}${whole}.${fracStr}%`
 }
+
+/**
+ * Parse a user-entered pounds string into bounded non-negative integer pence.
+ */
+export function parsePoundsInputToPence(raw: string): number {
+  const num = Number(raw)
+  if (!Number.isFinite(num) || num <= 0) return 0
+  const clamped = Math.min(num, 10_000_000)
+  return Math.floor(clamped * 100 + 0.5)
+}

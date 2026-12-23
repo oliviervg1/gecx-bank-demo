@@ -13,7 +13,10 @@ import re
 import urllib.parse
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .static_spa import StaticBundle
 
 from jsonschema.validators import validator_for
 
@@ -399,7 +402,9 @@ def validate_iap_origins_and_hosts() -> None:
             )
 
 
-def validate_runtime_security_config(*, bind_host: str | None = None) -> None:
+def validate_runtime_security_config(
+    *, bind_host: str | None = None, static_dir: str | None = None
+) -> StaticBundle | None:
     """Fail closed if remote/non-loopback/IAP/GCIP/static security invariants are violated."""
     from .static_spa import load_static_bundle
 
@@ -432,14 +437,19 @@ def validate_runtime_security_config(*, bind_host: str | None = None) -> None:
     non_loopback = not is_ip_loopback(effective_host)
     remote_allowed = remote_peers_allowed()
 
-    raw_static_dir = os.environ.get("PROXY_STATIC_DIR", "").strip()
+    raw_static_dir = (
+        static_dir.strip()
+        if static_dir is not None
+        else os.environ.get("PROXY_STATIC_DIR", "").strip()
+    )
+    bundle: StaticBundle | None = None
     if raw_static_dir:
         if (non_loopback or remote_allowed) and not has_iap:
             raise RuntimeError(
                 "PROXY_STATIC_DIR with non-loopback PROXY_HOST or PROXY_ALLOW_REMOTE=1 "
                 "requires a valid PROXY_IAP_AUDIENCE"
             )
-        load_static_bundle(raw_static_dir)
+        bundle = load_static_bundle(raw_static_dir)
 
     if non_loopback and not (has_token or has_iap):
         raise RuntimeError(
@@ -452,6 +462,7 @@ def validate_runtime_security_config(*, bind_host: str | None = None) -> None:
             "or valid PROXY_IAP_AUDIENCE"
         )
     validate_maps_static_env_config()
+    return bundle
 
 
 def _config_path() -> Path:

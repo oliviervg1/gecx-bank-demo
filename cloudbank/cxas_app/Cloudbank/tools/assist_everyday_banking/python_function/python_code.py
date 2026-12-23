@@ -1,4 +1,6 @@
 import logging
+import re
+from collections.abc import Callable
 from datetime import date
 from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
@@ -20,7 +22,19 @@ _CATEGORY_LABELS = {
     "entertainment": "entertainment",
 }
 _UNICODE_DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
-_CONTACT_PREFIXES = ("tel:", "phone:", "call:", "mailto:")
+_DIAGNOSIS_TRANSLATE = str.maketrans(
+    {**{ch: "-" for ch in _UNICODE_DASHES}, "[": "(", "]": ")", "<": " ", ">": " "}
+)
+_DIAGNOSIS_EMAIL_RE = re.compile(r"(?i)\S+\s*\(at\)\s*\S+|\S+@\S+")
+_DIAGNOSIS_CONTACT_PREFIX_RE = re.compile(r"(?i)\b(?:tel|phone|call|mailto):\S*")
+_DIAGNOSIS_URL_OR_DOMAIN_RE = re.compile(
+    r"(?i)\S*(?:untrusted_web_snippet|://)\S*"
+    r"|\bwww\.\S+"
+    r"|\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}(?::\d+)?(?:[/?#]\S*)?"
+)
+_DIAGNOSIS_PHONE_RE = re.compile(
+    r"(?<!\w)[^A-Za-z0-9\s]*\d(?:[^A-Za-z0-9]*\d){4,}[^A-Za-z0-9\s]*(?!\w)|\S*(?:\d\S*){5,}"
+)
 
 # BEGIN SYNCED_OFFICIAL_HELP_HOSTS
 _VENDOR_OFFICIAL_HOSTS: dict[str, tuple[str, ...]] = {
@@ -289,6 +303,34 @@ def _unclear_reset_home_response() -> dict[str, str]:
         "agent_action": f"I've opened your Home summary on screen. {_capabilities_message()}"
     }
 # END GROUP: core
+
+
+# BEGIN GROUP: spoke_pivot
+_DEFAULT_SPOKE_PASS_LIMIT = 4
+
+
+def _stage_spoke_transfer(
+    target_agent: str,
+    label: str,
+    *,
+    clear_handoff: bool = False,
+    pass_limit: int = _DEFAULT_SPOKE_PASS_LIMIT,
+    on_stage: Callable[[], None] | None = None,
+    action: str = "",
+) -> dict[str, str]:
+    """Guard pass count, run optional on_stage cleanup, and stage target_agent silently."""
+    if int(context.state.get("pass_count") or "0") > pass_limit:
+        return {
+            "agent_action": f"Sure, tell me what you'd like to check on your {label}."
+        }
+    if on_stage is not None:
+        on_stage()
+    context.state["unclear_count"] = "0"
+    if clear_handoff:
+        context.state["handoff_context"] = {}
+    context.state["target_agent"] = target_agent
+    return {"agent_action": action or f"Customer wants to explore {label}."}
+# END GROUP: spoke_pivot
 
 
 # BEGIN GROUP: money_gbp
@@ -666,24 +708,21 @@ def _handle_switch_intent(
         label = (
             "savings projections" if switch_intent == "SAVINGS" else "mortgage options"
         )
-        if int(context.state.get("pass_count") or "0") > 4:
-            return {
-                "agent_action": f"Sure, tell me what you'd like to check on your {label}."
-            }
         return _stage_spoke_pivot(target, label, everyday, carry_offer=False)
 
     if switch_intent == "REWARDS":
-        if int(context.state.get("pass_count") or "0") > 4:
-            return {
-                "agent_action": "Sure, tell me what you'd like to check on your local partner rewards."
-            }
-        context.state["unclear_count"] = "0"
-        context.state["handoff_context"] = {}
-        everyday["pending_anomaly_vendor"] = ""
-        everyday["pending_redirect_offer"] = {}
-        context.state["everyday_state"] = everyday
-        context.state["target_agent"] = "rewards_agent"
-        return {"agent_action": "Customer wants to explore local partner rewards."}
+
+        def _clear_everyday_pending() -> None:
+            everyday["pending_anomaly_vendor"] = ""
+            everyday["pending_redirect_offer"] = {}
+            context.state["everyday_state"] = everyday
+
+        return _stage_spoke_transfer(
+            "rewards_agent",
+            "local partner rewards",
+            clear_handoff=True,
+            on_stage=_clear_everyday_pending,
+        )
 
     return _handle_empty_or_unclear({}, everyday)
 
@@ -769,31 +808,37 @@ def _stage_spoke_pivot(
     carry_offer: bool = False,
 ) -> dict:
     """Stage silent target_agent, carrying freed_monthly_pence ONLY on explicit accepted offer."""
-    context.state["unclear_count"] = "0"
     sub_vendor = ""
     freed_pence = 0
     if carry_offer:
         sub_vendor, freed_pence = _active_redirect_offer(everyday)
+    has_offer = freed_pence > 0 and bool(sub_vendor)
 
-    context.state["handoff_context"] = (
-        {
-            "from_agent": "everyday_banking_agent",
-            "vendor": sub_vendor,
-            "freed_monthly_pence": freed_pence,
-        }
-        if freed_pence > 0 and sub_vendor
-        else {}
+    def _prepare_handoff() -> None:
+        context.state["handoff_context"] = (
+            {
+                "from_agent": "everyday_banking_agent",
+                "vendor": sub_vendor,
+                "freed_monthly_pence": freed_pence,
+            }
+            if has_offer
+            else {}
+        )
+        everyday["pending_anomaly_vendor"] = ""
+        everyday["pending_redirect_offer"] = {}
+        context.state["everyday_state"] = everyday
+
+    action = (
+        f"Customer wants to explore {label} with {_format_gbp(freed_pence)} a month from {sub_vendor}."
+        if has_offer
+        else ""
     )
-    everyday["pending_anomaly_vendor"] = ""
-    everyday["pending_redirect_offer"] = {}
-    context.state["everyday_state"] = everyday
-    context.state["target_agent"] = target_agent
-
-    if freed_pence > 0 and sub_vendor:
-        return {
-            "agent_action": f"Customer wants to explore {label} with {_format_gbp(freed_pence)} a month from {sub_vendor}."
-        }
-    return {"agent_action": f"Customer wants to explore {label}."}
+    return _stage_spoke_transfer(
+        target_agent,
+        label,
+        on_stage=_prepare_handoff,
+        action=action,
+    )
 
 
 def _handle_redirect_offer_acceptance(
@@ -814,10 +859,6 @@ def _handle_redirect_offer_acceptance(
         }
     target = "mortgage_agent" if switch_intent == "MORTGAGES" else "savings_agent"
     label = "mortgage options" if switch_intent == "MORTGAGES" else "savings projections"
-    if int(context.state.get("pass_count") or "0") > 4:
-        return {
-            "agent_action": f"Sure, tell me what you'd like to check on your {label}."
-        }
     return _stage_spoke_pivot(target, label, everyday, carry_offer=True)
 
 
@@ -1202,115 +1243,17 @@ def _record_cancellation_state(
     return False
 
 
-def _normalize_dashes_and_tags(raw: str) -> str:
-    """Normalize Unicode dashes to ASCII '-' and flatten brackets and angle delimiters."""
-    chars: list[str] = []
-    for ch in raw:
-        if ch in _UNICODE_DASHES:
-            chars.append("-")
-        elif ch == "[":
-            chars.append("(")
-        elif ch == "]":
-            chars.append(")")
-        elif ch in "<>":
-            chars.append(" ")
-        else:
-            chars.append(ch)
-    return "".join(chars)
-
-
-def _is_bare_domain_host(candidate: str) -> bool:
-    """Return True when candidate is an ASCII label.tld hostname with a 2..24 letter TLD."""
-    host = candidate.strip(".")
-    if "." not in host:
-        return False
-    labels = host.split(".")
-    if len(labels) < 2:
-        return False
-    tld = labels[-1]
-    if not (2 <= len(tld) <= 24 and tld.isascii() and tld.isalpha()):
-        return False
-    for lbl in labels:
-        if not lbl or len(lbl) > 63:
-            return False
-        if not (lbl[0].isascii() and lbl[0].isalnum() and lbl[-1].isascii() and lbl[-1].isalnum()):
-            return False
-        if not all(ch.isascii() and (ch.isalnum() or ch == "-") for ch in lbl):
-            return False
-    return True
-
-
-def _is_url_or_email_token(token: str) -> bool:
-    """Return True when token is a URL, bare domain, email address, contact prefix, or snippet tag."""
-    trimmed_right = token.lstrip(".,;:!?(\"'").rstrip(".,;:!?)\"'")
-    if not trimmed_right:
-        return False
-    low_trimmed = trimmed_right.lower()
-    if low_trimmed in ("tel", "phone", "call") and token.rstrip(".,;!?)\"'").endswith(":"):
-        return True
-    if "untrusted_web_snippet" in low_trimmed:
-        return True
-    if "://" in low_trimmed or low_trimmed.startswith(("www.", *_CONTACT_PREFIXES)):
-        return True
-    if "@" in trimmed_right or "(at)" in low_trimmed:
-        return True
-    host_part = (
-        low_trimmed.split("/", 1)[0]
-        .split("?", 1)[0]
-        .split("#", 1)[0]
-        .split(":", 1)[0]
-    )
-    return _is_bare_domain_host(host_part)
-
-
-def _is_digit_carrier(token: str) -> bool:
-    """Return True when removing non-alphanumeric separators leaves strictly 1+ digits."""
-    alnum = "".join(ch for ch in token if ch.isalnum())
-    return bool(alnum) and all(ch.isdigit() for ch in alnum)
-
-
 def _sanitize_diagnosis_text(raw: str) -> str:
     """Strip tags, contact schemes, URLs, bare domains, emails, and >=5-digit numbers."""
-    raw_tokens = _normalize_dashes_and_tags(raw).split()
-
-    # Strip spaced 'name (at) domain' email patterns first, then URL/email/contact tokens.
-    filtered_tokens: list[str] = []
-    pos = 0
-    n_raw = len(raw_tokens)
-    while pos < n_raw:
-        if (
-            pos + 2 < n_raw
-            and raw_tokens[pos + 1].strip(".,;:!?\"'").lower() == "(at)"
-        ):
-            pos += 3
-            continue
-        tok = raw_tokens[pos]
-        pos += 1
-        if _is_url_or_email_token(tok):
-            continue
-        if sum(ch.isdigit() for ch in tok) >= 5:
-            continue
-        filtered_tokens.append(tok)
-
-    # Drop any contiguous digit-carrier token run containing >= 5 total digits.
-    kept: list[str] = []
-    idx = 0
-    total = len(filtered_tokens)
-    while idx < total:
-        if _is_digit_carrier(filtered_tokens[idx]):
-            end_idx = idx + 1
-            while end_idx < total and _is_digit_carrier(filtered_tokens[end_idx]):
-                end_idx += 1
-            run = filtered_tokens[idx:end_idx]
-            digits = "".join(ch for part in run for ch in part if ch.isdigit())
-            if len(digits) >= 5:
-                idx = end_idx
-                continue
-        kept.append(filtered_tokens[idx])
-        idx += 1
-
-    collapsed = " ".join(kept)
-    return collapsed[:_MAX_DIAGNOSIS_CHARS].strip()
+    text = raw.translate(_DIAGNOSIS_TRANSLATE)
+    for pattern in (
+        _DIAGNOSIS_EMAIL_RE,
+        _DIAGNOSIS_CONTACT_PREFIX_RE,
+        _DIAGNOSIS_URL_OR_DOMAIN_RE,
+        _DIAGNOSIS_PHONE_RE,
+    ):
+        text = pattern.sub(" ", text)
+    return " ".join(text.split())[:_MAX_DIAGNOSIS_CHARS].strip()
 
 
 def _handle_cancel_subscription(

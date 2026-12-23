@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Sparkles, MicOff, RefreshCw, AudioLines, Mic, PauseCircle } from 'lucide-react'
-import { useAgent, type ConnState, type MicState } from '../agent/AgentProvider'
+import { useAgent } from '../agent/AgentProvider'
 import type { SessionPhase } from '../agent/sessionMachine'
 import { useHoldToTalk } from '../agent/useHoldToTalk'
 
@@ -11,29 +11,13 @@ interface Visual {
   onClick: (() => void) | null
 }
 
-function resolvePhase(
-  phase: SessionPhase | undefined,
-  connState: ConnState,
-  micState: MicState,
-): SessionPhase {
-  if (phase) return phase
-  if (connState === 'connecting') return 'connecting'
-  if (connState === 'error') return 'error'
-  if (micState === 'muted') return 'error'
-  if (micState === 'held' || micState === 'listening') return 'capturing'
-  if (micState === 'speaking') return 'agentSpeaking'
-  if (connState === 'idle') return 'disconnected'
-  return 'ready'
-}
-
 function visualFor(
   phase: SessionPhase,
-  micState: MicState,
   micDenied: boolean,
   authExpired: boolean,
   pushToTalk: boolean,
   actions: {
-    startMic: () => void
+    beginTalking: () => void
     stopMic: () => void
     reconnect: () => void
     reloadPage: () => void
@@ -61,12 +45,12 @@ function visualFor(
       onClick: pushToTalk ? null : actions.reconnect,
     }
   }
-  if (micDenied || micState === 'muted') {
+  if (micDenied) {
     return {
       label: 'Microphone off',
       icon: <MicOff size={16} aria-hidden="true" />,
       className: 'bg-white border border-brand-border-strong text-brand-muted',
-      onClick: pushToTalk ? null : actions.startMic,
+      onClick: pushToTalk ? null : actions.beginTalking,
     }
   }
   if (phase === 'error') {
@@ -137,19 +121,18 @@ function visualFor(
     label: pushToTalk ? 'Hold to talk' : 'Talk to concierge',
     icon: <Sparkles size={16} aria-hidden="true" className="text-brand-gold" />,
     className: 'bg-brand-green text-white',
-    onClick: pushToTalk ? null : actions.startMic,
+    onClick: pushToTalk ? null : actions.beginTalking,
   }
 }
 
 function tooltipFor(
   phase: SessionPhase,
-  micState: MicState,
   micDenied: boolean,
   authExpired: boolean,
   pushToTalk: boolean,
   spacebarEnabled: boolean,
 ): string | undefined {
-  if (micDenied || micState === 'muted') {
+  if (micDenied) {
     return pushToTalk
       ? 'Allow microphone access in your browser, then hold to talk'
       : 'Allow microphone access in your browser to talk'
@@ -178,8 +161,8 @@ function tooltipFor(
 
 export function ConciergePill() {
   const agent = useAgent()
-  const phase = resolvePhase(agent.phase, agent.connState, agent.micState)
-  const micDenied = Boolean(agent.micDenied) || agent.micState === 'muted'
+  const phase = agent.phase
+  const micDenied = agent.micDenied
   const isCapturing = phase === 'capturing'
   const spacebarEnabled = agent.spacebarShortcutEnabled ?? true
   const holdable =
@@ -196,9 +179,9 @@ export function ConciergePill() {
   })
 
   const authExpired = Boolean(agent.authExpired)
-  const v = visualFor(phase, agent.micState, micDenied, authExpired, agent.pushToTalk, {
-    startMic: () => {
-      void agent.startMic()
+  const v = visualFor(phase, micDenied, authExpired, agent.pushToTalk, {
+    beginTalking: () => {
+      void agent.beginTalking()
     },
     stopMic: agent.stopMic,
     reconnect: agent.reconnect,
@@ -232,14 +215,7 @@ export function ConciergePill() {
         effectiveOnClick?.(e)
       }}
       style={holdable ? { touchAction: 'none' } : undefined}
-      title={tooltipFor(
-        phase,
-        agent.micState,
-        micDenied,
-        authExpired,
-        agent.pushToTalk,
-        spacebarEnabled,
-      )}
+      title={tooltipFor(phase, micDenied, authExpired, agent.pushToTalk, spacebarEnabled)}
       {...(holdable ? pointerHoldProps : {})}
       className={
         'min-h-9 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full ' +

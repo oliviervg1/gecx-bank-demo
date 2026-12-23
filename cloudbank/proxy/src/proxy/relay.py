@@ -16,10 +16,10 @@ Responsibilities:
    drop quiet turns, while enforcing speech/transcript/output-only
    `max_idle_seconds` (default `900` seconds) and `max_session_seconds`
    (default `3600` seconds) watchdogs that emit `ServerSessionExpired`.
-4. Extract and deduplicate 3-tier `ui_view_state` updates across
-   `sessionOutput.payload` (Tier 1 `partial` and Tier 2 final) and
-   `sessionOutput.diagnosticInfo.messages[].chunks[].updatedVariables` on
-   `turnCompleted=True` (Tier 3 fallback), tracked monotonically via `_max_ui_seq`.
+4. Extract and deduplicate `ui_view_state` updates across
+   `sessionOutput.payload` (both partial streaming and non-partial farewell
+   frames) and `sessionOutput.diagnosticInfo.messages[].chunks[].updatedVariables`
+   on `turnCompleted=True`, tracked monotonically via `_max_ui_seq`.
 5. Sanitize outbound `ServerText` chunks (Composite v2 vocal tags,
    `[diagnosis context: ...]`, `<untrusted_web_snippet>` blocks), filter
    `ServerSearchSuggestions.citations` strictly to official HTTPS vendor help
@@ -42,21 +42,22 @@ import urllib.parse
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Protocol
 
 from jsonschema.validators import validator_for
 
 from .polyline_utils import _quantize_coord_3dp
 from .protocol import (
     MAX_CLIENT_FRAME_BYTES,
-    AudioFrame,
     BinaryFrameError,
     BrowserDisconnectError,
+    ClientAudio,
     ClientLocation,
     ClientProtocolError,
     ClientStart,
     ClientStop,
     ClientText,
+    ServerAudio,
     ServerEnd,
     ServerError,
     ServerGoAway,
@@ -81,17 +82,12 @@ SILENCE_100MS_16KHZ_BYTES = b"\x00" * 3200
 SILENCE_100MS_16KHZ_B64 = base64.b64encode(SILENCE_100MS_16KHZ_BYTES).decode("ascii")
 
 MAX_MALFORMED_CLIENT_FRAMES = 5
-MIN_CLIENT_VERSION = 3
-OUTDATED_CLIENT_MESSAGE = (
-    "A newer version of Cloudbank is available. Reload the page to continue."
-)
 
 _SHARED_DIR = Path(__file__).resolve().parents[3] / "shared"
 _UI_VIEW_SCHEMA_PATH = _SHARED_DIR / "ui_view_state.schema.json"
 _OFFICIAL_HELP_HOSTS_PATH = _SHARED_DIR / "official_help_hosts.json"
 _COMPOSITE_TAGS_PATH = _SHARED_DIR / "composite_v2_tags.json"
 
-_LOCATION_ERROR_FIELDS = frozenset({"location", "lat", "lng", "grantId"})
 DEFAULT_LOCATION_RATE_LIMIT_MAX = 10
 DEFAULT_LOCATION_RATE_LIMIT_WINDOW_SECONDS = 2.0
 
@@ -128,7 +124,6 @@ _MAX_STREAM_EXPORT_BYTES = 512
 _MIN_REPLAY_PREFIX_CHARS = 4
 _MAX_DIAGNOSIS_DEPTH = 1_000_000
 _URL_CONTROL_OR_SPACE_RE = re.compile(r"[\x00-\x20\x7f]")
-_MAPS_URI_FORBIDDEN_RE = re.compile(r"(?:\.\.|%2[eE]|\\|[<>\s\x00-\x1f\x7f])")
 
 
 def _location_monotonic() -> float:
@@ -301,81 +296,6 @@ def is_allowed_citation_url(raw_url: str) -> bool:
             for prefix in required_prefixes
         )
     return True
-
-
-def _validate_google_maps_url_base(raw_url: str) -> str | None:
-    """Validate strict HTTPS Google Maps/Search URL structure and return exact host."""
-    if not isinstance(raw_url, str):
-        return None
-    if len(raw_url) < 24 or len(raw_url) > 512:
-        return None
-    if _MAPS_URI_FORBIDDEN_RE.search(raw_url) is not None:
-        return None
-
-    try:
-        parsed = urllib.parse.urlsplit(raw_url)
-        port = parsed.port
-    except ValueError:
-        return None
-
-    if parsed.scheme != "https":
-        return None
-    if parsed.username is not None or parsed.password is not None or port is not None:
-        return None
-
-    hostname = parsed.hostname
-    if not hostname or parsed.netloc != hostname or hostname.endswith("."):
-        return None
-
-    raw_path = parsed.path or ""
-    unquoted_path = urllib.parse.unquote(raw_path)
-    if "\\" in unquoted_path:
-        return None
-    if ".." in raw_path.split("/") or ".." in unquoted_path.split("/"):
-        return None
-    return hostname
-
-
-def is_allowed_maps_link_url(raw_url: str) -> bool:
-    """Return True strictly for Google Maps deep links matching ui_view_state.schema.json."""
-    host = _validate_google_maps_url_base(raw_url)
-    if host is None:
-        return False
-    if host == "maps.google.com":
-        return raw_url.startswith(
-            ("https://maps.google.com/", "https://maps.google.com?")
-        )
-    if host == "www.google.com":
-        return raw_url == "https://www.google.com/maps" or raw_url.startswith(
-            ("https://www.google.com/maps/", "https://www.google.com/maps?")
-        )
-    if host == "maps.app.goo.gl":
-        return raw_url.startswith(
-            ("https://maps.app.goo.gl/", "https://maps.app.goo.gl?")
-        )
-    return False
-
-
-def is_allowed_maps_attribution_url(raw_url: str) -> bool:
-    """Return True strictly for Google Maps/Search attribution links (separate from help citations)."""
-    host = _validate_google_maps_url_base(raw_url)
-    if host is None:
-        return False
-    if host == "maps.google.com":
-        return raw_url.startswith(
-            ("https://maps.google.com/", "https://maps.google.com?")
-        )
-    if host == "www.google.com":
-        return raw_url == "https://www.google.com/maps" or raw_url.startswith(
-            (
-                "https://www.google.com/maps/",
-                "https://www.google.com/maps?",
-                "https://www.google.com/search?",
-            )
-        )
-    if host == "maps.app.goo.gl":
-        return raw_url.startswith("https://maps.app.goo.gl/")
-    return False
 
 
 def _cap_newlines(raw_breaks: str) -> str:
@@ -1096,29 +1016,6 @@ def _coerce_schema_numbers(
     return value
 
 
-def _validate_rewards_urls(payload: Mapping[str, Any]) -> bool:
-    """Apply strict URL host/path checks beyond JSON Schema regexes."""
-    items = payload.get("rewards_items")
-    if isinstance(items, Mapping):
-        for entry in items.values():
-            if isinstance(entry, Mapping) and "maps_uri" in entry:
-                uri = entry["maps_uri"]
-                if not isinstance(uri, str) or not is_allowed_maps_link_url(uri):
-                    return False
-
-    sources = payload.get("maps_sources")
-    if sources is not None:
-        if not isinstance(sources, list):
-            return False
-        for item in sources:
-            if not isinstance(item, Mapping):
-                return False
-            uri = item.get("uri")
-            if not isinstance(uri, str) or not is_allowed_maps_attribution_url(uri):
-                return False
-    return True
-
-
 def _normalize_ui_view_state(raw: Any) -> tuple[int, dict[str, Any]] | None:
     """Coerce protobuf Struct floats on ui_view_state and validate against schema."""
     if isinstance(raw, str):
@@ -1138,9 +1035,6 @@ def _normalize_ui_view_state(raw: Any) -> tuple[int, dict[str, Any]] | None:
 
     seq_val = cleaned.get("seq")
     if not isinstance(seq_val, int) or isinstance(seq_val, bool) or seq_val < 1:
-        return None
-
-    if not _validate_rewards_urls(cleaned):
         return None
 
     if not _ui_view_validator().is_valid(cleaned):
@@ -1207,17 +1101,6 @@ class Relay:
                 task.cancel()
 
     async def run(self, *, start: ClientStart) -> None:
-        if start.clientVersion is None or start.clientVersion < MIN_CLIENT_VERSION:
-            self.ended_cleanly = True
-            await self.browser.send_text(
-                serialize_server_msg(
-                    ServerSessionExpired(message=OUTDATED_CLIENT_MESSAGE)
-                )
-            )
-            await self.browser.close(code=1008)
-            await self.upstream.close()
-            return
-
         now = time.monotonic()
         self._closing = asyncio.Event()
         self._tasks = []
@@ -1386,7 +1269,7 @@ class Relay:
                 try:
                     msg = parse_client_msg(raw)
                 except ClientProtocolError as exc:
-                    if exc.field in _LOCATION_ERROR_FIELDS:
+                    if exc.field == "location":
                         await self._send_location_clear_idempotent()
                     if await self._record_malformed_client_frame(
                         exc.client_message, field=exc.field
@@ -1405,7 +1288,7 @@ class Relay:
                     self._text_sanitizer.reset()
                     self._notify_sanitizer_state()
                     break
-                if isinstance(msg, AudioFrame):
+                if isinstance(msg, ClientAudio):
                     await self._send_upstream({"realtimeInput": {"audio": msg.data}})
                 elif isinstance(msg, ClientText):
                     self._last_activity_monotonic = time.monotonic()
@@ -1498,9 +1381,7 @@ class Relay:
                     await self.browser.send_text(serialize_server_msg(ServerEnd()))
             self._stop_siblings()
 
-    def _maybe_emit_ui_state(
-        self, raw_state: Any, tier: Literal[1, 2, 3]
-    ) -> ServerUiState | None:
+    def _maybe_emit_ui_state(self, raw_state: Any) -> ServerUiState | None:
         parsed = _normalize_ui_view_state(raw_state)
         if parsed is None:
             return None
@@ -1508,7 +1389,7 @@ class Relay:
         if seq_int <= self._max_ui_seq:
             return None
         self._max_ui_seq = seq_int
-        return ServerUiState(state=cleaned, tier=tier)
+        return ServerUiState(state=cleaned)
 
     def _notify_sanitizer_state(self) -> None:
         if self.on_sanitizer_state_change is not None:
@@ -1531,12 +1412,9 @@ class Relay:
             audio_b64 = so.get("audio")
             if isinstance(audio_b64, str) and audio_b64:
                 try:
-                    audio_msg = AudioFrame.model_validate(
-                        {"type": "audio", "data": audio_b64},
-                        context={"direction": "server"},
-                    )
+                    audio_msg = ServerAudio(data=audio_b64)
                 except ValueError:
-                    log.warning("dropping invalid base64 upstream audio frame")
+                    log.warning("dropping invalid upstream audio frame")
                 else:
                     self._turn_in_progress = True
                     yield audio_msg
@@ -1566,8 +1444,7 @@ class Relay:
                 yield ServerText(text=clean_text, partial=not turn_completed)
 
             if "payload" in so and so["payload"] is not None:
-                tier: Literal[1, 2] = 2 if turn_completed else 1
-                ui_msg = self._maybe_emit_ui_state(so["payload"], tier=tier)
+                ui_msg = self._maybe_emit_ui_state(so["payload"])
                 if ui_msg is not None:
                     yield ui_msg
 
@@ -1577,15 +1454,15 @@ class Relay:
 
             diag = _pick(so, "diagnosticInfo", "diagnostic_info")
             if turn_completed and isinstance(diag, dict):
-                diag_msg, latest_tier3_ui, diag_ended = _extract_turn_diagnostics(
+                diag_msg, latest_diag_ui, diag_ended = _extract_turn_diagnostics(
                     diag, turn_idx
                 )
                 if diag_ended:
                     has_end_session = True
-                if latest_tier3_ui is not None:
-                    tier3_msg = self._maybe_emit_ui_state(latest_tier3_ui, tier=3)
-                    if tier3_msg is not None:
-                        yield tier3_msg
+                if latest_diag_ui is not None:
+                    diag_ui_msg = self._maybe_emit_ui_state(latest_diag_ui)
+                    if diag_ui_msg is not None:
+                        yield diag_ui_msg
                 if diag_msg is not None:
                     yield diag_msg
 

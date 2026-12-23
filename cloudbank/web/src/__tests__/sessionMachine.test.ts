@@ -426,7 +426,7 @@ describe('sessionMachine.ts: transition invariants, voice floor, continuous mode
     const fractional = reduceSessionMachine(ready, {
       type: 'SERVER_MESSAGE',
       epoch: 1,
-      msg: { type: 'ui_state', tier: 1, state: { seq: 2.9, page: 'spending' } },
+      msg: { type: 'ui_state', state: { seq: 2.9, page: 'spending' } },
     })
     expect(fractional.effects.some((e) => e.type === 'APPLY_UI_STATE')).toBe(false)
     expect(fractional.state.seenUiSeqKey.maxSeq).toBe(0)
@@ -434,18 +434,17 @@ describe('sessionMachine.ts: transition invariants, voice floor, continuous mode
     const u1 = reduceSessionMachine(ready, {
       type: 'SERVER_MESSAGE',
       epoch: 1,
-      msg: { type: 'ui_state', tier: 1, state: { seq: 2, page: 'spending' } },
+      msg: { type: 'ui_state', state: { seq: 2, page: 'spending' } },
     })
     expect(u1.effects).toContainEqual({
       type: 'APPLY_UI_STATE',
       state: { seq: 2, page: 'spending' },
-      tier: 1,
     })
 
     const dup = reduceSessionMachine(u1.state, {
       type: 'SERVER_MESSAGE',
       epoch: 1,
-      msg: { type: 'ui_state', tier: 3, state: { seq: 2, page: 'spending' } },
+      msg: { type: 'ui_state', state: { seq: 2, page: 'spending' } },
     })
     expect(dup.effects.some((e) => e.type === 'APPLY_UI_STATE')).toBe(false)
 
@@ -469,23 +468,22 @@ describe('sessionMachine.ts: transition invariants, voice floor, continuous mode
     }).state
     expect(reReadySameId.seenUiSeqKey).toEqual({ sessionId: 'sess-a', maxSeq: 2 })
 
-    // Stale Tier 3 echo seq=2 after GoAway is rejected, whereas seq=3 applies cleanly!
+    // Stale echo seq=2 after GoAway is rejected, whereas seq=3 applies cleanly!
     const staleAfterResume = reduceSessionMachine(reReadySameId, {
       type: 'SERVER_MESSAGE',
       epoch: 2,
-      msg: { type: 'ui_state', tier: 3, state: { seq: 2, page: 'spending' } },
+      msg: { type: 'ui_state', state: { seq: 2, page: 'spending' } },
     })
     expect(staleAfterResume.effects.some((e) => e.type === 'APPLY_UI_STATE')).toBe(false)
 
     const freshSeq3 = reduceSessionMachine(reReadySameId, {
       type: 'SERVER_MESSAGE',
       epoch: 2,
-      msg: { type: 'ui_state', tier: 1, state: { seq: 3, page: 'mortgage' } },
+      msg: { type: 'ui_state', state: { seq: 3, page: 'mortgage' } },
     })
     expect(freshSeq3.effects).toContainEqual({
       type: 'APPLY_UI_STATE',
       state: { seq: 3, page: 'mortgage' },
-      tier: 1,
     })
 
     // Fresh sessionId ('sess-b') resets maxSeq to 0!
@@ -629,7 +627,7 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
     expect(streamed.turns[0]?.text).toBe('Your BT bill is 4.50% AER and REALLY clear at UNITOM.')
   })
 
-  it('infers rewards_agent, delivers maps_sources in latestUiState across Tiers 1-3, and suppresses duplicate seq', () => {
+  it('infers rewards_agent, delivers maps_sources in latestUiState across primary and fallback updates, and suppresses duplicate seq', () => {
     const ready = connectedReadyState('sess-rewards')
     const placeSource = {
       title: 'Venue on Google Maps',
@@ -642,7 +640,7 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       kind: 'weather' as const,
     }
 
-    // 1. Tier 1 ui_state switches activeAgentName to rewards_agent and emits APPLY_UI_STATE with maps_sources
+    // 1. Primary ui_state switches activeAgentName to rewards_agent and emits APPLY_UI_STATE with maps_sources
     const tier1Early = step(
       ready,
       { type: 'CLIENT_TEXT_SUBMIT', text: 'Offers nearby?' },
@@ -651,7 +649,6 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
         epoch: 1,
         msg: {
           type: 'ui_state',
-          tier: 1,
           state: { seq: 1, page: 'rewards', maps_sources: [placeSource] },
         },
       },
@@ -660,7 +657,6 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
     expect(tier1Early.state.latestUiState?.maps_sources).toEqual([placeSource])
     expect(tier1Early.effects).toContainEqual({
       type: 'APPLY_UI_STATE',
-      tier: 1,
       state: { seq: 1, page: 'rewards', maps_sources: [placeSource] },
     })
 
@@ -675,7 +671,7 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
     ).state
     expect(tier1WithText.turns[1]?.text).toBe('Here are offers nearby.')
 
-    // 2. Tier 2 ui_state updates latestUiState with multiple sources (places + weather)
+    // 2. Subsequent ui_state updates latestUiState with multiple sources (places + weather)
     const tier2AfterNonPartial = step(
       tier1WithText,
       { type: 'CLIENT_TEXT_SUBMIT', text: 'Weekend plan?' },
@@ -689,7 +685,6 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
         epoch: 1,
         msg: {
           type: 'ui_state',
-          tier: 2,
           state: {
             seq: 2,
             page: 'rewards',
@@ -702,7 +697,7 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
     ).state
     expect(tier2AfterNonPartial.latestUiState?.maps_sources).toEqual([placeSource, weatherSource])
 
-    // 3. Tier 3 arrives on turnCompleted after text -> updates latestUiState cleanly
+    // 3. Fallback ui_state arrives on turnCompleted after text -> updates latestUiState cleanly
     const tier3Late = step(
       tier2AfterNonPartial,
       { type: 'CLIENT_TEXT_SUBMIT', text: 'Florists?' },
@@ -716,14 +711,12 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
         epoch: 1,
         msg: {
           type: 'ui_state',
-          tier: 3,
           state: { seq: 3, page: 'rewards', maps_sources: [placeSource] },
         },
       },
       { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 3 } },
     ).state
     expect(tier3Late.latestUiState?.maps_sources).toEqual([placeSource])
-    expect(tier3Late.latestUiTier).toBe(3)
 
     // 4. Duplicate seq (seq 3 replayed) is ignored and emits zero APPLY_UI_STATE effects
     const dupRes = step(tier3Late, {
@@ -731,7 +724,6 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       epoch: 1,
       msg: {
         type: 'ui_state',
-        tier: 2,
         state: { seq: 3, page: 'rewards', maps_sources: [placeSource, weatherSource] },
       },
     })
@@ -748,7 +740,6 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
         epoch: 1,
         msg: {
           type: 'ui_state',
-          tier: 1,
           state: { seq: 4, page: 'rewards', maps_sources: [placeSource] },
         },
       },
@@ -1102,7 +1093,6 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
         epoch: 1,
         msg: {
           type: 'ui_state',
-          tier: 1,
           state: { seq: 1, page: 'rewards', maps_sources: [placeSource] },
         },
       },
@@ -1194,7 +1184,6 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
           epoch: 1,
           msg: {
             type: 'ui_state',
-            tier: 1,
             state: {
               seq: 1,
               page: 'rewards',
@@ -1355,7 +1344,6 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
         epoch: 1,
         msg: {
           type: 'ui_state',
-          tier: 1,
           state: { seq: 1, page: 'rewards', maps_sources: [contSource] },
         },
       },
@@ -1468,7 +1456,6 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       epoch: 1,
       msg: {
         type: 'ui_state',
-        tier: 1,
         state: {
           seq: 1,
           page: 'rewards',
@@ -1501,11 +1488,10 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
     ).state
     expect(resumedSameGrant.latestUiState?.rewards_arrival_leg?.to_id).toBe('manchester-unitom')
 
-    // 2. Clearing Grant A wipes browser-derived latestUiState/latestUiTier immediately; issuing Grant B
+    // 2. Clearing Grant A wipes browser-derived latestUiState immediately; issuing Grant B
     //    before any B response leaves latestUiState null (never retaining A's geometry/URLs).
     const clearedA = reduceSessionMachine(resumedSameGrant, { type: 'LOCATION_CLEARED' }).state
     expect(clearedA.latestUiState).toBeNull()
-    expect(clearedA.latestUiTier).toBeNull()
 
     const withGrantB = reduceSessionMachine(clearedA, {
       type: 'LOCATION_SET',
@@ -1514,7 +1500,6 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
     }).state
     expect(withGrantB.locationGrantId).toBe(2)
     expect(withGrantB.latestUiState).toBeNull()
-    expect(withGrantB.latestUiTier).toBeNull()
 
     // 3. Matching Grant B frame applies cleanly; then direct re-grant (Grant C) without explicit clear also wipes B's latestUiState
     const appliedB = reduceSessionMachine(withGrantB, {
@@ -1522,7 +1507,6 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       epoch: 2,
       msg: {
         type: 'ui_state',
-        tier: 1,
         state: {
           seq: 2,
           page: 'rewards',
@@ -1549,7 +1533,6 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       { type: 'SERVER_MESSAGE', epoch: 3, msg: { type: 'ready', sessionId: 'sess-replaced-new' } },
     ).state
     expect(replacedSess.latestUiState).toBeNull()
-    expect(replacedSess.latestUiTier).toBeNull()
 
     // 4. Pivot to savings_agent, then send (a) stale browser-tagged `home` frame and (b) stale browser-tagged `rewards` frame:
     //    BOTH must be suppressed, advance seenUiSeqKey, leave latestUiState on savings, and keep activeAgentName === 'savings_agent'!
@@ -1558,7 +1541,6 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       epoch: 2,
       msg: {
         type: 'ui_state',
-        tier: 1,
         state: { seq: 3, page: 'savings', extra_monthly_pence: 4500 },
       },
     }).state
@@ -1569,7 +1551,6 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       epoch: 2,
       msg: {
         type: 'ui_state',
-        tier: 1,
         state: {
           seq: 4,
           page: 'home',
@@ -1588,7 +1569,6 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       epoch: 2,
       msg: {
         type: 'ui_state',
-        tier: 1,
         state: {
           seq: 5,
           page: 'rewards',

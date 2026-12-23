@@ -31,7 +31,7 @@ function inferActiveAgentFromDiagnostics(
   let active = current
   for (const xfer of diag.agentTransfers) {
     const rawTarget = String(
-      xfer.targetAgent ?? xfer.target_agent ?? xfer.displayName ?? xfer.agent ?? '',
+      xfer.targetAgent ?? xfer.target_agent ?? xfer.displayName ?? xfer.display_name ?? '',
     )
     const tail = rawTarget.split('/').filter(Boolean).pop()
     if (tail) active = tail
@@ -133,7 +133,7 @@ export function reduceServerMessage(
 
       const uiStatePatch =
         locationPatch.locationStatus === 'set'
-          ? { latestUiState: state.latestUiState, latestUiTier: state.latestUiTier }
+          ? { latestUiState: state.latestUiState }
           : clearBrowserDerivedUiState(state)
 
       const baseReadyState = {
@@ -279,7 +279,7 @@ export function reduceServerMessage(
         }
       }
 
-      effects.push({ type: 'APPLY_UI_STATE', state: msg.state, tier: msg.tier })
+      effects.push({ type: 'APPLY_UI_STATE', state: msg.state })
       const inferredAgent =
         msg.state.page === 'spending'
           ? 'everyday_banking_agent'
@@ -296,7 +296,6 @@ export function reduceServerMessage(
           ...state,
           seenUiSeqKey: { sessionId: currentSession, maxSeq: seq },
           latestUiState: msg.state,
-          latestUiTier: msg.tier,
           activeAgentName: inferredAgent,
         },
         effects,

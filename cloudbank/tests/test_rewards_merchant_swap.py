@@ -1,6 +1,6 @@
 """End-to-end operator merchant-swap verification for sparse partner_pilot catalogues.
 
-Exercises sync_shared.py --write/--check, cxas lint, audit_agent.py, golden &
+Exercises sync_shared.py --write/--check, cxas lint, golden &
 simulation preflight CLIs, and the offline pytest suites on an isolated swapped tree.
 """
 
@@ -262,7 +262,6 @@ def _run_swapped_catalogue_offline_gates(
         [py_bin, "scripts/sync_shared.py", "--write"],
         [py_bin, "scripts/sync_shared.py", "--check"],
         [cxas_bin, "lint"],
-        [py_bin, "scripts/audit_agent.py", "--workspace=cxas_app/Cloudbank"],
         [py_bin, "scripts/run_golden_evals.py", "--config", "gecx-config.example.json", "preflight"],
         [py_bin, "scripts/run_simulations.py", "--config", "gecx-config.example.json", "preflight"],
         [py_bin, "-m", "pytest", "-q", *_SWAP_PYTEST_MODULES],

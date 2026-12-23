@@ -77,7 +77,6 @@ export interface SessionMachineState {
   turns: ConversationTurn[]
   activeAgentName: string
   latestUiState: UiViewStatePayload | null
-  latestUiTier: 1 | 2 | 3 | null
 }
 
 export type SessionEffect =
@@ -101,7 +100,7 @@ export type SessionEffect =
   | { type: 'SEND_CLIENT_TEXT'; text: string }
   | { type: 'SEND_CLIENT_LOCATION'; lat: null; lng: null }
   | { type: 'SEND_CLIENT_LOCATION'; lat: number; lng: number; grantId: number }
-  | { type: 'APPLY_UI_STATE'; state: UiViewStatePayload; tier: 1 | 2 | 3 }
+  | { type: 'APPLY_UI_STATE'; state: UiViewStatePayload }
   | { type: 'RESET_UI_FOR_PERSONA'; persona: PersonaId }
   | { type: 'START_THINKING_WATCHDOG'; epoch: number; timeoutMs: number }
   | { type: 'CLEAR_THINKING_WATCHDOG' }
@@ -183,7 +182,6 @@ export function createInitialSessionState(
     turns: [],
     activeAgentName: 'root_agent',
     latestUiState: null,
-    latestUiTier: null,
   }
 }
 
@@ -241,15 +239,11 @@ export function clearLocationConsentFields() {
 
 export function clearBrowserDerivedUiState(state: SessionMachineState): {
   latestUiState: UiViewStatePayload | null
-  latestUiTier: 1 | 2 | 3 | null
 } {
   if (state.latestUiState?.rewards_location_source === 'browser') {
-    return { latestUiState: null, latestUiTier: null }
+    return { latestUiState: null }
   }
-  return {
-    latestUiState: state.latestUiState,
-    latestUiTier: state.latestUiTier,
-  }
+  return { latestUiState: state.latestUiState }
 }
 
 export function hasLiveSessionConnection(state: SessionMachineState): boolean {

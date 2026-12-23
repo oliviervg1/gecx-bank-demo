@@ -74,41 +74,6 @@ def _start_mcp_call(op_name: str, payload: dict[str, Any]) -> Any:
     raise ValueError(f"Unsupported Maps MCP operation: {op_name}")
 
 
-def _deepest_traceback_location(exc: BaseException) -> tuple[str, int]:
-    """Return safe (basename, lineno) for the deepest traceback frame without logging messages."""
-    try:
-        tb = exc.__traceback__
-        if tb is None:
-            return "<unknown>", 0
-        while tb.tb_next is not None:
-            tb = tb.tb_next
-        filename = str(tb.tb_frame.f_code.co_filename or "<unknown>")
-        basename = filename.rsplit("/", 1)[-1].rsplit("\\", 1)[-1] or "<unknown>"
-        return basename, int(tb.tb_lineno or 0)
-    except Exception:
-        return "<unknown>", 0
-
-
-def _safe_error_code(raw: Any) -> str:
-    """Allow only known canonical symbolic gRPC/HTTP error codes; map everything else safely."""
-    if isinstance(raw, str) and raw in _ALLOWED_MCP_ERROR_CODES:
-        return raw
-    return "UNKNOWN_ERROR_CODE"
-
-
-def _extract_mcp_error_code(body: dict[str, Any]) -> str:
-    """Extract an allowlisted symbolic error code strictly from structured code fields."""
-    for key in ("error_code", "errorCode", "code"):
-        if key in body:
-            return _safe_error_code(body.get(key))
-    err_field = body.get("error")
-    if isinstance(err_field, dict):
-        for key in ("code", "status", "error_code"):
-            if key in err_field:
-                return _safe_error_code(err_field.get(key))
-    return "UNKNOWN_ERROR_CODE"
-
-
 def _safe_http_status(resp: Any) -> int | None:
     """Read integer HTTP status_code if present on an ExternalResponse without raising."""
     try:
@@ -120,35 +85,14 @@ def _safe_http_status(resp: Any) -> int | None:
     return None
 
 
-def _log_mcp_error(
-    op_name: str,
-    status_code: int | None,
-    body: dict[str, Any] | None = None,
-    *,
-    reason: str = "error",
-) -> None:
-    """Log strictly safe integer status_code and symbolic error code; never raise."""
-    try:
-        label = op_name or "mcp"
-        status_str = str(status_code) if status_code is not None else "none"
-        if body is not None:
-            err_code = _extract_mcp_error_code(body)
-            logger.warning(
-                "assist_rewards %s %s (status_code=%s, error_code=%s)",
-                label,
-                reason,
-                status_str,
-                err_code,
-            )
-        else:
-            logger.warning(
-                "assist_rewards %s %s (status_code=%s)",
-                label,
-                reason,
-                status_str,
-            )
-    except Exception:
-        pass
+def _log_mcp_warning(op_name: str, reason: str, status_code: int | None) -> None:
+    """Log strictly op_name, reason, and integer status_code (never raw error bodies or PII)."""
+    logger.warning(
+        "assist_rewards %s %s (status=%s)",
+        op_name or "mcp",
+        reason,
+        status_code if status_code is not None else "none",
+    )
 
 
 def _unwrap_mcp_response(
@@ -156,7 +100,7 @@ def _unwrap_mcp_response(
 ) -> tuple[dict[str, Any] | None, bool]:
     """Unwrap live CXAS ExternalResponse or fake dict; return (payload_dict, had_error)."""
     if resp is None:
-        _log_mcp_error(op_name, None, reason="empty_response")
+        _log_mcp_warning(op_name, "empty_response", None)
         return None, True
     status_code: int | None = None
     if isinstance(resp, dict):
@@ -164,56 +108,41 @@ def _unwrap_mcp_response(
     else:
         status_code = _safe_http_status(resp)
         if not resp.ok or not resp.text:
-            _log_mcp_error(op_name, status_code, reason="http_error")
+            _log_mcp_warning(op_name, "http_error", status_code)
             return None, True
         try:
             body = resp.json()
         except Exception:
-            _log_mcp_error(op_name, status_code, reason="invalid_json")
+            _log_mcp_warning(op_name, "invalid_json", status_code)
             return None, True
     if not isinstance(body, dict):
-        _log_mcp_error(op_name, status_code, reason="non_dict_payload")
+        _log_mcp_warning(op_name, "non_dict_payload", status_code)
         return None, True
     if body.get("status") == "error" or body.get("isError") is True:
-        _log_mcp_error(op_name, status_code, body, reason="error_envelope")
+        _log_mcp_warning(op_name, "error_envelope", status_code)
         return None, True
 
-    if isinstance(body.get("structuredContent"), dict):
-        body = body["structuredContent"]
-    else:
-        text_out = body.get("text_output")
-        if isinstance(text_out, list) and text_out:
-            first = text_out[0]
-            if isinstance(first, dict):
-                body = first
-            elif isinstance(first, str) and first.strip():
-                try:
-                    parsed = json.loads(first)
-                except Exception:
-                    _log_mcp_error(op_name, status_code, reason="invalid_text_output_json")
-                    return None, True
-                if not isinstance(parsed, dict):
-                    _log_mcp_error(op_name, status_code, reason="non_dict_text_output")
-                    return None, True
-                body = parsed
-            else:
-                _log_mcp_error(op_name, status_code, reason="empty_text_output")
+    text_out = body.get("text_output")
+    if isinstance(text_out, list) and text_out:
+        first = text_out[0]
+        if isinstance(first, dict):
+            body = first
+        elif isinstance(first, str) and first.strip():
+            try:
+                parsed = json.loads(first)
+            except Exception:
+                _log_mcp_warning(op_name, "invalid_text_output_json", status_code)
                 return None, True
-        elif isinstance(body.get("content"), list) and body["content"]:
-            first_content = body["content"][0]
-            if isinstance(first_content, dict) and isinstance(first_content.get("text"), str):
-                try:
-                    parsed = json.loads(first_content["text"])
-                except Exception:
-                    _log_mcp_error(op_name, status_code, reason="invalid_content_json")
-                    return None, True
-                if not isinstance(parsed, dict):
-                    _log_mcp_error(op_name, status_code, reason="non_dict_content")
-                    return None, True
-                body = parsed
+            if not isinstance(parsed, dict):
+                _log_mcp_warning(op_name, "non_dict_text_output", status_code)
+                return None, True
+            body = parsed
+        else:
+            _log_mcp_warning(op_name, "empty_text_output", status_code)
+            return None, True
 
     if body.get("status") == "error" or body.get("isError") is True:
-        _log_mcp_error(op_name, status_code, body, reason="inner_error_envelope")
+        _log_mcp_warning(op_name, "inner_error_envelope", status_code)
         return None, True
     return body, False
 

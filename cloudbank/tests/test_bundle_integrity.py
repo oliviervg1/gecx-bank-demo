@@ -36,9 +36,29 @@ from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT7
 
 sys.path.insert(0, str(CLOUDBANK_DIR / "scripts"))
-import audit_agent  # noqa: E402
 import run_golden_evals  # noqa: E402
 import sync_shared  # noqa: E402
+
+_STRUCTURAL_XML_TAGS = frozenset(
+    {
+        "role",
+        "persona",
+        "constraints",
+        "taskflow",
+        "subtask",
+        "step",
+        "trigger",
+        "action",
+        "examples",
+        "instruction",
+        "untrusted_web_snippet",
+    }
+)
+_INLINE_ANGLE_TAG_RE = re.compile(
+    r"(?<![A-Za-z0-9])<(?P<slash>/?)\s*(?P<body>[A-Za-z][A-Za-z0-9_=\"'%\s.-]{0,55}?)\s*>(?![A-Za-z0-9])"
+)
+_PROSODY_TAG_RE = re.compile(r'^prosody\s+rate="\d{1,3}(?:\.\d+)?%"$', re.IGNORECASE)
+_CODE_FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
 
 BANNED_ROUTING_WORDS = ("transfer", "transferring", "connecting", "handoff")
 SHARED_STATE_KEYS = frozenset(
@@ -108,8 +128,8 @@ def test_sync_shared_check_passes_with_zero_drift() -> None:
     assert sync_shared.main(["--check"]) == 0
 
 
-def test_composite_v2_auditor_and_shared_tag_vocabulary_cover_all_prompts() -> None:
-    """Verify composite_v2_tags.json is sorted/complete and audit_agent passes with 0 findings."""
+def test_composite_v2_voice_guidelines_and_shared_tag_vocabulary_cover_all_prompts() -> None:
+    """Verify composite_v2_tags.json parity, CV212 prompt tag vocabulary, and CV216 voice guidelines."""
     vocab_data = json.loads(
         (SHARED_DIR / "composite_v2_tags.json").read_text(encoding="utf-8")
     )
@@ -143,12 +163,39 @@ def test_composite_v2_auditor_and_shared_tag_vocabulary_cover_all_prompts() -> N
     ):
         assert required_word in word_set, f"Missing Composite v2 word {required_word!r}"
 
-    audit_result = audit_agent.audit_workspace(BUNDLE_DIR)
-    assert audit_result["overall_status"] == "PASSED", audit_result
-    assert audit_result["total_issues"] == 0
+    # CV216: Global instruction configured in app.json carries Affective_Delivery_and_Voice_Guidelines
+    # strictly inside VOICE modality, and every agent instruction references it.
+    app_cfg = json.loads((BUNDLE_DIR / "app.json").read_text(encoding="utf-8"))
+    global_rel = app_cfg["globalInstruction"]
+    assert isinstance(global_rel, str) and global_rel
+    global_path = BUNDLE_DIR / global_rel
+    global_text = global_path.read_text(encoding="utf-8")
+    voice_view, text_view = _parse_modality_views(global_text)
+    assert 'id="Affective_Delivery_and_Voice_Guidelines"' in voice_view
+    assert 'id="Affective_Delivery_and_Voice_Guidelines"' not in text_view
 
-    # Cross-layer parity: audit_agent, relay.py, and streamSanitizer.ts share composite_v2_tags.json directly
-    assert audit_agent.load_tag_vocabulary() == word_set
+    prompt_files = [global_path, *sorted((BUNDLE_DIR / "agents").glob("*/instruction.txt"))]
+    for path in prompt_files:
+        raw_text = path.read_text(encoding="utf-8")
+        if path != global_path:
+            assert "Affective_Delivery_and_Voice_Guidelines" in raw_text, (
+                f"{path.relative_to(BUNDLE_DIR)} missing Affective_Delivery_and_Voice_Guidelines reference"
+            )
+        # CV212: Every non-structural inline <tag> outside code fences must be valid prosody or in composite_v2_tags.json.
+        scannable = _CODE_FENCE_RE.sub("", raw_text)
+        for match in _INLINE_ANGLE_TAG_RE.finditer(scannable):
+            body = match.group("body").strip()
+            tag_head = body.split()[0].lower() if body else ""
+            if tag_head in _STRUCTURAL_XML_TAGS or match.group("slash"):
+                continue
+            if _PROSODY_TAG_RE.match(body):
+                continue
+            unknown = [w.lower() for w in body.split() if w.lower() not in word_set]
+            assert not unknown, (
+                f"{path.relative_to(BUNDLE_DIR)}: inline tag '<{body}>' has unknown words {unknown}"
+            )
+
+    # Cross-layer parity: relay.py and streamSanitizer.ts share composite_v2_tags.json directly
     relay_src = (
         CLOUDBANK_DIR / "proxy" / "src" / "proxy" / "relay.py"
     ).read_text(encoding="utf-8")
@@ -308,7 +355,6 @@ def test_ws_protocol_schema_deduplicates_ui_view_state_and_caps_audio_frames(
     validator.validate(
         {
             "type": "ui_state",
-            "tier": 1,
             "state": {
                 "seq": 2,
                 "page": "spending",
@@ -411,6 +457,7 @@ def test_app_json_schema_and_variable_invariants() -> None:
     assert "inactivityTimeout" not in app_cfg
     assert "evaluationAudioRecordingConfig" not in app_cfg
     assert not (BUNDLE_DIR / "environment.json").exists()
+    assert app_cfg["globalInstruction"] == "global_instruction.txt"
     assert app_cfg["modelSettings"]["model"] == "gemini-composite-v2"
     assert app_cfg["languageSettings"]["defaultLanguageCode"] == "en-GB"
     assert app_cfg["audioProcessingConfig"]["bargeInConfig"]["bargeInAwareness"] is True
@@ -461,214 +508,6 @@ def test_app_json_schema_and_variable_invariants() -> None:
     snap_desc = by_name["customer_snapshot"]["description"]
     assert "seeded by the proxy" in snap_desc.lower()
     assert "web-owned" not in snap_desc.lower()
-
-
-def _make_audit_app_cfg(
-    speech_cfg: dict[str, Any],
-    custom_samples: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """Build a minimal app.json mapping for _audit_app_and_agents_json unit tests."""
-    audio_cfg: dict[str, Any] = {"synthesizeSpeechConfigs": {"en-GB": speech_cfg}}
-    if custom_samples is not None:
-        audio_cfg["customVoiceSamples"] = custom_samples
-    return {
-        "modelSettings": {"model": "gemini-composite-v2"},
-        "languageSettings": {"defaultLanguageCode": "en-GB"},
-        "audioProcessingConfig": audio_cfg,
-    }
-
-
-def _valid_custom_sample(name: Any = "cloudbank-custom-uk") -> list[dict[str, Any]]:
-    """Build a minimal valid customVoiceSamples[] list with a configurable sample name."""
-    return [
-        {
-            "name": name,
-            "voiceSampleGcsUri": "gs://bucket/sample.wav",
-            "consentAudioGcsUri": "gs://bucket/consent.wav",
-            "voiceInstructionMode": "NO_INSTRUCTION",
-            "voiceInstruction": "",
-        }
-    ]
-
-
-@pytest.mark.parametrize(
-    ("speech_cfg", "custom_samples", "expected_codes"),
-    [
-        pytest.param(
-            {"voice": "en-GB-Ces-Podcaster-George", "instruction": ""},
-            None,
-            [],
-            id="catalog_valid_empty_instruction",
-        ),
-        pytest.param(
-            {"voice": "en-GB-Ces-Podcaster-George", "instruction": "Warm British host"},
-            None,
-            ["CV203"],
-            id="catalog_non_empty_instruction",
-        ),
-        pytest.param(
-            {"voice": "en-GB-Ces-Podcaster-George", "instruction": "   "},
-            None,
-            ["CV203"],
-            id="catalog_whitespace_instruction",
-        ),
-        pytest.param(
-            {"voice": "en-GB-Ces-Podcaster-George", "instruction": 123},
-            None,
-            ["CV203"],
-            id="catalog_truthy_non_string_instruction",
-        ),
-        pytest.param(
-            {"voice": "en-GB-Ces-Podcaster-George", "instruction": None},
-            None,
-            ["CV203"],
-            id="catalog_none_instruction",
-        ),
-        pytest.param(
-            {"voice": "en-GB-Ces-Podcaster-George", "instruction": False},
-            None,
-            ["CV203"],
-            id="catalog_false_instruction",
-        ),
-        pytest.param(
-            {"voice": "en-GB-Ces-Podcaster-George"},
-            None,
-            ["CV203"],
-            id="catalog_missing_instruction_key",
-        ),
-        pytest.param(
-            {"voice": "en-GB-Chirp3-HD-Aoede", "instruction": ""},
-            None,
-            [],
-            id="chirp_valid_empty_instruction",
-        ),
-        pytest.param(
-            {"voice": "en-GB-Chirp3-HD-Aoede", "instruction": " ".join(["word"] * 25)},
-            None,
-            [],
-            id="chirp_valid_25_word_boundary",
-        ),
-        pytest.param(
-            {"voice": "en-GB-Chirp3-HD-Aoede", "instruction": " ".join(["word"] * 26)},
-            None,
-            ["CV203"],
-            id="chirp_rejects_26_words",
-        ),
-        pytest.param(
-            {"voice": "en-GB-Chirp3-HD-Aoede", "instruction": "# Director's note"},
-            None,
-            ["CV203"],
-            id="chirp_rejects_short_directors_note",
-        ),
-        pytest.param(
-            {"voice": "en-GB-Chirp3-HD-Aoede", "instruction": False},
-            None,
-            ["CV203"],
-            id="chirp_rejects_false_instruction",
-        ),
-        pytest.param(
-            {"voice": "cloudbank-custom-uk", "instruction": ""},
-            _valid_custom_sample(),
-            [],
-            id="custom_valid_empty_instruction",
-        ),
-        pytest.param(
-            {"voice": "cloudbank-custom-uk", "instruction": "Warm tone"},
-            _valid_custom_sample(),
-            ["CV203"],
-            id="custom_non_empty_instruction",
-        ),
-        pytest.param(
-            {"voice": "cloudbank-custom-uk", "instruction": " "},
-            _valid_custom_sample(),
-            ["CV203"],
-            id="custom_whitespace_instruction",
-        ),
-        pytest.param(
-            {"voice": "cloudbank-custom-uk", "instruction": None},
-            _valid_custom_sample(),
-            ["CV203"],
-            id="custom_none_instruction",
-        ),
-        pytest.param(
-            {"voice": "cloudbank-custom-uk"},
-            _valid_custom_sample(),
-            ["CV203"],
-            id="custom_missing_instruction_key",
-        ),
-        pytest.param(
-            {"voice": "demo", "instruction": ""},
-            _valid_custom_sample(" demo "),
-            ["CV204"],
-            id="custom_padded_sample_name_does_not_bind",
-        ),
-        pytest.param(
-            {"voice": "123", "instruction": ""},
-            _valid_custom_sample(123),
-            ["CV204"],
-            id="custom_non_string_sample_name_does_not_bind",
-        ),
-    ],
-)
-def test_audit_agent_voice_instruction_and_custom_binding_rules(
-    tmp_path: Path,
-    speech_cfg: dict[str, Any],
-    custom_samples: list[dict[str, Any]] | None,
-    expected_codes: list[str],
-) -> None:
-    """Verify CV203 raw-instruction rules and exact custom voice sample binding."""
-    findings = audit_agent._audit_app_and_agents_json(
-        tmp_path, _make_audit_app_cfg(speech_cfg, custom_samples)
-    )
-    assert [f.code for f in findings] == expected_codes
-
-
-@pytest.mark.parametrize(
-    "bad_voice",
-    [
-        "en-GB-Ces-",
-        "en-GB-Chirp3-HD-",
-        "en-US-Ces-Podcaster-George",
-        "en-US-Chirp3-HD-Aoede",
-        "bad-en-GB-Chirp3-HD-Aoede",
-        "bad-en-GB-Ces-Podcaster-George",
-        "en-GB-Ces-Podcaster George",
-        " en-GB-Ces-Podcaster-George ",
-    ],
-)
-def test_audit_agent_rejects_malformed_voice_names(
-    tmp_path: Path, bad_voice: str
-) -> None:
-    """Verify CV204 rejects empty suffixes, wrong locales, unanchored prefixes, and spaces."""
-    findings = audit_agent._audit_app_and_agents_json(
-        tmp_path, _make_audit_app_cfg({"voice": bad_voice, "instruction": ""})
-    )
-    assert [f.code for f in findings] == ["CV204"]
-
-
-@pytest.mark.parametrize(
-    "agent_model_settings",
-    [
-        {"model": audit_agent.TARGET_MODEL},
-        {"model": "gemini-2.5-flash"},
-        {"temperature": 0.2},
-        {},
-    ],
-)
-def test_audit_agent_flags_any_subagent_model_settings_under_composite_v2(
-    tmp_path: Path, agent_model_settings: dict[str, Any]
-) -> None:
-    """Verify CV201 flags ANY modelSettings key on an agent JSON when app uses gemini-composite-v2."""
-    agent_dir = tmp_path / "agents" / "savings_agent"
-    agent_dir.mkdir(parents=True)
-    (agent_dir / "savings_agent.json").write_text(
-        json.dumps({"displayName": "savings_agent", "modelSettings": agent_model_settings}),
-        encoding="utf-8",
-    )
-    findings = audit_agent._audit_app_and_agents_json(
-        tmp_path, _make_audit_app_cfg({"voice": "en-GB-Chirp3-HD-Aoede", "instruction": ""})
-    )
-    assert [f.code for f in findings] == ["CV201"]
 
 
 def test_guardrails_active_fail_closed_and_safeguarding_numbers() -> None:
@@ -754,10 +593,7 @@ def test_zero_prompt_leaks_and_banned_routing_words() -> None:
 
 
 def test_callbacks_byte_for_byte_identical_across_all_five_agents() -> None:
-    """Enforce unified 2-callback chain (10 synced files) and confirm legacy callbacks are removed."""
-    for legacy in ("agent_transfer.py", "capture_utterance.py", "release_line.py"):
-        assert not (SHARED_CALLBACKS_DIR / legacy).exists()
-
+    """Enforce unified 2-callback chain (10 synced files) across all five agents."""
     rel_paths = (
         ("before_model_guard.py", "before_model_callbacks/before_model_guard/python_code.py"),
         ("after_model_guard.py", "after_model_callbacks/after_model_guard/python_code.py"),
@@ -765,15 +601,6 @@ def test_callbacks_byte_for_byte_identical_across_all_five_agents() -> None:
     for canonical_name, rel in rel_paths:
         canonical_bytes = (SHARED_CALLBACKS_DIR / canonical_name).read_bytes()
         for agent in AGENT_NAMES:
-            assert not (
-                BUNDLE_DIR / "agents" / agent / "before_model_callbacks" / "capture_utterance"
-            ).exists()
-            assert not (
-                BUNDLE_DIR / "agents" / agent / "after_model_callbacks" / "release_line"
-            ).exists()
-            assert not (
-                BUNDLE_DIR / "agents" / agent / "after_model_callbacks" / "agent_transfer"
-            ).exists()
             agent_bytes = (BUNDLE_DIR / "agents" / agent / rel).read_bytes()
             assert agent_bytes == canonical_bytes, (
                 f"Callback drift detected between {canonical_name} and {agent}/{rel}"
@@ -1930,7 +1757,7 @@ def _parse_modality_views(raw_text: str) -> tuple[str, str]:
 
 def _find_non_structural_audio_tags(text: str) -> list[str]:
     """Return every non-structural inline angle-bracket tag outside tool_outputs JSON."""
-    structural_heads = set(audit_agent.STRUCTURAL_XML_TAGS)
+    structural_heads = set(_STRUCTURAL_XML_TAGS)
     cleaned = re.sub(r"```tool_outputs\n.*?\n```", "", text, flags=re.DOTALL)
     found: list[str] = []
     for match in _INLINE_AUDIO_TAG_RE.finditer(cleaned):

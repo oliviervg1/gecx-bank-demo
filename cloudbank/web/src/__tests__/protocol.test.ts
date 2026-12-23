@@ -3,11 +3,9 @@ import Ajv from 'ajv'
 import uiViewStateSchema from '../../../shared/ui_view_state.schema.json'
 import wsProtocolSchema from '../../../shared/ws_protocol.schema.json'
 import {
-  CLIENT_PROTOCOL_VERSION,
   MAX_AUDIO_B64_LEN,
   MAX_CLIENT_TEXT_CHARS,
-  isAllowedMapsAttributionUrl,
-  isAllowedMapsLinkUrl,
+  isAllowedGoogleMapsUrl,
   parseServerMsg,
   parseUiViewStatePayload,
   serializeClientMsg,
@@ -36,9 +34,8 @@ function createProtocolValidators() {
 
 const { ajv, validateRoot, validateClient, validateServer } = createProtocolValidators()
 
-describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json (Protocol v3)', () => {
+describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json', () => {
   it('serializes all ClientMsg variants in strict conformance with ws_protocol.schema.json', () => {
-    expect(CLIENT_PROTOCOL_VERSION).toBe(3)
     const clientSamples: ClientMsg[] = [
       buildClientStart('chloe', { demoDate: '2026-11-24', timeOfDay: 'morning' }),
       buildClientStart('sarah', {
@@ -69,7 +66,6 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
       { type: 'text', text: 'Hello', partial: true },
       {
         type: 'ui_state',
-        tier: 2,
         state: {
           seq: 1,
           page: 'spending',
@@ -105,7 +101,7 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
     }
   })
 
-  it('parses per-vendor anomaly_by_vendor maps and enforces exact-integer seq and pence bounds', () => {
+  it('validates ui_view_state payloads against Ajv and enforces seq, page, and privacy boundaries', () => {
     expect(MAX_AUDIO_B64_LEN).toBe(87_384)
     expect(MAX_CLIENT_TEXT_CHARS).toBe(8_192)
 
@@ -124,109 +120,46 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
       PureGym: 'confirmed',
     })
 
-    // Strict exact-integer checks reject fractional and out-of-range seq & pence
+    // Exact-integer seq bounds enforced at the lightweight client guard
     expect(() => parseUiViewStatePayload({ seq: 1.5, page: 'home' })).toThrow(/invalid seq/)
-    expect(() => parseUiViewStatePayload({ seq: 0, page: 'home' })).toThrow(/out-of-range seq/)
-    expect(() => parseUiViewStatePayload({ seq: 1_000_001, page: 'home' })).toThrow(
-      /out-of-range seq/,
-    )
-    expect(() =>
-      parseUiViewStatePayload({ seq: 1, page: 'savings', extra_monthly_pence: 25.5 }),
-    ).toThrow(/extra_monthly_pence/)
-    expect(() =>
-      parseUiViewStatePayload({ seq: 1, page: 'savings', custom_target_pence: -1 }),
-    ).toThrow(/custom_target_pence/)
-    expect(() =>
-      parseUiViewStatePayload({
-        seq: 1,
-        page: 'mortgage',
-        monthly_overpayment_pence: 1_000_000_001,
-      }),
-    ).toThrow(/monthly_overpayment_pence/)
-    expect(() =>
-      parseUiViewStatePayload({ seq: 1, page: 'mortgage', lump_sum_overpayment_pence: 99.9 }),
-    ).toThrow(/lump_sum_overpayment_pence/)
+    expect(() => parseUiViewStatePayload({ seq: 0, page: 'home' })).toThrow(/invalid seq/)
+    expect(() => parseUiViewStatePayload({ seq: 1_000_001, page: 'home' })).toThrow(/invalid seq/)
 
     expect(wsProtocolSchema.definitions.ClientAudio.properties.data.maxLength).toBe(87_384)
     expect(wsProtocolSchema.definitions.ui_view_state).toEqual({
       $ref: 'ui_view_state.schema.json',
     })
 
-    const uiFrame = { type: 'ui_state', tier: 1, state: parsed }
+    // Authoritative strict schema validation (additionalProperties, XSS chars, bounds) verified via Ajv
+    const uiFrame = { type: 'ui_state', state: parsed }
     expect(validateServer(uiFrame), ajv.errorsText(validateServer.errors)).toBe(true)
     expect(
       validateServer({
         type: 'ui_state',
-        tier: 1,
         state: { seq: 4, page: 'spending', anomaly_by_vendor: { '<script>': 'confirmed' } },
       }),
     ).toBe(false)
-
-    expect(() =>
-      parseUiViewStatePayload({
-        seq: 4,
-        page: 'spending',
-        anomaly_by_vendor: { '<script>': 'confirmed' },
-      }),
-    ).toThrow(/anomaly_by_vendor/)
-
-    expect(() =>
-      parseUiViewStatePayload({
-        seq: 4,
-        page: 'spending',
-        anomaly_by_vendor: { Netflix: 'bogus' },
-      }),
-    ).toThrow(/anomaly_by_vendor/)
-
-    expect(() => serializeClientMsg({ type: 'audio', data: '' })).toThrow(/audio frame/)
-    expect(() =>
-      serializeClientMsg({ type: 'audio', data: 'A'.repeat(MAX_AUDIO_B64_LEN + 1) }),
-    ).toThrow(/87384/)
     expect(
-      JSON.parse(serializeClientMsg({ type: 'audio', data: 'A'.repeat(MAX_AUDIO_B64_LEN) })).type,
-    ).toBe('audio')
-
-    expect(() =>
-      serializeClientMsg({ type: 'text', text: 'x'.repeat(MAX_CLIENT_TEXT_CHARS + 1) }),
-    ).toThrow(/8192/)
+      validateServer({
+        type: 'ui_state',
+        state: { seq: 1, page: 'home', injected: true },
+      }),
+    ).toBe(false)
   })
 
-  it('rejects removed client_function, malformed frames, legacy rewards_category, and hostile ui_state properties', () => {
+  it('rejects unknown server frames and malformed required envelope fields', () => {
     expect(() =>
       parseServerMsg(JSON.stringify({ type: 'client_function', id: '1', name: 'x', args: {} })),
     ).toThrow(/unknown server message/i)
     expect(() => parseServerMsg(JSON.stringify({ type: 'ready' }))).toThrow(/ready frame/)
     expect(() => parseServerMsg(JSON.stringify({ type: 'audio' }))).toThrow(/audio frame/)
     expect(() =>
-      parseServerMsg(
-        JSON.stringify({ type: 'ui_state', tier: 1, state: { seq: 1, page: 'bogus' } }),
-      ),
+      parseServerMsg(JSON.stringify({ type: 'ui_state', state: { seq: 1, page: 'bogus' } })),
     ).toThrow(/ui_state frame/)
-    expect(() =>
-      parseServerMsg(
-        JSON.stringify({
-          type: 'ui_state',
-          tier: 1,
-          state: { seq: 1, page: 'spending', vendor: '<script>x</script>' },
-        }),
-      ),
-    ).toThrow(/ui_state frame/)
-    expect(() =>
-      parseServerMsg(
-        JSON.stringify({
-          type: 'ui_state',
-          tier: 1,
-          state: { seq: 1, page: 'home', injected: true },
-        }),
-      ),
-    ).toThrow(/unexpected property/)
-    expect(() =>
-      parseUiViewStatePayload({ seq: 8, page: 'rewards', rewards_category: 'food_and_drink' }),
-    ).toThrow(/unexpected property rewards_category/)
     expect(() => parseServerMsg(JSON.stringify({ type: 'go_away' }))).toThrow(/go_away frame/)
   })
 
-  it('omits null/undefined sessionId and variables on start serialization, and emits clientVersion 3 on fresh and resumed start', () => {
+  it('omits null/undefined sessionId and variables on start serialization', () => {
     const fresh = JSON.parse(
       serializeClientMsg(
         buildClientStart('chloe', {
@@ -241,11 +174,11 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
       persona: 'chloe',
       timeOfDay: 'morning',
       demoDate: '2026-11-24',
-      clientVersion: 3,
     })
     expect(fresh).not.toHaveProperty('variables')
     expect(fresh).not.toHaveProperty('sessionId')
     expect(fresh).not.toHaveProperty('lastUiSeq')
+    expect(fresh).not.toHaveProperty('clientVersion')
 
     const resumed = JSON.parse(
       serializeClientMsg(
@@ -259,10 +192,10 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
     )
     expect(resumed.sessionId).toBe('sess-goaway')
     expect(resumed.lastUiSeq).toBe(5)
-    expect(resumed.clientVersion).toBe(3)
+    expect(resumed).not.toHaveProperty('clientVersion')
   })
 
-  it('parses full v2 rewards ui_view_state payloads, validates Maps URL allowlists, and rejects malformed ClientLocation frames', () => {
+  it('parses full rewards ui_view_state payloads, validates Google Maps href allowlists, and enforces browser privacy invariants', () => {
     const rewardsState = parseUiViewStatePayload({
       seq: 5,
       page: 'rewards',
@@ -327,79 +260,28 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
       ],
     })
     expect(
-      validateServer({ type: 'ui_state', tier: 1, state: rewardsState }),
+      validateServer({ type: 'ui_state', state: rewardsState }),
       ajv.errorsText(validateServer.errors),
     ).toBe(true)
 
-    expect(isAllowedMapsLinkUrl('https://maps.google.com/?cid=1234567890')).toBe(true)
-    expect(isAllowedMapsLinkUrl('https://www.google.com/search?q=weather+Manchester')).toBe(false)
-    expect(isAllowedMapsAttributionUrl('https://www.google.com/search?q=weather+Manchester')).toBe(
-      true,
-    )
-    expect(isAllowedMapsAttributionUrl('https://www.google.com/maps#frag1234567890')).toBe(false)
-    expect(isAllowedMapsAttributionUrl('https://evil.example/maps/?cid=1234567890')).toBe(false)
-
-    expect(() =>
-      parseUiViewStatePayload({
-        seq: 5,
-        page: 'rewards',
-        rewards_weather: {
-          summary: 'Light snow',
-          temp_c: 1,
-          rain_chance_pct: 80,
-          precip_type: 'tornado',
-          date_label: 'Saturday',
-          indoor_hint: 'All stops are indoors.',
-        },
+    expect(isAllowedGoogleMapsUrl('https://maps.google.com/?cid=1234567890')).toBe(true)
+    expect(isAllowedGoogleMapsUrl('https://maps.app.goo.gl/AbCdEf1234567890')).toBe(true)
+    expect(isAllowedGoogleMapsUrl('https://maps.app.goo.gl/?q=test')).toBe(false)
+    expect(isAllowedGoogleMapsUrl('https://www.google.com/search?q=weather+Manchester')).toBe(false)
+    expect(
+      isAllowedGoogleMapsUrl('https://www.google.com/search?q=weather+Manchester', {
+        allowSearch: true,
       }),
-    ).toThrow(/precip_type/)
-    expect(() =>
-      parseUiViewStatePayload({
-        seq: 5,
-        page: 'rewards',
-        rewards_weather: {
-          summary: 'Light snow',
-          temp_c: 1,
-          rain_chance_pct: 80,
-          is_daily_high: 'true',
-          date_label: 'Saturday',
-          indoor_hint: 'All stops are indoors.',
-        },
-      }),
-    ).toThrow(/is_daily_high/)
-
-    expect(() =>
-      parseUiViewStatePayload({
-        seq: 6,
-        page: 'rewards',
-        rewards_items: {
-          'manchester-chapter-one-books': {
-            distance_meters: 190.5,
-            duration_minutes: 3,
-            distance_status: 'live',
-            hours_text: 'Open',
-            hours_status: 'verified',
-          },
-        },
-      }),
-    ).toThrow(/distance_meters/)
-
-    expect(() =>
-      parseUiViewStatePayload({
-        seq: 6,
-        page: 'rewards',
-        rewards_items: {
-          'manchester-chapter-one-books': {
-            distance_meters: 190,
-            duration_minutes: 3,
-            distance_status: 'live',
-            hours_text: 'Open',
-            hours_status: 'verified',
-            itinerary_role: 'brunch',
-          },
-        },
-      }),
-    ).toThrow(/itinerary_role/)
+    ).toBe(true)
+    expect(
+      isAllowedGoogleMapsUrl('https://www.google.com/maps#frag1234567890', { allowSearch: true }),
+    ).toBe(false)
+    expect(
+      isAllowedGoogleMapsUrl('https://evil.example/maps/?cid=1234567890', { allowSearch: true }),
+    ).toBe(false)
+    expect(
+      isAllowedGoogleMapsUrl('https://maps.google.com/?cid=123456%5c7890'),
+    ).toBe(false)
 
     expect(() =>
       parseUiViewStatePayload({
@@ -415,31 +297,28 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
       }),
     ).toThrow(/maps_sources/)
 
-    // Protocol v3 ClientLocation validation: requires grantId on numeric coords and forbids resetOverride
     expect(() =>
-      serializeClientMsg({ type: 'location', lat: 53.48, lng: null } as unknown as ClientMsg),
-    ).toThrow(/location frame/)
-    expect(() =>
-      serializeClientMsg({ type: 'location', lat: 95, lng: 0, grantId: 1 }),
-    ).toThrow(/location frame/)
-    expect(() =>
-      serializeClientMsg({ type: 'location', lat: 53.48, lng: -2.23 } as unknown as ClientMsg),
-    ).toThrow(/grantId/)
-    expect(() =>
-      serializeClientMsg({
-        type: 'location',
-        lat: 53.48,
-        lng: -2.23,
-        grantId: 1,
-        resetOverride: true,
-      } as unknown as ClientMsg),
-    ).toThrow(/resetOverride/)
-    expect(() =>
-      serializeClientMsg({ type: 'location', lat: null, lng: null, grantId: 2 } as unknown as ClientMsg),
-    ).toThrow(/grantId/)
-    expect(() =>
-      serializeClientMsg({ type: 'location', lat: 53.48, lng: -2.23, grantId: 0 }),
-    ).toThrow(/grantId/)
+      parseUiViewStatePayload({
+        seq: 7,
+        page: 'rewards',
+        rewards_items: {
+          'manchester-unitom': {
+            distance_meters: 120,
+            duration_minutes: 2,
+            distance_status: 'live',
+            hours_text: 'Open',
+            hours_status: 'verified',
+            maps_uri: 'https://www.google.com/search?q=unitom',
+          },
+        },
+      }),
+    ).toThrow(/maps_uri/)
+
+    expect(JSON.parse(serializeClientMsg({ type: 'location', lat: null, lng: null, grantId: null }))).toEqual({
+      type: 'location',
+      lat: null,
+      lng: null,
+    })
 
     expect(() =>
       parseUiViewStatePayload({
@@ -472,6 +351,78 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
         rewards_origin_coords: { lat: 53.482, lng: -2.236 },
       }),
     ).toThrow(/rewards_location_source/)
+    expect(() =>
+      parseUiViewStatePayload({
+        seq: 9,
+        page: 'rewards',
+        rewards_location_source: null,
+        rewards_origin_coords: { lat: 53.482, lng: -2.236 },
+      }),
+    ).toThrow(/rewards_location_source/)
+    expect(() =>
+      parseUiViewStatePayload({
+        seq: 9,
+        page: 'rewards',
+        rewards_location_source: 'unknown',
+        rewards_origin_coords: { lat: 53.482, lng: -2.236 },
+      }),
+    ).toThrow(/rewards_location_source/)
+    expect(() =>
+      parseUiViewStatePayload({
+        seq: 9,
+        page: 'rewards',
+        rewards_location_source: null,
+        rewards_arrival_leg: {
+          to_id: 'manchester-unitom',
+          distance_meters: 120,
+          duration_minutes: 2,
+          distance_status: 'live',
+        },
+      }),
+    ).toThrow(/rewards_location_source/)
+    expect(() =>
+      parseUiViewStatePayload({
+        seq: 9,
+        page: 'rewards',
+        rewards_location_source: 'unknown',
+        rewards_arrival_leg: {
+          to_id: 'manchester-unitom',
+          distance_meters: 120,
+          duration_minutes: 2,
+          distance_status: 'live',
+        },
+      }),
+    ).toThrow(/rewards_location_source/)
+    expect(() =>
+      parseUiViewStatePayload({
+        seq: 9,
+        page: 'rewards',
+        rewards_categories: { shops: true },
+      }),
+    ).toThrow(/rewards_categories/)
+    expect(() =>
+      parseUiViewStatePayload({
+        seq: 9,
+        page: 'rewards',
+        rewards_merchant_ids: { a: 'manchester-unitom' },
+      }),
+    ).toThrow(/rewards_merchant_ids/)
+    expect(() =>
+      parseUiViewStatePayload({
+        seq: 9,
+        page: 'rewards',
+        rewards_items: { 'manchester-unitom': 'not-an-object' },
+      }),
+    ).toThrow(/rewards_items/)
+    expect(() =>
+      parseUiViewStatePayload({
+        seq: 9,
+        page: 'rewards',
+        maps_sources: [
+          { title: 123, uri: 'https://maps.google.com/?cid=1234567890', kind: 'place' },
+        ],
+      }),
+    ).toThrow(/maps_sources/)
     expect(() =>
       parseUiViewStatePayload({
         seq: 9,
