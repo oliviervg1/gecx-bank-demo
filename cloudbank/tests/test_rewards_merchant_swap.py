@@ -396,10 +396,8 @@ def test_partner_pilot_merchant_swap_passes_offline_push_gates(
         "use_tool_fakes": True,
         "session_parameters": {
             "persona_id": "chloe",
-            "first_name": "Chloe",
             "demo_date": "2026-11-24",
             "time_of_day": "morning",
-            "customer_snapshot": raw_fixtures["chloe"],
         },
         "steps": [
             {

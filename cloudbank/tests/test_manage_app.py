@@ -219,7 +219,7 @@ def test_push_cli_create_version_does_not_hijack_pilot_uuid_to_prod(
     )
 
     args = manage_app.build_parser().parse_args(
-        manage_app.normalize_cli_argv(["push", "--yes", "--create-version", pilot_uuid])
+        ["push", "--yes", "--create-version", pilot_uuid]
     )
     args.func(ws, args)
 
@@ -228,13 +228,13 @@ def test_push_cli_create_version_does_not_hijack_pilot_uuid_to_prod(
     assert versioned[0][1] == pilot_resource
     assert versioned[0][0].startswith("v-")
 
-    # Explicit --create-version=NAME and --version-name NAME bind cleanly too.
+    # Explicit --version-name NAME binds cleanly to the pilot UUID too.
     pushed.clear()
     versioned.clear()
-    args_eq = manage_app.build_parser().parse_args(
-        manage_app.normalize_cli_argv(["push", pilot_uuid, "--create-version=v-pilot-1"])
+    args_named = manage_app.build_parser().parse_args(
+        ["push", pilot_uuid, "--version-name", "v-pilot-1"]
     )
-    args_eq.func(ws, args_eq)
+    args_named.func(ws, args_named)
     assert pushed == [(pilot_resource, "Cloudbank-Pilot-A")]
     assert versioned == [("v-pilot-1", pilot_resource)]
 
@@ -242,21 +242,21 @@ def test_push_cli_create_version_does_not_hijack_pilot_uuid_to_prod(
     for bad_name in ("prod", "  PROD ", "dev", "", "--help", "-v"):
         with pytest.raises(ValueError, match="Invalid version name"):
             manage_app.validate_version_name(bad_name)
+    args_bad_ver = manage_app.build_parser().parse_args(
+        ["push", pilot_uuid, "--version-name", "prod"]
+    )
     with pytest.raises(ValueError, match="Invalid version name"):
-        manage_app.normalize_cli_argv(["push", pilot_uuid, "--create-version=prod"])
-    with pytest.raises(ValueError, match="Invalid version name"):
-        manage_app.normalize_cli_argv(["push", pilot_uuid, "--create-version=--help"])
+        args_bad_ver.func(ws, args_bad_ver)
 
-    # Option-like --help passed as create-version name must exit non-zero (never silently succeed as help)
-    with pytest.raises(SystemExit) as exc_help:
-        manage_app.main(["create-version", "--help", "", pilot_resource])
-    assert exc_help.value.code != 0
-
-    # Abbreviated dangerous flags are rejected (allow_abbrev=False)
-    with pytest.raises(SystemExit):
-        manage_app.build_parser().parse_args(["push", "dev", "--force"])
-    with pytest.raises(SystemExit):
-        manage_app.build_parser().parse_args(["push", "dev", "--create"])
+    # Retired deployment-mutation subcommands and abbreviated dangerous flags are rejected
+    for bad_argv in (
+        ["create-deployment", "dep-1", "v1", "WEB_WIDGET"],
+        ["promote", "dep-1", "v1"],
+        ["push", "dev", "--force"],
+        ["push", "dev", "--create"],
+    ):
+        with pytest.raises(SystemExit):
+            manage_app.build_parser().parse_args(bad_argv)
 
 
 def test_resolve_app_resource_validates_project_location_and_numeric_project(
@@ -455,16 +455,6 @@ def test_push_cli_logs_full_overwrite_inventory_before_interactive_confirm(
     assert events == ["inventory", "confirm"]
     assert "unmanaged_golden_x" in caplog.text
     assert "custom_scenario_y" in caplog.text
-
-
-def test_create_deployment_requires_explicit_channel_type() -> None:
-    """create-deployment must not silently default to GOOGLE_TELEPHONY_PLATFORM."""
-    parser = manage_app.build_parser()
-    with pytest.raises(SystemExit):
-        parser.parse_args(["create-deployment", "dep-1", "v1"])
-    args = parser.parse_args(["create-deployment", "dep-1", "v1", "WEB_WIDGET", "dev"])
-    assert args.channel_type == "WEB_WIDGET"
-    assert args.target == "dev"
 
 
 def test_verify_expected_tools_handles_real_proto_tools_and_toolsets(

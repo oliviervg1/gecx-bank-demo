@@ -579,9 +579,6 @@ def create_version(
             created.name,
             version_name,
         )
-    out_file = os.environ.get("VERSION_RESOURCE_FILE")
-    if out_file:
-        Path(out_file).write_text(created.name, encoding="utf-8")
     return str(created.name)
 
 
@@ -614,143 +611,6 @@ def list_deployments(ws: Workspace, app_resource: str | None = None) -> None:
                     alloc.traffic_percentage,
                 )
         logger.info("  -------------------------------------------------------------")
-
-
-def create_deployment(
-    ws: Workspace,
-    deployment_id: str,
-    version: str,
-    channel_type: str,
-    display_name: str | None = None,
-    app_resource: str | None = None,
-) -> str:
-    """Create a channel deployment pointing to a specific CXAS app version."""
-    clean_channel = (channel_type or "").strip()
-    if not clean_channel:
-        raise ValueError("channel_type is required when creating a deployment.")
-    app_res = resolve_app_resource(ws, app_resource)
-    logger.info(
-        "Creating deployment '%s' on %s (Channel: %s, Version: %s)...",
-        deployment_id,
-        app_res,
-        clean_channel,
-        version,
-    )
-    from cxas_scrapi.core.deployments import Deployments
-
-    d_client = Deployments(app_name=app_res)
-    v_target = (
-        version
-        if version.startswith("projects/")
-        else f"{app_res}/versions/{version}"
-    )
-    d = d_client.create_deployment(
-        deployment_id=deployment_id,
-        display_name=display_name or deployment_id,
-        app_version=v_target,
-        channel_type=clean_channel,
-        disable_barge_in_control=False,
-        disable_dtmf=False,
-    )
-    logger.info("Deployment created: %s", d.name)
-    return str(d.name)
-
-
-def resolve_deployment_id(
-    ws: Workspace,
-    deployment_id: str | None = None,
-    app_resource: str | None = None,
-) -> str:
-    """Resolve deployment ID from arguments, gecx-config.json, or live deployments."""
-    if deployment_id and deployment_id not in ("", "default", "auto"):
-        return deployment_id
-    if ws.deployed_channel_id:
-        return ws.deployed_channel_id
-    app_res = resolve_app_resource(ws, app_resource)
-    from cxas_scrapi.core.deployments import Deployments
-
-    d_client = Deployments(app_name=app_res)
-    deps = d_client.list_deployments()
-    if len(deps) == 1:
-        return str(deps[0].name.split("/")[-1])
-    raise ValueError(
-        "No deployment_id specified and could not resolve deployed_channel_id from gecx-config.json."
-    )
-
-
-def resolve_version_resource(version: str, app_resource: str) -> str:
-    """Resolve a version string (full resource, UUID, or display name) to a resource name."""
-    if version.startswith("projects/"):
-        return version
-    from cxas_scrapi.core.versions import Versions
-
-    v_client = Versions(app_name=app_resource)
-    try:
-        versions = v_client.list_versions()
-        for v in versions:
-            v_id = v.name.split("/")[-1]
-            if version in (v_id, v.display_name):
-                return str(v.name)
-    except Exception as e:
-        logger.warning("Could not list versions to resolve '%s': %s", version, e)
-    return f"{app_resource}/versions/{version}"
-
-
-def promote_deployment(
-    ws: Workspace,
-    deployment_id: str | None = None,
-    version: str | None = None,
-    traffic_split_str: str | None = None,
-    app_resource: str | None = None,
-) -> None:
-    """Promote live traffic on a deployment to a new version or canary split."""
-    app_res = resolve_app_resource(ws, app_resource)
-    dep_id = resolve_deployment_id(ws, deployment_id, app_resource)
-    logger.info("Promoting deployment '%s' on %s...", dep_id, app_res)
-    from cxas_scrapi.core.deployments import Deployments
-
-    d_client = Deployments(app_name=app_res)
-
-    if traffic_split_str:
-        traffic_split = {}
-        for pair in traffic_split_str.split(","):
-            ver, pct = pair.strip().split(":")
-            traffic_split[ver] = int(pct)
-        logger.info("   Applying canary traffic split: %s", traffic_split)
-        d_client.update_deployment(deployment_id=dep_id, traffic_split=traffic_split)
-    elif version:
-        v_target = resolve_version_resource(version, app_res)
-        current = next(
-            (
-                d.app_version
-                for d in (d_client.list_deployments() or [])
-                if d.name.endswith(f"/deployments/{dep_id}")
-            ),
-            "",
-        )
-        if current == v_target:
-            logger.info(
-                "Deployment '%s' already serves %s; nothing to promote.",
-                dep_id,
-                v_target,
-            )
-            return
-        logger.info("   Switching 100%% traffic to version: %s", v_target)
-        d_client.update_deployment(deployment_id=dep_id, app_version=v_target)
-    else:
-        raise ValueError(
-            "Either version or traffic_split_str must be specified for promotion."
-        )
-
-    logger.info("Deployment '%s' promoted successfully.", dep_id)
-
-
-USAGE_LINE = (
-    "Usage: python manage_app.py [--config <gecx-config.json>] "
-    "[push [target] [--yes] [--create-version] [--version-name NAME] [--force-active-runs]|"
-    "resolve-resource|list-versions|create-version|list-deployments|"
-    "create-deployment|promote] [args...]"
-)
 
 
 def _display_name_for_target(
@@ -835,65 +695,29 @@ def _push_cli(ws: Workspace, args: argparse.Namespace) -> None:
         create_version(ws, version_name, app_resource=app_resource)
 
 
-def _promote_cli(ws: Workspace, args: argparse.Namespace) -> None:
-    """Execute ``promote <deployment-id> <version | v1:90,v2:10> [target]``."""
-    if ":" in args.version_or_split:
-        promote_deployment(
-            ws,
-            deployment_id=args.deployment_id,
-            traffic_split_str=args.version_or_split,
-            app_resource=args.target,
-        )
-    else:
-        promote_deployment(
-            ws,
-            deployment_id=args.deployment_id,
-            version=args.version_or_split,
-            app_resource=args.target,
-        )
-
-
-def normalize_cli_argv(raw_args: list[str]) -> list[str]:
-    """Translate ``--create-version=NAME`` into ``--create-version --version-name NAME``."""
-    normalized: list[str] = []
-    for arg in raw_args:
-        if arg.startswith("--create-version="):
-            value = arg.split("=", 1)[1]
-            validate_version_name(value)
-            normalized.extend(["--create-version", "--version-name", value])
-        else:
-            normalized.append(arg)
-    return normalized
-
-
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI subcommand parser for manage_app.py."""
     parser = argparse.ArgumentParser(
-        add_help=False, prog="manage_app.py", allow_abbrev=False
+        prog="manage_app.py",
+        description="Manage CX Agent Studio application imports, versions, and deployments.",
+        allow_abbrev=False,
     )
     add_config_argument(parser)
-    sub = parser.add_subparsers(dest="action")
+    sub = parser.add_subparsers(dest="action", required=True)
 
-    p_push = sub.add_parser("push", add_help=False, allow_abbrev=False)
+    p_push = sub.add_parser(
+        "push",
+        help="Import the local app bundle over target using OVERWRITE.",
+        allow_abbrev=False,
+    )
     p_push.add_argument("target", nargs="?", default=None)
     p_push.add_argument(
-        "-y",
-        "--yes",
-        dest="assume_yes",
-        action="store_true",
-        default=False,
+        "-y", "--yes", dest="assume_yes", action="store_true", default=False
     )
     p_push.add_argument(
-        "--create-version",
-        dest="create_version",
-        action="store_true",
-        default=False,
+        "--create-version", dest="create_version", action="store_true", default=False
     )
-    p_push.add_argument(
-        "--version-name",
-        dest="version_name",
-        default=None,
-    )
+    p_push.add_argument("--version-name", dest="version_name", default=None)
     p_push.add_argument(
         "--force-active-runs",
         dest="force_active_runs",
@@ -902,7 +726,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_push.set_defaults(func=_push_cli)
 
-    p_resolve = sub.add_parser("resolve-resource", add_help=False, allow_abbrev=False)
+    p_resolve = sub.add_parser(
+        "resolve-resource",
+        help="Print the canonical CXAS app resource for target.",
+        allow_abbrev=False,
+    )
     p_resolve.add_argument("target", nargs="?", default=None)
     p_resolve.add_argument(
         "--show-overwrite-inventory",
@@ -919,11 +747,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_resolve.set_defaults(func=_resolve_cli)
 
-    p_list_v = sub.add_parser("list-versions", add_help=False, allow_abbrev=False)
+    p_list_v = sub.add_parser(
+        "list-versions", help="List immutable app versions.", allow_abbrev=False
+    )
     p_list_v.add_argument("target", nargs="?", default=None)
     p_list_v.set_defaults(func=lambda ws, a: list_versions(ws, a.target))
 
-    p_create_v = sub.add_parser("create-version", add_help=False, allow_abbrev=False)
+    p_create_v = sub.add_parser(
+        "create-version",
+        help="Create an immutable version snapshot from the current draft.",
+        allow_abbrev=False,
+    )
     p_create_v.add_argument("version_name")
     p_create_v.add_argument("description", nargs="?", default="")
     p_create_v.add_argument("target", nargs="?", default=None)
@@ -936,59 +770,20 @@ def build_parser() -> argparse.ArgumentParser:
         )
     )
 
-    p_list_d = sub.add_parser("list-deployments", add_help=False, allow_abbrev=False)
+    p_list_d = sub.add_parser(
+        "list-deployments",
+        help="List active deployments and traffic routing.",
+        allow_abbrev=False,
+    )
     p_list_d.add_argument("target", nargs="?", default=None)
     p_list_d.set_defaults(func=lambda ws, a: list_deployments(ws, a.target))
-
-    p_create_d = sub.add_parser("create-deployment", add_help=False, allow_abbrev=False)
-    p_create_d.add_argument("deployment_id")
-    p_create_d.add_argument("version")
-    p_create_d.add_argument("channel_type")
-    p_create_d.add_argument("target", nargs="?", default=None)
-    p_create_d.set_defaults(
-        func=lambda ws, a: create_deployment(
-            ws,
-            a.deployment_id,
-            a.version,
-            channel_type=a.channel_type,
-            app_resource=a.target,
-        )
-    )
-
-    p_promote = sub.add_parser("promote", add_help=False, allow_abbrev=False)
-    p_promote.add_argument("deployment_id")
-    p_promote.add_argument("version_or_split")
-    p_promote.add_argument("target", nargs="?", default=None)
-    p_promote.set_defaults(func=_promote_cli)
 
     return parser
 
 
-def _is_help_request(raw_args: list[str]) -> bool:
-    """Return True only for intentional top-level or subcommand help flags, not option-like values."""
-    if not raw_args:
-        return False
-    if raw_args[0] in ("help", "-h", "--help"):
-        return True
-    return (
-        len(raw_args) == 2
-        and raw_args[1] in ("-h", "--help")
-        and raw_args[0] != "create-version"
-    )
-
-
 def main(argv: list[str] | None = None) -> None:
     """Parse arguments and run the requested CXAS management subcommand."""
-    raw_args = sys.argv[1:] if argv is None else argv
-    if not raw_args or _is_help_request(raw_args):
-        logger.info(USAGE_LINE)
-        sys.exit(0 if raw_args else 1)
-
-    normalized = normalize_cli_argv(raw_args)
-    args = build_parser().parse_args(normalized)
-    if not args.action:
-        logger.info(USAGE_LINE)
-        sys.exit(1)
+    args = build_parser().parse_args(argv)
     args.func(load_workspace(args.config), args)
 
 

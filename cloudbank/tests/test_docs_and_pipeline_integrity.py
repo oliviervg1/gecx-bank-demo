@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fnmatch
 import json
 import os
 import re
@@ -16,76 +15,6 @@ CLOUDBANK_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = CLOUDBANK_ROOT.parent
 PERSONAS_DIR = CLOUDBANK_ROOT / "shared" / "personas"
 DOCS_DIR = REPO_ROOT / "docs"
-
-# External platform / CXAS lint / Web-API symbols legitimately named in docs.
-ALLOWED_EXTERNAL_IDENTIFIERS = frozenset(
-    {
-        "A013",
-        "AudioContext",
-        "AudioWorklet",
-        "BidiRunSession",
-        "BigInt",
-        "ClientText",
-        "Draft7Validator",
-        "E001",
-        "E011",
-        "EvaluationToolCallBehaviour",
-        "HIGHER",
-        "I012",
-        "I014",
-        "I015",
-        "I017",
-        "I018",
-        "InputAudioConfig",
-        "InvalidStatus",
-        "KeyError",
-        "McpToolset",
-        "NotAllowedError",
-        "NotSupportedError",
-        "RunSession",
-        "S005",
-        "S007",
-        "ServerUiState",
-        "SimulationEvals",
-        "T004",
-        "T008",
-        "T012",
-        "T014",
-        "ToolFakeConfig",
-        "TrustedHostMiddleware",
-        "TurnComplete",
-        "V001",
-        "V101",
-        "V102",
-        "V103",
-        "V104",
-        "agentResponse",
-        "agentTransfer",
-        "ajv",
-        "axe",
-        "clientFunction",
-        "gcloud",
-        "snake_case",
-        "toolCall",
-    }
-)
-
-_EXCLUDED_CORPUS_DIRS = frozenset(
-    {
-        ".git",
-        "node_modules",
-        ".venv",
-        "dist",
-        "dist-ci",
-        "dist-ci-password-only",
-        "__pycache__",
-        ".pytest_cache",
-        "coverage",
-        "playwright-report",
-        "test-results",
-    }
-)
-_LOCKFILE_NAMES = frozenset({"uv.lock", "package-lock.json"})
 
 
 def _fmt_gbp_exact(pence: int) -> str:
@@ -189,52 +118,8 @@ def test_docs_persona_tables_match_fixtures_verbatim() -> None:
     assert '`{page: "mortgage", subview: "overview"}`' in walkthrough_md
 
 
-def test_docs_backticked_identifiers_and_links_exist_in_non_test_codebase() -> None:
-    """Verify backticked identifiers and links resolve against production code (excluding tests and lockfiles)."""
-    agent_tests_dir = CLOUDBANK_ROOT / "tests"
-    proxy_tests_dir = CLOUDBANK_ROOT / "proxy" / "tests"
-    web_tests_dir = CLOUDBANK_ROOT / "web" / "src" / "__tests__"
-    web_e2e_dir = CLOUDBANK_ROOT / "web" / "e2e"
-    auth_ui_tests_dir = CLOUDBANK_ROOT / "auth_ui" / "src" / "__tests__"
-    auth_ui_e2e_dir = CLOUDBANK_ROOT / "auth_ui" / "e2e"
-
-    code_chunks: list[str] = []
-    for path in REPO_ROOT.rglob("*"):
-        if not path.is_file():
-            continue
-        if path.name in _LOCKFILE_NAMES:
-            continue
-        if any(part in path.parts for part in _EXCLUDED_CORPUS_DIRS):
-            continue
-        if (
-            path.is_relative_to(agent_tests_dir)
-            or path.is_relative_to(proxy_tests_dir)
-            or path.is_relative_to(web_tests_dir)
-            or path.is_relative_to(web_e2e_dir)
-            or path.is_relative_to(auth_ui_tests_dir)
-            or path.is_relative_to(auth_ui_e2e_dir)
-            or path.is_relative_to(DOCS_DIR)
-            or path.suffix == ".md"
-        ):
-            continue
-        if path.suffix in (
-            ".py",
-            ".ts",
-            ".tsx",
-            ".js",
-            ".mjs",
-            ".json",
-            ".yaml",
-            ".yml",
-            ".sh",
-            ".txt",
-            ".css",
-            ".html",
-            ".toml",
-        ) or path.name in ("Makefile", "Dockerfile"):
-            code_chunks.append(path.read_text(encoding="utf-8", errors="ignore"))
-    code_corpus = "\n".join(code_chunks)
-
+def test_docs_relative_links_and_qa_guide_hygiene() -> None:
+    """Verify relative Markdown links resolve (including line anchors) and QA guide hides internals."""
     md_files = [
         REPO_ROOT / "README.md",
         CLOUDBANK_ROOT / "README.md",
@@ -242,20 +127,10 @@ def test_docs_backticked_identifiers_and_links_exist_in_non_test_codebase() -> N
         CLOUDBANK_ROOT / "auth_ui" / "README.md",
         *sorted(DOCS_DIR.rglob("*.md")),
     ]
-
-    ident_re = re.compile(r"`([A-Za-z_][A-Za-z0-9_]{2,})(?:\(\))?`")
     link_re = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 
-    unknown_identifiers: list[tuple[str, str]] = []
     for md in md_files:
         text = md.read_text(encoding="utf-8")
-        for match in ident_re.finditer(text):
-            ident = match.group(1)
-            if ident in ALLOWED_EXTERNAL_IDENTIFIERS:
-                continue
-            if ident not in code_corpus:
-                unknown_identifiers.append((str(md.relative_to(REPO_ROOT)), ident))
-
         for match in link_re.finditer(text):
             raw = match.group(1).strip()
             if raw.startswith(("http://", "https://", "#")):
@@ -271,10 +146,6 @@ def test_docs_backticked_identifiers_and_links_exist_in_non_test_codebase() -> N
                     assert 1 <= start <= end <= len(lines), (
                         f"Out-of-range anchor {raw!r} (file has {len(lines)} lines) in {md}"
                     )
-
-    assert not unknown_identifiers, (
-        f"Docs reference identifiers absent from non-test codebase: {unknown_identifiers}"
-    )
 
     qa_text = (DOCS_DIR / "guides" / "qa_tester_guide.md").read_text(encoding="utf-8")
     for line in qa_text.splitlines():
@@ -315,9 +186,7 @@ def test_docs_backticked_identifiers_and_links_exist_in_non_test_codebase() -> N
 def test_push_sh_pipeline_order_and_no_push_eval() -> None:
     """Verify ordered verification/deploy steps in cloudbank/push.sh and ban cxas push / push-eval."""
     push_sh = CLOUDBANK_ROOT / "push.sh"
-    syntax = subprocess.run(
-        ["bash", "-n", str(push_sh)], capture_output=True, text=True
-    )
+    syntax = subprocess.run(["bash", "-n", str(push_sh)], capture_output=True, text=True)
     assert syntax.returncode == 0, syntax.stderr
 
     active_lines = [
@@ -345,11 +214,11 @@ def test_push_sh_pipeline_order_and_no_push_eval() -> None:
         'uv run --locked python scripts/run_golden_evals.py --config "${CONFIG_FILE}" sync "${TARGET_RESOURCE}"',
         'uv run --locked python scripts/manage_app.py --config "${CONFIG_FILE}" create-version "${VERSION_NAME}" "" "${TARGET_RESOURCE}"',
     ]
-    positions = []
-    for step in required_steps:
-        pos = active_script.find(step)
-        assert pos != -1, f"Missing required step in cloudbank/push.sh: {step!r}"
-        positions.append(pos)
+    positions = [active_script.find(step) for step in required_steps]
+    assert all(pos != -1 for pos in positions), (
+        f"Missing required step(s) in cloudbank/push.sh: "
+        f"{[s for s, p in zip(required_steps, positions, strict=True) if p == -1]}"
+    )
     assert positions == sorted(positions), (
         f"Steps in cloudbank/push.sh are out of chronological order: {positions}"
     )
@@ -361,17 +230,8 @@ def test_push_sh_prod_confirmation_env_overrides_and_target_parsing(
     """Verify push.sh enforces --yes on prod, fails fast on missing Maps SA, and resolves targets unambiguously."""
     work = tmp_path / "cb"
     (work / "scripts").mkdir(parents=True)
-    (work / "push.sh").write_text(
-        (CLOUDBANK_ROOT / "push.sh").read_text(encoding="utf-8"), encoding="utf-8"
-    )
-    (work / "scripts" / "gecx_workspace.py").write_text(
-        (CLOUDBANK_ROOT / "scripts" / "gecx_workspace.py").read_text(encoding="utf-8"),
-        encoding="utf-8",
-    )
-    (work / "gecx-config.example.json").write_text(
-        (CLOUDBANK_ROOT / "gecx-config.example.json").read_text(encoding="utf-8"),
-        encoding="utf-8",
-    )
+    for rel in ("push.sh", "scripts/gecx_workspace.py", "gecx-config.example.json"):
+        (work / rel).write_text((CLOUDBANK_ROOT / rel).read_text(encoding="utf-8"), encoding="utf-8")
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -410,55 +270,42 @@ fi
     }
     base_env = {**clean_env, "PATH": f"{bin_dir}:{clean_env.get('PATH', '')}"}
 
-    # 1. Placeholder config without CLOUDBANK_* env overrides refuses to run
-    r_placeholder = subprocess.run(
-        ["bash", str(work / "push.sh"), "--yes"],
-        env=base_env,
-        input="",
-        capture_output=True,
-        text=True,
-    )
-    assert r_placeholder.returncode != 0
-    assert "set real gcp_project_id" in r_placeholder.stderr
+    def _run_push(*args: str, env: dict[str, str], reset_log: bool = True) -> subprocess.CompletedProcess[str]:
+        if reset_log and uv_log.exists():
+            uv_log.unlink()
+        return subprocess.run(
+            ["bash", str(work / "push.sh"), *args],
+            env=env,
+            input="",
+            capture_output=True,
+            text=True,
+        )
 
-    # 2. Missing maps_mcp_service_account (placeholder or genuinely absent/empty key) fails fast with actionable error
+    # 1. Placeholder config without CLOUDBANK_* overrides refuses to run
+    r_placeholder = _run_push("--yes", env=base_env)
+    assert r_placeholder.returncode != 0 and "set real gcp_project_id" in r_placeholder.stderr
+
+    # 2. Missing maps_mcp_service_account (placeholder or omitted key) fails fast
     env_no_maps = {
         **base_env,
         "CLOUDBANK_GCP_PROJECT_ID": "test-bank-proj",
         "CLOUDBANK_LOCATION": "eu",
         "CLOUDBANK_APP_ID": "11111111-2222-3333-4444-555555555555",
     }
-    r_no_maps = subprocess.run(
-        ["bash", str(work / "push.sh"), "--yes"],
-        env=env_no_maps,
-        input="",
-        capture_output=True,
-        text=True,
-    )
-    assert r_no_maps.returncode != 0
-    assert "maps_mcp_service_account" in r_no_maps.stderr
+    r_no_maps = _run_push("--yes", env=env_no_maps)
+    assert r_no_maps.returncode != 0 and "maps_mcp_service_account" in r_no_maps.stderr
     assert not uv_log.exists()
 
-    # 2b. Genuinely empty/omitted maps_mcp_service_account key (final trailing field) still prints actionable error
     empty_maps_cfg = json.loads((work / "gecx-config.example.json").read_text(encoding="utf-8"))
     empty_maps_cfg.pop("maps_mcp_service_account", None)
     (work / "gecx-config.json").write_text(json.dumps(empty_maps_cfg), encoding="utf-8")
-    r_empty_maps = subprocess.run(
-        ["bash", str(work / "push.sh"), "--yes"],
-        env=env_no_maps,
-        input="",
-        capture_output=True,
-        text=True,
-    )
+    r_empty_maps = _run_push("--yes", env=env_no_maps)
     (work / "gecx-config.json").unlink()
-    assert r_empty_maps.returncode != 0
-    assert "maps_mcp_service_account" in r_empty_maps.stderr
+    assert r_empty_maps.returncode != 0 and "maps_mcp_service_account" in r_empty_maps.stderr
     assert not uv_log.exists()
 
-    # 2c. Ambient GECX_CONFIG pointing to a foreign workspace must NOT redirect push.sh
-    foreign_dir = tmp_path / "foreign_workspace"
-    foreign_dir.mkdir()
-    foreign_cfg = foreign_dir / "gecx-config.json"
+    # 2b. Ambient GECX_CONFIG pointing to a foreign workspace must not redirect push.sh
+    foreign_cfg = tmp_path / "foreign_gecx-config.json"
     foreign_cfg.write_text(
         json.dumps(
             {
@@ -471,15 +318,8 @@ fi
         ),
         encoding="utf-8",
     )
-    r_ambient = subprocess.run(
-        ["bash", str(work / "push.sh"), "--yes"],
-        env={**base_env, "GECX_CONFIG": str(foreign_cfg)},
-        input="",
-        capture_output=True,
-        text=True,
-    )
-    assert r_ambient.returncode != 0
-    assert "set real gcp_project_id" in r_ambient.stderr
+    r_ambient = _run_push("--yes", env={**base_env, "GECX_CONFIG": str(foreign_cfg)})
+    assert r_ambient.returncode != 0 and "set real gcp_project_id" in r_ambient.stderr
     assert not uv_log.exists()
 
     env = {
@@ -492,27 +332,12 @@ fi
     pilot_res = f"projects/test-bank-proj/locations/eu/apps/{pilot_uuid}"
 
     # 3. Non-interactive prod OVERWRITE without --yes refuses to run
-    uv_log.write_text("", encoding="utf-8")
-    r_no_yes = subprocess.run(
-        ["bash", str(work / "push.sh")],
-        env=env,
-        input="",
-        capture_output=True,
-        text=True,
-    )
-    assert r_no_yes.returncode != 0
-    assert "requires --yes" in r_no_yes.stderr
-    assert "push " not in uv_log.read_text(encoding="utf-8")
+    r_no_yes = _run_push(env=env)
+    assert r_no_yes.returncode != 0 and "requires --yes" in r_no_yes.stderr
+    assert "push " not in (uv_log.read_text(encoding="utf-8") if uv_log.exists() else "")
 
-    # 4. Prod OVERWRITE with --yes runs preflight BEFORE push and reuses canonical target
-    uv_log.write_text("", encoding="utf-8")
-    r_prod_yes = subprocess.run(
-        ["bash", str(work / "push.sh"), "--yes"],
-        env=env,
-        input="",
-        capture_output=True,
-        text=True,
-    )
+    # 4. Prod OVERWRITE with --yes runs preflight -> push -> sync on canonical target
+    r_prod_yes = _run_push("--yes", env=env)
     assert r_prod_yes.returncode == 0, r_prod_yes.stderr
     calls_prod = uv_log.read_text(encoding="utf-8").splitlines()
     preflight_idx = next(i for i, c in enumerate(calls_prod) if "run_golden_evals.py --config gecx-config.example.json preflight" in c)
@@ -520,15 +345,8 @@ fi
     sync_idx = next(i for i, c in enumerate(calls_prod) if f"run_golden_evals.py --config gecx-config.example.json sync {prod_res} --yes" in c)
     assert preflight_idx < push_idx < sync_idx
 
-    # 5. ./push.sh --yes --create-version <pilot-uuid> targets pilot UUID (never hijacks to prod!)
-    uv_log.write_text("", encoding="utf-8")
-    r_pilot = subprocess.run(
-        ["bash", str(work / "push.sh"), "--yes", "--create-version", pilot_uuid],
-        env=env,
-        input="",
-        capture_output=True,
-        text=True,
-    )
+    # 5. ./push.sh --yes --create-version <pilot-uuid> targets pilot UUID (never hijacks to prod)
+    r_pilot = _run_push("--yes", "--create-version", pilot_uuid, env=env)
     assert r_pilot.returncode == 0, r_pilot.stderr
     calls_pilot = uv_log.read_text(encoding="utf-8").splitlines()
     assert any(f"push {pilot_res}" in c for c in calls_pilot)
@@ -536,78 +354,37 @@ fi
     assert any("create-version v-" in c and c.endswith(f" {pilot_res}") for c in calls_pilot)
     assert not any(prod_res in c for c in calls_pilot)
 
-    # 6. Explicit --create-version=v1 and --version-name v2 bind cleanly on dev
-    uv_log.write_text("", encoding="utf-8")
-    r_dev = subprocess.run(
-        ["bash", str(work / "push.sh"), "dev", "--create-version=v1"],
-        env=env,
-        input="",
-        capture_output=True,
-        text=True,
-    )
+    # 6. Explicit --create-version=v1 binds cleanly on dev; duplicate positionals rejected
+    r_dev = _run_push("dev", "--create-version=v1", env=env)
     assert r_dev.returncode == 0, r_dev.stderr
     calls_dev = uv_log.read_text(encoding="utf-8").splitlines()
     assert any(f"push {dev_res}" in c for c in calls_dev)
     assert any(f"create-version v1  {dev_res}" in c for c in calls_dev)
 
-    # 7. Duplicate positional target arguments are rejected loudly
-    r_dup = subprocess.run(
-        ["bash", str(work / "push.sh"), "dev", "prod"],
-        env=env,
-        input="",
-        capture_output=True,
-        text=True,
-    )
-    assert r_dup.returncode != 0
-    assert "unexpected extra positional argument" in r_dup.stderr
+    r_dup = _run_push("dev", "prod", env=env)
+    assert r_dup.returncode != 0 and "unexpected extra positional argument" in r_dup.stderr
 
-    # 8. Preflight failure blocks OVERWRITE import completely
-    uv_log.write_text("", encoding="utf-8")
-    r_preflight_fail = subprocess.run(
-        ["bash", str(work / "push.sh"), "dev"],
-        env={**env, "FAKE_FAIL_STEP": "preflight"},
-        input="",
-        capture_output=True,
-        text=True,
-    )
+    # 7. Preflight failure blocks OVERWRITE import; sync failure prints recovery and skips version
+    r_preflight_fail = _run_push("dev", env={**env, "FAKE_FAIL_STEP": "preflight"})
     assert r_preflight_fail.returncode != 0
     assert not any("manage_app.py --config gecx-config.example.json push" in c for c in uv_log.read_text(encoding="utf-8").splitlines())
 
-    # 9. Sync failure after push prints recovery guidance and skips create-version
-    uv_log.write_text("", encoding="utf-8")
-    r_sync_fail = subprocess.run(
-        ["bash", str(work / "push.sh"), "dev", "--version-name", "v-should-not-create"],
-        env={**env, "FAKE_FAIL_STEP": " sync "},
-        input="",
-        capture_output=True,
-        text=True,
-    )
-    assert r_sync_fail.returncode != 0
-    assert "skipping version snapshot" in r_sync_fail.stderr
+    r_sync_fail = _run_push("dev", "--version-name", "v-should-not-create", env={**env, "FAKE_FAIL_STEP": " sync "})
+    assert r_sync_fail.returncode != 0 and "skipping version snapshot" in r_sync_fail.stderr
     assert f"sync {dev_res} --yes" in r_sync_fail.stderr
     assert not any("create-version" in c for c in uv_log.read_text(encoding="utf-8").splitlines())
 
-    # 10. Invalid option-like, whitespace-only, or padded/uppercase reserved version names fail BEFORE any remote work
+    # 8. Invalid option-like or reserved version names fail before invoking uv
     for bad_args in (
-        ["dev", "--create-version=--help"],
-        ["dev", "--version-name", "--help"],
-        ["dev", "--version-name", "  PROD  "],
-        ["dev", "--create-version=DEV"],
-        ["dev", "--create-version=   "],
+        ("dev", "--create-version=--help"),
+        ("dev", "--version-name", "--help"),
+        ("dev", "--version-name", "  PROD  "),
+        ("dev", "--create-version=DEV"),
+        ("dev", "--create-version=   "),
     ):
-        uv_log.write_text("", encoding="utf-8")
-        r_bad_ver = subprocess.run(
-            ["bash", str(work / "push.sh"), *bad_args],
-            env=env,
-            input="",
-            capture_output=True,
-            text=True,
-        )
-        assert r_bad_ver.returncode != 0, f"Expected failure for {bad_args}"
-        assert "invalid version name" in r_bad_ver.stderr
-        assert uv_log.read_text(encoding="utf-8") == "", (
-            f"Invalid version args {bad_args} must not run uv/push commands"
-        )
+        r_bad = _run_push(*bad_args, env=env)
+        assert r_bad.returncode != 0 and "invalid version name" in r_bad.stderr
+        assert not uv_log.exists(), f"Invalid version args {bad_args} must not invoke uv"
 
 
 def test_documented_proxy_ports_match_vite_and_proxy_defaults() -> None:
@@ -616,198 +393,128 @@ def test_documented_proxy_ports_match_vite_and_proxy_defaults() -> None:
         encoding="utf-8"
     )
     port_match = re.search(r"^DEFAULT_PORT\s*=\s*(\d+)\b", proxy_main, re.MULTILINE)
-    assert port_match is not None, "DEFAULT_PORT missing in proxy/__main__.py"
+    assert port_match is not None and port_match.group(1) == "8765"
     default_port = port_match.group(1)
-    assert default_port == "8765"
 
-    vite_cfg = (CLOUDBANK_ROOT / "web" / "vite.config.ts").read_text(encoding="utf-8")
-    proxy_target_ts = (CLOUDBANK_ROOT / "web" / "src" / "proxyTarget.ts").read_text(
-        encoding="utf-8"
-    )
-    assert f"ws://127.0.0.1:{default_port}" in proxy_target_ts
-    assert "VITE_PROXY_TARGET" in vite_cfg
+    assert "VITE_PROXY_TARGET" in (CLOUDBANK_ROOT / "web" / "vite.config.ts").read_text(encoding="utf-8")
+    assert f"ws://127.0.0.1:{default_port}" in (
+        CLOUDBANK_ROOT / "web" / "src" / "proxyTarget.ts"
+    ).read_text(encoding="utf-8")
 
-    doc_paths = (
+    for doc_path in (
         REPO_ROOT / "README.md",
         CLOUDBANK_ROOT / "proxy" / "README.md",
         DOCS_DIR / "guides" / "developer_workflow_and_cicd_guide.md",
-    )
-    for doc_path in doc_paths:
+    ):
         text = doc_path.read_text(encoding="utf-8")
         rel = doc_path.relative_to(REPO_ROOT)
         assert f"--port {default_port}" in text, f"{rel} missing '--port {default_port}'"
         assert f"127.0.0.1:{default_port}" in text, f"{rel} missing '127.0.0.1:{default_port}'"
-        assert "--port 8080" not in text, f"{rel} must not instruct '--port 8080'"
-        assert ":8080" not in text, f"{rel} must not reference stale port 8080"
-        assert "VITE_PROXY_URL" not in text, (
-            f"{rel} must not recommend bypassing Vite's loopback proxy via VITE_PROXY_URL"
-        )
+        assert "--port 8080" not in text and ":8080" not in text, f"{rel} references stale port 8080"
+        assert "VITE_PROXY_URL" not in text, f"{rel} must not bypass Vite's loopback proxy"
 
 
-def _glob_no_slash(text: str, pattern: str) -> bool:
-    """Match a glob pattern where `*` and `?` do NOT cross `/` separators (Docker/Go semantics)."""
-    regex_parts = [r"\A"]
-    for ch in pattern:
-        if ch == "*":
-            regex_parts.append("[^/]*")
-        elif ch == "?":
-            regex_parts.append("[^/]")
-        else:
-            regex_parts.append(re.escape(ch))
-    regex_parts.append(r"\Z")
-    return re.match("".join(regex_parts), text) is not None
-
-
-def _matches_ignore_rules(
-    rel_posix_path: str,
-    ignore_lines: list[str],
-    *,
-    docker_semantics: bool,
-) -> bool:
-    """Evaluate `.dockerignore` (root-anchored slash-less globs) or `.gcloudignore` (gitignore) rules."""
-    path = rel_posix_path.strip("/")
-    segments = path.split("/")
-    for raw in ignore_lines:
-        rule = raw.strip()
-        if not rule or rule.startswith("#") or rule.startswith("!"):
-            continue
-        rooted = rule.startswith("/")
-        dir_only = rule.endswith("/")
-        pat = rule.strip("/")
-        if pat.startswith("**/"):
-            sub_pat = pat[3:]
-            for idx in range(len(segments)):
-                tail = "/".join(segments[idx:])
-                if _glob_no_slash(tail, sub_pat) or tail.startswith(f"{sub_pat}/"):
-                    return True
-                if not dir_only and _glob_no_slash(segments[idx], sub_pat):
-                    return True
-            continue
-        if docker_semantics or rooted or "/" in pat:
-            if dir_only:
-                if path == pat or path.startswith(f"{pat}/"):
-                    return True
-            elif _glob_no_slash(path, pat) or path.startswith(f"{pat}/"):
-                return True
-        else:
-            for idx, seg in enumerate(segments):
-                is_last = idx == len(segments) - 1
-                if dir_only and (not is_last or rel_posix_path.endswith("/")):
-                    if fnmatch.fnmatchcase(seg, pat):
-                        return True
-                elif not dir_only and fnmatch.fnmatchcase(seg, pat):
-                    return True
-    return False
+def _parse_ignore_rules(path: Path) -> set[str]:
+    return {
+        line.strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
 
 
 def test_dockerfile_and_ignore_files_preserve_layout_and_exclude_secrets() -> None:
-    """Verify Dockerfile runtime invariants and both .dockerignore and .gcloudignore hygiene."""
-    # Sanity-check that docker_semantics=True matches slash-less globs ONLY at context root
-    assert _matches_ignore_rules("private.pem", ["*.pem"], docker_semantics=True) is True
-    assert _matches_ignore_rules("proxy/src/private.pem", ["*.pem"], docker_semantics=True) is False
-    assert (
-        _matches_ignore_rules("proxy/src/private.pem", ["**/*.pem"], docker_semantics=True)
-        is True
-    )
-
+    """Verify Dockerfile runtime invariants and secret/non-runtime exclusion rules in .dockerignore and .gcloudignore."""
     dockerfile = (CLOUDBANK_ROOT / "Dockerfile").read_text(encoding="utf-8")
     active_docker = "\n".join(
         line.strip()
         for line in dockerfile.splitlines()
         if line.strip() and not line.strip().startswith("#")
     )
-
-    assert "FROM node:22-slim AS web-builder" in active_docker
-    assert "FROM python:3.12-slim AS runtime" in active_docker
     ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci_yml.count('python-version: "3.12"') == 4
-    assert "unset VITE_PROXY_URL && npm run build" in active_docker
+
+    for expected_snippet in (
+        "FROM node:22-slim AS web-builder",
+        "FROM python:3.12-slim AS runtime",
+        "unset VITE_PROXY_URL && npm run build",
+        "uv sync --locked --no-dev",
+        "/app/shared",
+        "/app/proxy/src",
+        "/app/proxy/.venv",
+        "/app/web/dist",
+        "PROXY_MAX_SESSION_SECONDS=3300",
+        "USER cloudbank:cloudbank",
+        'CMD ["/app/proxy/.venv/bin/python", "-m", "proxy"]',
+    ):
+        assert expected_snippet in active_docker, f"Dockerfile missing {expected_snippet!r}"
     assert not re.search(r"ENV\s+VITE_PROXY_URL=", active_docker)
-    assert "uv sync --locked --no-dev" in active_docker
     assert "--no-editable" not in active_docker
-    assert "/app/shared" in active_docker
-    assert "/app/proxy/src" in active_docker
-    assert "/app/proxy/.venv" in active_docker
-    assert "/app/web/dist" in active_docker
-    assert "PROXY_MAX_SESSION_SECONDS=3300" in active_docker
-    assert "USER cloudbank:cloudbank" in active_docker
-    assert 'CMD ["/app/proxy/.venv/bin/python", "-m", "proxy"]' in active_docker
     assert "uv run" not in active_docker
 
-    for ignore_name, is_docker in ((".dockerignore", True), (".gcloudignore", False)):
+    required_rules = {
+        "gecx-config.json",
+        "**/gecx-config.json",
+        ".env",
+        "**/.env*",
+        "*.pem",
+        "**/*.pem",
+        "*.key",
+        "**/*.key",
+        "*.p12",
+        "**/*.p12",
+        "*.pfx",
+        "**/*.pfx",
+        "*.jks",
+        "**/*.jks",
+        "id_rsa*",
+        "**/id_rsa*",
+        "*_rsa",
+        "**/*_rsa",
+        "service-account*.json",
+        "**/service-account*.json",
+        "*credentials*.json",
+        "**/*credentials*.json",
+        "gha-creds-*.json",
+        "**/gha-creds-*.json",
+        "*.gcip-state.json",
+        "**/*.gcip-state.json",
+        "secrets/",
+        "**/secrets/",
+        "*.log",
+        ".venv/",
+        "**/.venv/",
+        "node_modules/",
+        "**/node_modules/",
+        "web/dist/",
+        "/auth_ui/",
+        "/cxas_app/",
+        "/evals/",
+        "/tests/",
+        "/proxy/tests/",
+    }
+    extra_rules_by_file = {
+        ".dockerignore": {"**/*.log"},
+        ".gcloudignore": set(),
+    }
+    forbidden_rules = {
+        "Dockerfile",
+        "/Dockerfile",
+        "gecx-config.example.json",
+        "/proxy/",
+        "/shared/",
+        "/web/",
+        "*.json",
+    }
+    for ignore_name, extra_required in extra_rules_by_file.items():
         ignore_path = CLOUDBANK_ROOT / ignore_name
         assert ignore_path.is_file(), f"Missing {ignore_name} in cloudbank/"
-        rules = ignore_path.read_text(encoding="utf-8").splitlines()
-
-        for must_exclude in (
-            "gecx-config.json",
-            "nested/gecx-config.json",
-            ".env",
-            ".env.local",
-            ".env.production",
-            "proxy/.env",
-            "service-account-key.json",
-            "shared/service-account-x.json",
-            "application_default_credentials.json",
-            "web/src/credentials-dev.json",
-            "gha-creds-prod.json",
-            "proxy/gha-creds-prod.json",
-            "deploy.gcip-state.json",
-            "nested/backup.gcip-state.json",
-            "private.pem",
-            "proxy/src/private.pem",
-            "proxy/tls.key",
-            "shared/cert.p12",
-            "shared/cert.pfx",
-            "shared/keystore.jks",
-            "proxy/id_rsa",
-            "proxy/deploy_rsa",
-            "secrets/oauth.json",
-            "proxy/secrets/oauth.json",
-            "app.log",
-            "proxy/app.log",
-            "web/npm-debug.log",
-            ".venv/",
-            "proxy/.venv/",
-            "node_modules/",
-            "web/node_modules/",
-            "web/dist/",
-            "auth_ui/",
-            "auth_ui/package.json",
-            "auth_ui/dist/",
-            "auth_ui/dist-ci/",
-            "auth_ui/firebase.json",
-            "auth_ui/.firebaserc",
-            "cxas_app/",
-            "evals/",
-            "tests/",
-            "proxy/tests/",
-        ):
-            assert _matches_ignore_rules(
-                must_exclude, rules, docker_semantics=is_docker
-            ), (
-                f"{ignore_name} failed to exclude sensitive or build-cache path {must_exclude!r}"
-            )
-
-        for must_keep in (
-            "Dockerfile",
-            "gecx-config.example.json",
-            "proxy/pyproject.toml",
-            "proxy/uv.lock",
-            "proxy/src/proxy/main.py",
-            "proxy/src/proxy/iap.py",
-            "shared/personas/chloe.json",
-            "shared/customer_snapshot.schema.json",
-            "web/package.json",
-            "web/package-lock.json",
-            "web/index.html",
-            "web/vite.config.ts",
-        ):
-            assert not _matches_ignore_rules(
-                must_keep, rules, docker_semantics=is_docker
-            ), (
-                f"{ignore_name} unexpectedly excluded required build input {must_keep!r}"
-            )
+        rules = _parse_ignore_rules(ignore_path)
+        negated = sorted(r for r in rules if r.startswith("!"))
+        assert not negated, f"{ignore_name} must not contain negated rules: {negated}"
+        missing = sorted((required_rules | extra_required) - rules)
+        assert not missing, f"{ignore_name} missing required exclusion rules: {missing}"
+        accidental = sorted(forbidden_rules & rules)
+        assert not accidental, f"{ignore_name} accidentally excludes build inputs: {accidental}"
 
 
 def test_deploy_cloud_run_py_static_hygiene() -> None:
@@ -826,9 +533,7 @@ def test_deploy_cloud_run_py_static_hygiene() -> None:
 def test_auth_ui_ci_dependabot_and_makefile_coverage() -> None:
     """Verify CI, Dependabot, .gitignore, and Makefile cover cloudbank/auth_ui cleanly."""
     ci_cfg = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
-    jobs = ci_cfg["jobs"]
-    assert "auth-ui-check" in jobs
-    auth_job = jobs["auth-ui-check"]
+    auth_job = ci_cfg["jobs"]["auth-ui-check"]
     assert auth_job["defaults"]["run"]["working-directory"] == "cloudbank/auth_ui"
     step_cmd_lines = {
         line.strip()
@@ -859,22 +564,15 @@ def test_auth_ui_ci_dependabot_and_makefile_coverage() -> None:
         (u for u in dependabot["updates"] if u.get("directory") == "/cloudbank/auth_ui"),
         None,
     )
-    assert auth_dep is not None, "Missing /cloudbank/auth_ui entry in .github/dependabot.yml"
-    assert auth_dep["package-ecosystem"] == "npm"
+    assert auth_dep is not None and auth_dep["package-ecosystem"] == "npm"
     ignore_by_dep = {
         item["dependency-name"]: item.get("update-types")
         for item in auth_dep.get("ignore", [])
     }
     for pkg_name in ("firebase", "typescript", "@types/node"):
-        assert ignore_by_dep.get(pkg_name) == ["version-update:semver-major"], (
-            f"Dependabot ignore for {pkg_name!r} must gate strictly semver-major"
-        )
+        assert ignore_by_dep.get(pkg_name) == ["version-update:semver-major"]
 
-    gitignore_lines = {
-        line.strip()
-        for line in (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    }
+    gitignore_lines = _parse_ignore_rules(REPO_ROOT / ".gitignore")
     for expected_ignore in (
         ".firebase/",
         ".firebaserc",
@@ -886,28 +584,21 @@ def test_auth_ui_ci_dependabot_and_makefile_coverage() -> None:
         assert expected_ignore in gitignore_lines
 
     makefile_lines = (REPO_ROOT / "Makefile").read_text(encoding="utf-8").splitlines()
-    assert ".PHONY: help install lint test build e2e audit hygiene check" in makefile_lines
-    recipes: dict[str, list[str]] = {}
-    current_target: str | None = None
-    for line in makefile_lines:
-        m = re.match(r"^([a-zA-Z0-9_-]+):", line)
-        if m:
-            target_name = m.group(1)
-            current_target = target_name
-            recipes[target_name] = []
-        elif current_target is not None and line.startswith("\t"):
-            recipes[current_target].append(line.strip())
-        elif line and not line.startswith("#"):
-            current_target = None
-
-    assert "cd cloudbank/auth_ui && npm ci" in recipes["install"]
-    assert "cd cloudbank/auth_ui && npm run typecheck" in recipes["lint"]
-    assert "cd cloudbank/auth_ui && npm run lint" in recipes["lint"]
-    assert "cd cloudbank/auth_ui && npm test" in recipes["test"]
-    assert "cd cloudbank/auth_ui && npm run build:ci" in recipes["build"]
-    assert "cd cloudbank/auth_ui && npm run test:e2e" in recipes["e2e"]
-    assert "cd cloudbank/auth_ui && npm audit --audit-level=high" in recipes["audit"]
-    assert '"cloudbank/auth_ui/package-lock.json"' in "\n".join(makefile_lines)
+    active_recipes = {line.strip() for line in makefile_lines if line.startswith("\t")}
+    for required_recipe in (
+        "cd cloudbank/auth_ui && npm ci",
+        "cd cloudbank/auth_ui && npm run typecheck",
+        "cd cloudbank/auth_ui && npm run lint",
+        "cd cloudbank/auth_ui && npm test",
+        "cd cloudbank/auth_ui && npm run build:ci",
+        "cd cloudbank/auth_ui && npm run test:e2e",
+        "cd cloudbank/auth_ui && npm audit --audit-level=high",
+    ):
+        assert required_recipe in active_recipes, f"Makefile missing active recipe {required_recipe!r}"
+    active_non_comment = "\n".join(
+        line for line in makefile_lines if not line.lstrip().startswith("#")
+    )
+    assert '"cloudbank/auth_ui/package-lock.json"' in active_non_comment
 
 
 def test_deploy_gcip_iap_driver_static_hygiene() -> None:

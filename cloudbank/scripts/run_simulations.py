@@ -15,15 +15,13 @@
 
 """Preflight and execute client-side goal-based simulation evaluations on CXAS apps.
 
-``preflight`` is strictly offline (zero ADC lookup, zero RPCs, zero cost).
-``run <target> [FAKE|REAL]`` executes live client-side CES ``RunSession`` turns
-against ``<target>`` (creating live sessions even in ``FAKE`` mode) and sends
-conversation traces to Vertex AI Gemini (``vertex_location="global"`` by default
-in ``cxas_scrapi``, independent of EU CES) for simulated-user and expectation
-judging. Running simulations requires ADC permissions for both CES sessions and
-Vertex AI and incurs API usage, while ``run_on_platform=False`` guarantees it
-never calls ``push_to_platform`` and never mutates remote CES evaluation
-resources.
+``preflight`` is strictly offline (zero ADC lookup, zero RPCs, zero cost) and
+hydrates canonical ``first_name`` and ``customer_snapshot`` from
+``shared/personas/<persona_id>.json``.
+``run <target> [FAKE|REAL]`` executes live client-side ``RunSession`` turns
+against ``<target>`` (even in ``FAKE`` mode) and sends conversation traces to
+Vertex AI Gemini for simulated-user and expectation judging, while
+``run_on_platform=False`` guarantees no remote evaluation resources are mutated.
 """
 
 from __future__ import annotations
@@ -53,7 +51,6 @@ DEFAULT_TOOL_CALL_BEHAVIOUR = "FAKE"
 TOOL_CALL_BEHAVIOURS = ("FAKE", "REAL")
 MODALITIES = ("text", "audio")
 _SAMPLE_DEMO_ONLY_TAG = "sample_demo_only"
-_DEFAULT_CATALOG_MODE = DEFAULT_CATALOG_MODE
 _PROTECTED_SESSION_VARS = frozenset({"persona_id", "first_name", "customer_snapshot"})
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -92,10 +89,7 @@ def _load_declared_variables(
         raise ValueError(
             f"Missing required app manifest at {app_json}; cannot validate simulation session_parameters."
         )
-    try:
-        payload = json.loads(app_json.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError(f"Failed to parse app manifest {app_json}: {exc}") from exc
+    payload = json.loads(app_json.read_text(encoding="utf-8"))
     decls = payload.get("variableDeclarations")
     if not isinstance(decls, list) or not decls:
         raise ValueError(
@@ -114,7 +108,7 @@ def _load_canonical_personas(
     *,
     workspace_root: Path | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Load canonical persona JSON snapshots from the active app workspace; fail closed if missing."""
+    """Load canonical persona JSON snapshots from the active app workspace."""
     root = resolve_workspace_root(
         app_dir=app_dir,
         workspace_root=workspace_root,
@@ -123,7 +117,7 @@ def _load_canonical_personas(
     pdir = root / "shared" / "personas"
     if not pdir.is_dir():
         raise ValueError(
-            f"Missing canonical personas directory at {pdir}; cannot validate simulation personas."
+            f"Missing canonical personas directory at {pdir}; cannot hydrate simulation personas."
         )
     personas = {
         p.stem: json.loads(p.read_text(encoding="utf-8"))
@@ -144,28 +138,23 @@ def _has_sample_demo_only_tag(tags: Any) -> bool:
     )
 
 
-def _validate_simulation_entry(
+def _validate_and_hydrate_entry(
     entry: Any,
     idx: int,
     source_name: str,
     seen_names: dict[str, str],
     declared_vars: set[str],
     personas: dict[str, dict[str, Any]],
-) -> str:
-    """Strictly validate one simulation YAML scenario dict and return its canonical name."""
+) -> dict[str, Any]:
+    """Validate one simulation scenario and hydrate canonical persona fields from shared/personas/."""
     if not isinstance(entry, dict):
         raise ValueError(f"{source_name}: eval #{idx} must be a YAML mapping.")
 
-    raw_name = entry.get("name")
-    if not isinstance(raw_name, str) or not raw_name.strip():
+    name = entry.get("name")
+    if not isinstance(name, str) or not name.strip() or name != name.strip():
         raise ValueError(
-            f"{source_name}: eval #{idx} must declare an explicit non-empty 'name'."
+            f"{source_name}: eval #{idx} must declare a non-empty 'name' with no leading or trailing whitespace."
         )
-    if raw_name != raw_name.strip():
-        raise ValueError(
-            f"{source_name}: eval #{idx} name {raw_name!r} must not have leading or trailing whitespace."
-        )
-    name = raw_name
     if name in seen_names:
         raise ValueError(
             f"{source_name}: duplicate simulation name {name!r} (already declared in {seen_names[name]})."
@@ -179,12 +168,10 @@ def _validate_simulation_entry(
         raise ValueError(
             f"{source_name} ({name}): 'tags' must be a non-empty list of non-empty strings."
         )
-
     if not _is_positive_int(entry.get("max_turns")):
         raise ValueError(
             f"{source_name} ({name}): 'max_turns' must be a positive integer."
         )
-
     if not isinstance(entry.get("use_tool_fakes"), bool):
         raise ValueError(
             f"{source_name} ({name}): 'use_tool_fakes' must be an explicit boolean."
@@ -195,7 +182,8 @@ def _validate_simulation_entry(
         raise ValueError(
             f"{source_name} ({name}): 'session_parameters' must be a mapping."
         )
-    undeclared = sorted(k for k in sp if k not in declared_vars)
+    hydrated_keys = set(sp) | {"first_name", "customer_snapshot"}
+    undeclared = sorted(k for k in hydrated_keys if k not in declared_vars)
     if undeclared:
         raise ValueError(
             f"{source_name} ({name}): undeclared session_parameters key(s): {undeclared}."
@@ -207,39 +195,32 @@ def _validate_simulation_entry(
         )
     pid = raw_pid.strip()
     if pid not in personas:
-        raise ValueError(
-            f"{source_name} ({name}): unknown persona_id {pid!r}."
-        )
+        raise ValueError(f"{source_name} ({name}): unknown persona_id {pid!r}.")
     expected_snap = personas[pid]
-    if sp.get("first_name") != expected_snap["user"]["first_name"]:
+    expected_first = str(expected_snap["user"]["first_name"])
+    if "first_name" in sp and sp["first_name"] != expected_first:
         raise ValueError(
-            f"{source_name} ({name}): first_name {sp.get('first_name')!r} does not match persona {pid!r}."
+            f"{source_name} ({name}): first_name {sp['first_name']!r} does not match persona {pid!r}."
         )
-    if sp.get("customer_snapshot") != expected_snap:
+    if "customer_snapshot" in sp and sp["customer_snapshot"] != expected_snap:
         raise ValueError(
             f"{source_name} ({name}): customer_snapshot drifted from shared/personas/{pid}.json."
         )
 
     steps = entry.get("steps")
     if not isinstance(steps, list) or not steps:
-        raise ValueError(
-            f"{source_name} ({name}): 'steps' must be a non-empty list."
-        )
+        raise ValueError(f"{source_name} ({name}): 'steps' must be a non-empty list.")
     for step_idx, step in enumerate(steps, start=1):
         if not isinstance(step, dict):
             raise ValueError(
                 f"{source_name} ({name}) step #{step_idx}: must be a mapping."
             )
-        goal = step.get("goal")
-        criteria = step.get("success_criteria")
-        if not isinstance(goal, str) or not goal.strip():
-            raise ValueError(
-                f"{source_name} ({name}) step #{step_idx}: 'goal' must be a non-blank string."
-            )
-        if not isinstance(criteria, str) or not criteria.strip():
-            raise ValueError(
-                f"{source_name} ({name}) step #{step_idx}: 'success_criteria' must be a non-blank string."
-            )
+        for field_name in ("goal", "success_criteria"):
+            val = step.get(field_name)
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(
+                    f"{source_name} ({name}) step #{step_idx}: '{field_name}' must be a non-blank string."
+                )
         if "max_turns" in step and not _is_positive_int(step["max_turns"]):
             raise ValueError(
                 f"{source_name} ({name}) step #{step_idx}: optional 'max_turns' must be a positive integer."
@@ -255,13 +236,11 @@ def _validate_simulation_entry(
                 raise ValueError(
                     f"{source_name} ({name}) step #{step_idx}: undeclared inject_variables key(s): {bad_inject}."
                 )
-            protected_inject = sorted(
-                k for k in inject_vars if k in _PROTECTED_SESSION_VARS
-            )
-            if protected_inject:
+            protected = sorted(k for k in inject_vars if k in _PROTECTED_SESSION_VARS)
+            if protected:
                 raise ValueError(
                     f"{source_name} ({name}) step #{step_idx}: inject_variables cannot override "
-                    f"server-owned identity/snapshot key(s): {protected_inject}."
+                    f"server-owned identity/snapshot key(s): {protected}."
                 )
 
     expectations = entry.get("expectations")
@@ -272,7 +251,12 @@ def _validate_simulation_entry(
             f"{source_name} ({name}): 'expectations' must be a non-empty list of non-blank strings."
         )
 
-    return name
+    hydrated = copy.deepcopy(entry)
+    hydrated_sp = hydrated["session_parameters"]
+    hydrated_sp["persona_id"] = pid
+    hydrated_sp["first_name"] = expected_first
+    hydrated_sp["customer_snapshot"] = copy.deepcopy(expected_snap)
+    return hydrated
 
 
 def preflight_simulations(
@@ -283,7 +267,7 @@ def preflight_simulations(
     include_sample_demo: bool = False,
     catalog_mode: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Strictly validate every simulation YAML file offline (zero RPCs) and return active scenarios."""
+    """Validate simulation YAMLs offline (zero RPCs) and return persona-hydrated active scenarios."""
     sdir = Path(simulations_dir)
     sim_files = sorted(sdir.glob("*.yaml"))
     if not sim_files:
@@ -292,7 +276,7 @@ def preflight_simulations(
     mode = catalog_mode or active_catalog_mode(
         simulations_dir=sdir, app_dir=app_dir, workspace_root=workspace_root
     )
-    skip_sample_demo = mode != _DEFAULT_CATALOG_MODE and not include_sample_demo
+    skip_sample_demo = mode != DEFAULT_CATALOG_MODE and not include_sample_demo
     declared_vars = _load_declared_variables(app_dir, workspace_root=workspace_root)
     personas = _load_canonical_personas(
         simulations_dir=sdir, app_dir=app_dir, workspace_root=workspace_root
@@ -310,26 +294,17 @@ def preflight_simulations(
             data = yaml.safe_load(raw_text)
         except yaml.YAMLError as exc:
             raise ValueError(f"{sf.name}: invalid YAML syntax: {exc}") from exc
-        if not isinstance(data, dict):
-            raise ValueError(f"{sf.name}: expected a YAML mapping at top level.")
+        if not isinstance(data, dict) or not isinstance(data.get("evals"), list) or not data["evals"]:
+            raise ValueError(f"{sf.name}: expected a YAML mapping with a non-empty 'evals' list.")
 
-        evals = data.get("evals")
-        if not isinstance(evals, list) or not evals:
-            raise ValueError(f"{sf.name}: expected a non-empty 'evals' list.")
-
-        for idx, entry in enumerate(evals, start=1):
-            _validate_simulation_entry(
-                entry,
-                idx,
-                sf.name,
-                seen_names,
-                declared_vars,
-                personas,
+        for idx, entry in enumerate(data["evals"], start=1):
+            hydrated = _validate_and_hydrate_entry(
+                entry, idx, sf.name, seen_names, declared_vars, personas
             )
-            if skip_sample_demo and _has_sample_demo_only_tag(entry.get("tags")):
+            if skip_sample_demo and _has_sample_demo_only_tag(hydrated.get("tags")):
                 skipped_count += 1
                 continue
-            active_cases.append(copy.deepcopy(entry))
+            active_cases.append(hydrated)
 
     if not active_cases:
         raise ValueError(
@@ -364,16 +339,14 @@ def select_simulations(
 
     selected: list[dict[str, Any]] = []
     for case in cases:
-        case_name = str(case["name"])
-        case_tags = {str(t).strip() for t in (case.get("tags") or [])}
-        if want_names and case_name not in want_names:
+        if want_names and str(case["name"]) not in want_names:
             continue
+        case_tags = {str(t).strip() for t in (case.get("tags") or [])}
         if want_tags and not (case_tags & want_tags):
             continue
         if drop_tags and (case_tags & drop_tags):
             continue
         selected.append(case)
-
     if not selected:
         raise ValueError(
             "No simulation scenarios matched the requested filters "
@@ -401,10 +374,7 @@ def prepare_cases_for_run(
 
 
 def _normalize_expectation_label(text: Any) -> str:
-    """Normalize whitespace on an expectation text string for multiset identity comparison."""
-    if not isinstance(text, str):
-        return ""
-    return " ".join(text.split())
+    return " ".join(text.split()) if isinstance(text, str) else ""
 
 
 def validate_simulation_results(
@@ -413,11 +383,10 @@ def validate_simulation_results(
     runs: int,
 ) -> list[str]:
     """Enforce exact 1-to-1 (name, run) coverage and exact multiset expectation identity scoring."""
-    errors: list[str] = []
     if not isinstance(results, list) or not results:
         return ["Simulation runner returned no result rows."]
 
-    expected_exp_counters: dict[str, Counter[str]] = {
+    expected_counters: dict[str, Counter[str]] = {
         str(case["name"]): Counter(
             _normalize_expectation_label(exp) for exp in (case.get("expectations") or [])
         )
@@ -429,6 +398,7 @@ def validate_simulation_results(
         for run_idx in range(1, runs + 1)
     }
     seen_keys: set[tuple[str, int]] = set()
+    errors: list[str] = []
 
     for idx, row in enumerate(results, start=1):
         if not isinstance(row, dict):
@@ -437,9 +407,7 @@ def validate_simulation_results(
         name = str(row.get("name") or "")
         run_num = row.get("run")
         if not _is_positive_int(run_num):
-            errors.append(
-                f"Result row #{idx} for {name!r} has invalid run index {run_num!r}."
-            )
+            errors.append(f"Result row #{idx} for {name!r} has invalid run index {run_num!r}.")
             continue
         key = (name, int(run_num))
         if key not in expected_keys:
@@ -462,22 +430,20 @@ def validate_simulation_results(
         if row.get("passed") is not True:
             errors.append(f"{name} run {run_num}: marked failed (passed={row.get('passed')!r}).")
 
-        expected_counter = expected_exp_counters[name]
-        expected_exp_count = sum(expected_counter.values())
+        expected_counter = expected_counters[name]
+        expected_count = sum(expected_counter.values())
         details = row.get("expectation_details")
-        if not isinstance(details, list) or len(details) != expected_exp_count:
+        if not isinstance(details, list) or len(details) != expected_count:
             got = len(details) if isinstance(details, list) else type(details).__name__
             errors.append(
                 f"{name} run {run_num}: expectation_details count mismatch "
-                f"(got {got}, expected {expected_exp_count})."
+                f"(got {got}, expected {expected_count})."
             )
             continue
         returned_counter: Counter[str] = Counter()
         for exp_idx, detail in enumerate(details, start=1):
             if not isinstance(detail, dict):
-                errors.append(
-                    f"{name} run {run_num} expectation #{exp_idx}: detail is not a dict."
-                )
+                errors.append(f"{name} run {run_num} expectation #{exp_idx}: detail is not a dict.")
                 continue
             status = str(detail.get("status") or "").strip().lower()
             if status != "met":
@@ -501,9 +467,7 @@ def validate_simulation_results(
             )
 
     for missing_name, missing_run in sorted(expected_keys - seen_keys):
-        errors.append(
-            f"Missing simulation result row for {missing_name!r} run {missing_run}."
-        )
+        errors.append(f"Missing simulation result row for {missing_name!r} run {missing_run}.")
     return errors
 
 
@@ -531,11 +495,9 @@ def run_live_simulations(
     catalog_mode: str | None = None,
     verbose: bool = False,
 ) -> tuple[bool, list[str], list[dict[str, Any]]]:
-    """Preflight, filter, and execute client-side simulations (never calling push_to_platform)."""
+    """Preflight, filter, hydrate personas, and execute client-side simulations (never calling push_to_platform)."""
     if behaviour not in TOOL_CALL_BEHAVIOURS:
-        raise ValueError(
-            f"behaviour must be one of {TOOL_CALL_BEHAVIOURS}, got {behaviour!r}."
-        )
+        raise ValueError(f"behaviour must be one of {TOOL_CALL_BEHAVIOURS}, got {behaviour!r}.")
     if not _is_positive_int(runs):
         raise ValueError(f"runs must be >= 1, got {runs!r}.")
     if not _is_positive_int(parallel):
@@ -550,9 +512,7 @@ def run_live_simulations(
         include_sample_demo=include_sample_demo,
         catalog_mode=catalog_mode,
     )
-    selected = select_simulations(
-        active, tags=tags, exclude_tags=exclude_tags, names=names
-    )
+    selected = select_simulations(active, tags=tags, exclude_tags=exclude_tags, names=names)
     prepared = prepare_cases_for_run(selected, behaviour)
 
     logger.info(
@@ -589,19 +549,6 @@ def run_live_simulations(
     return True, [], raw_results
 
 
-USAGE_LINE = (
-    "Usage: python run_simulations.py [--config <gecx-config.json>] "
-    "preflight [--include-sample-demo] | "
-    "run <target> [FAKE|REAL] [--runs N] [--parallel P] [--modality text|audio] "
-    "[--tag T ...] [--exclude-tag T ...] [--name N ...] [--include-sample-demo] [--verbose]\n"
-    "  preflight: strictly offline YAML/manifest/persona validation (zero ADC, zero RPCs, zero cost).\n"
-    "  run: executes live client-side CES RunSession turns (even in FAKE mode) and sends traces to "
-    "Vertex AI Gemini (vertex_location='global' by default, independent of EU CES) for judging; "
-    "requires CES + Vertex AI ADC permissions and incurs API usage, while never mutating remote "
-    "CES evaluation resources (run_on_platform=False)."
-)
-
-
 def _positive_int(value: str) -> int:
     number = int(value)
     if number < 1:
@@ -612,12 +559,18 @@ def _positive_int(value: str) -> int:
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI parser for client-side simulation preflight and execution."""
     parser = argparse.ArgumentParser(
-        add_help=False, prog="run_simulations.py", allow_abbrev=False
+        prog="run_simulations.py",
+        description="Preflight and execute client-side CXAS simulation evaluations (run_on_platform=False).",
+        allow_abbrev=False,
     )
     add_config_argument(parser)
-    sub = parser.add_subparsers(dest="action")
+    sub = parser.add_subparsers(dest="action", required=True)
 
-    p_pre = sub.add_parser("preflight", add_help=False, allow_abbrev=False)
+    p_pre = sub.add_parser(
+        "preflight",
+        help="Offline YAML/manifest/persona validation and hydration (zero RPCs).",
+        allow_abbrev=False,
+    )
     p_pre.add_argument(
         "--include-sample-demo",
         dest="include_sample_demo",
@@ -625,7 +578,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
     )
 
-    p_run = sub.add_parser("run", add_help=False, allow_abbrev=False)
+    p_run = sub.add_parser(
+        "run",
+        help="Execute live client-side simulations via RunSession and Vertex AI Gemini judging.",
+        allow_abbrev=False,
+    )
     p_run.add_argument("target")
     p_run.add_argument(
         "behaviour",
@@ -638,9 +595,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--parallel", type=_positive_int, default=1)
     p_run.add_argument("--modality", choices=MODALITIES, default="text")
     p_run.add_argument("--tag", action="append", dest="tags", default=None)
-    p_run.add_argument(
-        "--exclude-tag", action="append", dest="exclude_tags", default=None
-    )
+    p_run.add_argument("--exclude-tag", action="append", dest="exclude_tags", default=None)
     p_run.add_argument("--name", action="append", dest="names", default=None)
     p_run.add_argument(
         "--include-sample-demo",
@@ -654,17 +609,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> None:
-    raw_args = sys.argv[1:] if argv is None else argv
-    wants_help = bool(raw_args and raw_args[0] == "help")
-    if not raw_args or wants_help or any(a in ("-h", "--help") for a in raw_args):
-        logger.info(USAGE_LINE)
-        sys.exit(0 if raw_args else 1)
-
-    args = build_parser().parse_args(raw_args)
-    if not args.action:
-        logger.info(USAGE_LINE)
-        sys.exit(1)
-
+    args = build_parser().parse_args(argv)
     ws = load_workspace(args.config)
     if args.action == "preflight":
         preflight_simulations(

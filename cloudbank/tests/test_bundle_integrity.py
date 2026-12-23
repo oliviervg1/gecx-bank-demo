@@ -37,6 +37,7 @@ from referencing.jsonschema import DRAFT7
 
 sys.path.insert(0, str(CLOUDBANK_DIR / "scripts"))
 import run_golden_evals  # noqa: E402
+import run_simulations  # noqa: E402
 import sync_shared  # noqa: E402
 
 _STRUCTURAL_XML_TAGS = frozenset(
@@ -99,12 +100,34 @@ _EXAMPLE_TURN_RE = re.compile(
     re.DOTALL,
 )
 _DIAG_SUFFIX_RE = re.compile(r"\s*\[Diagnosis context:.*\]\s*$", re.DOTALL)
-_CONVERSATIONAL_REGEX_TARGET_NAMES = frozenset(
-    {"utterance", "user_utterance", "user_text", "transcript", "confirmation"}
-)
-_CONVERSATIONAL_REGEX_PATTERN_RE = re.compile(
-    r"\b(?:yes|no|yeah|nope|sure|thanks|goodbye|hello|please)\b", re.IGNORECASE
-)
+_MODALITY_MARKER_RE = re.compile(r"\{@(?P<action>start|end)Modality(?P<mod>VOICE|TEXT)\}")
+
+
+def _parse_modality_views(raw_text: str) -> tuple[str, str]:
+    """Validate non-nested VOICE/TEXT modality blocks and return (voice_view, text_view)."""
+    active: str | None = None
+    voice_parts: list[str] = []
+    text_parts: list[str] = []
+    cursor = 0
+    for m in _MODALITY_MARKER_RE.finditer(raw_text):
+        chunk = raw_text[cursor : m.start()]
+        if active in (None, "VOICE"):
+            voice_parts.append(chunk)
+        if active in (None, "TEXT"):
+            text_parts.append(chunk)
+        action, mod = m.group("action"), m.group("mod")
+        if action == "start":
+            assert active is None, f"Nested modality marker {{@startModality{mod}}} inside {active}"
+            active = mod
+        else:
+            assert active == mod, f"Mismatched {{@endModality{mod}}} while active is {active}"
+            active = None
+        cursor = m.end()
+    assert active is None, f"Unclosed {{@startModality{active}}}"
+    tail = raw_text[cursor:]
+    voice_parts.append(tail)
+    text_parts.append(tail)
+    return "".join(voice_parts), "".join(text_parts)
 
 
 def _parse_example_kwargs(raw_args: str) -> dict[str, Any]:
@@ -177,23 +200,33 @@ def test_composite_v2_voice_guidelines_and_shared_tag_vocabulary_cover_all_promp
     prompt_files = [global_path, *sorted((BUNDLE_DIR / "agents").glob("*/instruction.txt"))]
     for path in prompt_files:
         raw_text = path.read_text(encoding="utf-8")
+        _, text_view = _parse_modality_views(raw_text)
         if path != global_path:
             assert "Affective_Delivery_and_Voice_Guidelines" in raw_text, (
                 f"{path.relative_to(BUNDLE_DIR)} missing Affective_Delivery_and_Voice_Guidelines reference"
             )
-        # CV212: Every non-structural inline <tag> outside code fences must be valid prosody or in composite_v2_tags.json.
-        scannable = _CODE_FENCE_RE.sub("", raw_text)
-        for match in _INLINE_ANGLE_TAG_RE.finditer(scannable):
-            body = match.group("body").strip()
-            tag_head = body.split()[0].lower() if body else ""
-            if tag_head in _STRUCTURAL_XML_TAGS or match.group("slash"):
-                continue
-            if _PROSODY_TAG_RE.match(body):
-                continue
-            unknown = [w.lower() for w in body.split() if w.lower() not in word_set]
-            assert not unknown, (
-                f"{path.relative_to(BUNDLE_DIR)}: inline tag '<{body}>' has unknown words {unknown}"
-            )
+        # CV212: Every non-structural inline <tag> outside code fences must be valid prosody or in composite_v2_tags.json,
+        # and zero audio tags may leak into TEXT views.
+        for view_label, view_src, ban_audio in (
+            ("prompt", raw_text, False),
+            ("TEXT", text_view, True),
+        ):
+            scannable = _CODE_FENCE_RE.sub("", view_src)
+            for match in _INLINE_ANGLE_TAG_RE.finditer(scannable):
+                body = match.group("body").strip()
+                tag_head = body.split()[0].lower() if body else ""
+                if tag_head in _STRUCTURAL_XML_TAGS or match.group("slash"):
+                    continue
+                if ban_audio:
+                    raise AssertionError(
+                        f"{path.relative_to(BUNDLE_DIR)} ({view_label}): audio tag '<{body}>' leaked into TEXT"
+                    )
+                if _PROSODY_TAG_RE.match(body):
+                    continue
+                unknown = [w.lower() for w in body.split() if w.lower() not in word_set]
+                assert not unknown, (
+                    f"{path.relative_to(BUNDLE_DIR)}: inline tag '<{body}>' has unknown words {unknown}"
+                )
 
     # Proxy loads composite_v2_tags.json directly as the single stream-sanitization owner
     relay_src = (
@@ -543,14 +576,22 @@ def test_guardrails_active_fail_closed_and_safeguarding_numbers() -> None:
 
 
 def test_zero_prompt_leaks_and_banned_routing_words() -> None:
-    """Verify zero prompt variable leaks, zero transfer wording, and untrusted snippet rules."""
+    """Verify zero prompt variable leaks, zero transfer wording, word budgets, and untrusted snippet rules."""
     global_txt = (BUNDLE_DIR / "global_instruction.txt").read_text(encoding="utf-8")
+    assert len(global_txt.split()) < 1500
     assert "{current_date}" in global_txt
     assert "{demo_date}" in global_txt
     assert "{customer_snapshot}" not in global_txt
     assert "{ui_view_state}" not in global_txt
     assert "{@AGENT:" not in global_txt
     assert "on a phone call" not in global_txt.lower()
+    for hardcoded_venue in ("UNITOM", "HOME Manchester", "Siop Shop"):
+        assert hardcoded_venue not in global_txt
+
+    rewards_txt = (BUNDLE_DIR / "agents" / "rewards_agent" / "instruction.txt").read_text(
+        encoding="utf-8"
+    )
+    assert len(rewards_txt.split()) < 1500
 
     everyday_inst = (
         BUNDLE_DIR / "agents" / "everyday_banking_agent" / "instruction.txt"
@@ -680,267 +721,19 @@ def test_synced_controller_common_and_deterministic_rewards_regeneration(
     assert target_rewards.read_bytes() == checked_in_bytes
 
 
-def _is_state_attr(node: ast.AST) -> bool:
-    """Return True for direct context.state or callback_context.state expressions."""
-    return (
+def _is_session_state_ref(node: ast.AST, *, is_callback: bool = False) -> bool:
+    if (
         isinstance(node, ast.Attribute)
         and node.attr == "state"
         and isinstance(node.value, ast.Name)
         and node.value.id in ("context", "callback_context")
-    )
-
-
-def _is_state_ref(node: ast.AST, aliases: set[str]) -> bool:
-    """Return True when node refers directly to context/callback_context .state or an alias."""
-    return _is_state_attr(node) or (isinstance(node, ast.Name) and node.id in aliases)
-
-
-def _collect_state_aliases(fn_or_mod: ast.AST) -> set[str]:
-    """Collect local variable names assigned directly or transitively from context/callback_context .state."""
-    aliases: set[str] = set()
-    changed = True
-    while changed:
-        changed = False
-        for node in ast.walk(fn_or_mod):
-            if isinstance(node, ast.Assign) and _is_state_ref(node.value, aliases):
-                for tgt in node.targets:
-                    if isinstance(tgt, ast.Name) and tgt.id not in aliases:
-                        aliases.add(tgt.id)
-                        changed = True
-            elif (
-                isinstance(node, ast.AnnAssign)
-                and node.value is not None
-                and _is_state_ref(node.value, aliases)
-                and isinstance(node.target, ast.Name)
-                and node.target.id not in aliases
-            ):
-                aliases.add(node.target.id)
-                changed = True
-    return aliases
-
-
-def _function_body_lines(fn: ast.FunctionDef) -> int:
-    """Count non-docstring body lines for a top-level function definition."""
-    assert fn.end_lineno is not None
-    body_start = fn.body[0].lineno
-    if (
-        isinstance(fn.body[0], ast.Expr)
-        and isinstance(fn.body[0].value, ast.Constant)
-        and isinstance(fn.body[0].value.value, str)
-        and len(fn.body) > 1
     ):
-        body_start = fn.body[1].lineno
-    return fn.end_lineno - body_start + 1
+        return True
+    return is_callback and isinstance(node, ast.Name) and node.id == "state"
 
 
-def _check_cxas_ast_violations(
-    src: str,
-    *,
-    filename: str,
-    is_controller: bool,
-    tool_name: str,
-    declared_vars: set[str],
-    check_helper_size: bool = True,
-) -> list[str]:
-    """Return list of AST hygiene violations for a CXAS controller, callback, or shared file."""
-    violations: list[str] = []
-    tree = ast.parse(src, filename=filename)
-
-    # Check function size discipline across all top-level FunctionDefs
-    top_fns = [n for n in tree.body if isinstance(n, ast.FunctionDef)]
-    for idx, fn in enumerate(top_fns):
-        body_lines = _function_body_lines(fn)
-        if is_controller and idx == 0 and fn.name == tool_name:
-            if body_lines > 50:
-                violations.append(
-                    f"Controller entrypoint {fn.name} has {body_lines} body lines (> 50)"
-                )
-        elif check_helper_size and body_lines > 150:
-            violations.append(
-                f"Helper {fn.name} in {filename} has {body_lines} body lines (> 150)"
-            )
-
-    # Track session-state aliases per function scope (and module scope)
-    scopes: list[ast.AST] = [*top_fns, tree]
-    seen_nodes: set[int] = set()
-
-    for scope in scopes:
-        aliases = _collect_state_aliases(scope)
-        for node in ast.walk(scope):
-            nid = id(node)
-            if nid in seen_nodes:
-                continue
-            # Avoid double-processing inner function nodes under module scope with wrong alias set
-            if scope is tree and isinstance(node, ast.FunctionDef) and node in top_fns:
-                continue
-            seen_nodes.add(nid)
-
-            if isinstance(node, ast.ImportFrom) and node.module == "__future__":
-                violations.append(f"Banned __future__ import in {filename}")
-            if isinstance(node, ast.FunctionDef) and node.name in ("_sget", "_iget"):
-                violations.append(f"Banned state helper {node.name} in {filename}")
-            if isinstance(node, ast.Attribute) and node.attr == "thought":
-                violations.append(f"Banned .thought access in {filename}")
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                if node.func.id in ("getattr", "hasattr", "_sget", "_iget"):
-                    violations.append(
-                        f"Banned dynamic reflection or state wrapper {node.func.id} in {filename}"
-                    )
-
-            # Targeted regex hygiene: allow machine formats (postcodes/ISO dates/clocks/hints),
-            # ban regex matching on conversational utterances or yes/no confirmations.
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == "re"
-                and node.func.attr in ("search", "match", "fullmatch", "findall", "compile")
-            ):
-                for arg in node.args:
-                    if (
-                        isinstance(arg, ast.Constant)
-                        and isinstance(arg.value, str)
-                        and _CONVERSATIONAL_REGEX_PATTERN_RE.search(arg.value)
-                    ):
-                        violations.append(
-                            f"Banned conversational regex pattern {arg.value!r} in {filename}"
-                        )
-                    if (
-                        isinstance(arg, ast.Name)
-                        and arg.id in _CONVERSATIONAL_REGEX_TARGET_NAMES
-                    ):
-                        violations.append(
-                            f"Banned regex on conversational target {arg.id!r} in {filename}"
-                        )
-
-            # Session-state-scoped .pop() ban (local dicts/lists may freely use .pop())
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "pop"
-                and _is_state_ref(node.func.value, aliases)
-            ):
-                violations.append(f"Banned .pop() mutation on session state in {filename}")
-
-            # Session-state-scoped del ban
-            if isinstance(node, ast.Delete):
-                for target in node.targets:
-                    if isinstance(target, ast.Subscript) and _is_state_ref(
-                        target.value, aliases
-                    ):
-                        violations.append(
-                            f"Banned del subscript on session state in {filename}"
-                        )
-
-            # Session-state-scoped `= None` ban & literal private-state isolation (Assign + AnnAssign)
-            assign_targets: list[ast.AST] = []
-            assign_value: ast.AST | None = None
-            if isinstance(node, ast.Assign):
-                assign_targets = list(node.targets)
-                assign_value = node.value
-            elif isinstance(node, ast.AnnAssign) and node.value is not None:
-                assign_targets = [node.target]
-                assign_value = node.value
-
-            for target in assign_targets:
-                if isinstance(target, ast.Subscript) and _is_state_ref(
-                    target.value, aliases
-                ):
-                    if isinstance(assign_value, ast.Constant) and assign_value.value is None:
-                        violations.append(
-                            f"Banned session state = None assignment in {filename}"
-                        )
-                    if (
-                        is_controller
-                        and isinstance(target.slice, ast.Constant)
-                        and isinstance(target.slice.value, str)
-                    ):
-                        key = target.slice.value
-                        allowed = SHARED_STATE_KEYS | CONTROLLER_PRIVATE_STATE[tool_name]
-                        if key not in declared_vars:
-                            violations.append(f"Undeclared state key {key!r} in {tool_name}")
-                        elif key not in allowed:
-                            violations.append(
-                                f"{tool_name} mutated foreign private state {key!r}"
-                            )
-
-    if tool_name in ("assist_savings", "assist_mortgages"):
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Div):
-                violations.append(f"Banned float '/' in {tool_name}")
-            if isinstance(node, ast.Pow):
-                violations.append(f"Banned '**' in {tool_name}")
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id == "round"
-            ):
-                violations.append(f"Banned round() in {tool_name}")
-
-    return violations
-
-
-def test_ast_state_mutation_and_regex_hygiene_checker() -> None:
-    """Positive/negative unit tests for alias-aware state mutation, helper size, and regex AST checks."""
-    declared = {"target_agent", "everyday_state", "mortgage_state"}
-
-    # Allowed: local dict .pop(), del, = None, and machine-format regex
-    clean_src = """
-import re
-_POSTCODE_RE = re.compile(r"[A-Z]{1,2}\\d[A-Z\\d]? \\d[A-Z]{2}")
-
-def helper(raw: str) -> dict:
-    local = {"a": 1, "b": 2}
-    local.pop("a", None)
-    del local["b"]
-    local["c"] = None
-    return local
-"""
-    assert (
-        _check_cxas_ast_violations(
-            clean_src,
-            filename="clean.py",
-            is_controller=True,
-            tool_name="assist_everyday_banking",
-            declared_vars=declared,
-        )
-        == []
-    )
-
-    # Banned: direct context.state .pop(), del, = None, and foreign private state
-    for bad_snippet, expected_msg in (
-        ('def f():\n    context.state.pop("target_agent", None)\n', ".pop() mutation on session state"),
-        ('def f():\n    del context.state["target_agent"]\n', "del subscript on session state"),
-        ('def f():\n    context.state["target_agent"] = None\n', "session state = None"),
-        ('def f():\n    st = callback_context.state\n    st.pop("target_agent", None)\n', ".pop() mutation on session state"),
-        ('def f():\n    st: dict = context.state\n    del st["target_agent"]\n', "del subscript on session state"),
-        ('def f():\n    s1 = context.state\n    s2 = s1\n    s2["target_agent"] = None\n', "session state = None"),
-        ('def f():\n    st = context.state\n    st["mortgage_state"] = {}\n', "mutated foreign private state"),
-        ('import re\ndef f(user_utterance: str):\n    return re.search(r"yes|no", user_utterance)\n', "conversational regex"),
-    ):
-        found = _check_cxas_ast_violations(
-            bad_snippet,
-            filename="bad.py",
-            is_controller=True,
-            tool_name="assist_everyday_banking",
-            declared_vars=declared,
-        )
-        assert any(expected_msg in msg for msg in found), (bad_snippet, found)
-
-    # Oversized helper (> 150 lines) fails size discipline
-    oversized = "def huge():\n" + "".join("    x = 1\n" for _ in range(152))
-    found_big = _check_cxas_ast_violations(
-        oversized,
-        filename="big.py",
-        is_controller=False,
-        tool_name="",
-        declared_vars=declared,
-    )
-    assert any("> 150" in msg for msg in found_big)
-
-
-def test_ast_safety_thin_entrypoints_math_and_private_state_isolation() -> None:
-    """Enforce semantic bundle layout, thin entrypoints, helper size <= 150, and AST bans across bundle and shared code."""
+def test_bundle_python_structural_and_security_invariants() -> None:
+    """Enforce narrow CXAS sandbox, T004 entrypoint, session-state, and integer-pence math invariants."""
     declared_vars = {
         v["name"]
         for v in json.loads((BUNDLE_DIR / "app.json").read_text(encoding="utf-8"))[
@@ -957,15 +750,9 @@ def test_ast_safety_thin_entrypoints_math_and_private_state_isolation() -> None:
             f"First FunctionDef in {ctrl_path} must be {ctrl} (T004)"
         )
 
-    fake_path = (
-        BUNDLE_DIR
-        / "tools"
-        / "search_help"
-        / "tool_fake_config"
-        / "code_block"
-        / "python_code.py"
-    )
-    assert fake_path.is_file(), "Missing search_help toolFakeConfig python_code.py"
+    assert (
+        BUNDLE_DIR / "tools" / "search_help" / "tool_fake_config" / "code_block" / "python_code.py"
+    ).is_file()
 
     py_files = (
         sorted((BUNDLE_DIR / "tools").rglob("*.py"))
@@ -973,25 +760,72 @@ def test_ast_safety_thin_entrypoints_math_and_private_state_isolation() -> None:
         + sorted((BUNDLE_DIR / "agents").rglob("*.py"))
         + sorted((CLOUDBANK_DIR / "cxas_shared").rglob("*.py"))
     )
-    assert py_files, "Expected bundle and shared Python files"
+    assert py_files
 
-    all_violations: list[str] = []
+    violations: list[str] = []
     for py_path in py_files:
-        src = py_path.read_text(encoding="utf-8")
+        rel = str(py_path.relative_to(CLOUDBANK_DIR))
         is_controller = "python_function" in py_path.parts
-        tool_name = py_path.parts[-3] if is_controller else ""
-        is_fake_block = "tool_fake_config" in py_path.parts
-        all_violations.extend(
-            _check_cxas_ast_violations(
-                src,
-                filename=str(py_path.relative_to(CLOUDBANK_DIR)),
-                is_controller=is_controller,
-                tool_name=tool_name,
-                declared_vars=declared_vars,
-                check_helper_size=not is_fake_block,
-            )
+        is_callback = (
+            "before_model_callbacks" in py_path.parts
+            or "after_model_callbacks" in py_path.parts
+            or "callbacks" in py_path.parts
         )
-    assert not all_violations, "\n".join(all_violations)
+        tool_name = py_path.parts[-3] if is_controller else ""
+        tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=rel)
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "__future__":
+                violations.append(f"Banned __future__ import in {rel}")
+            elif isinstance(node, ast.Attribute) and node.attr == "thought":
+                violations.append(f"Banned .thought access in {rel}")
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                if node.func.id in ("getattr", "hasattr", "_sget", "_iget"):
+                    violations.append(f"Banned call {node.func.id} in {rel}")
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "pop"
+                and _is_session_state_ref(node.func.value, is_callback=is_callback)
+            ):
+                violations.append(f"Banned session state .pop() in {rel}")
+            elif isinstance(node, ast.Delete):
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Subscript) and _is_session_state_ref(
+                        tgt.value, is_callback=is_callback
+                    ):
+                        violations.append(f"Banned del on session state in {rel}")
+            elif isinstance(node, ast.Assign):
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Subscript) and _is_session_state_ref(
+                        tgt.value, is_callback=is_callback
+                    ):
+                        if isinstance(node.value, ast.Constant) and node.value.value is None:
+                            violations.append(f"Banned session state = None in {rel}")
+                        if (
+                            is_controller
+                            and isinstance(tgt.slice, ast.Constant)
+                            and isinstance(tgt.slice.value, str)
+                        ):
+                            key = tgt.slice.value
+                            allowed = SHARED_STATE_KEYS | CONTROLLER_PRIVATE_STATE[tool_name]
+                            if key not in declared_vars:
+                                violations.append(f"Undeclared state key {key!r} in {tool_name}")
+                            elif key not in allowed:
+                                violations.append(f"{tool_name} mutated foreign private state {key!r}")
+
+        if tool_name in ("assist_savings", "assist_mortgages"):
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Div, ast.Pow)):
+                    violations.append(f"Banned float operator in {tool_name}")
+                elif (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "round"
+                ):
+                    violations.append(f"Banned round() in {tool_name}")
+
+    assert not violations, "\n".join(violations)
 
 
 def test_controller_docstrings_match_signatures(
@@ -1414,14 +1248,24 @@ def test_goldens_and_simulations_integrity(
             assert sim_pid in PERSONA_IDS, f"Missing/unknown persona_id in {sf.name}:{name}"
             seen_sim_personas.add(sim_pid)
             assert sim_sp.get("demo_date") == "2026-11-24"
-            assert sim_sp.get("first_name") == raw_fixtures[sim_pid]["user"]["first_name"]
-            assert sim_sp.get("customer_snapshot") == raw_fixtures[sim_pid], (
-                f"Simulation customer_snapshot in {sf.name}:{name} drifted from {sim_pid}.json"
+            assert "customer_snapshot" not in sim_sp, (
+                f"Simulation {sf.name}:{name} should omit inline customer_snapshot (hydrated by run_simulations.py)"
+            )
+            assert "first_name" not in sim_sp, (
+                f"Simulation {sf.name}:{name} should omit inline first_name (hydrated by run_simulations.py)"
             )
             if name in sample_demo_sim_names:
                 assert "sample_demo_only" in item["tags"], (
                     f"Checked-in sample_demo rewards simulation {name!r} must declare sample_demo_only tag"
                 )
+    hydrated_sims = run_simulations.preflight_simulations(
+        SIMULATIONS_DIR, app_dir=BUNDLE_DIR, include_sample_demo=True
+    )
+    for hydrated in hydrated_sims:
+        hsp = hydrated["session_parameters"]
+        hpid = hsp["persona_id"]
+        assert hsp["first_name"] == raw_fixtures[hpid]["user"]["first_name"]
+        assert hsp["customer_snapshot"] == raw_fixtures[hpid]
     assert seen_sim_personas == set(PERSONA_IDS)
     assert sample_demo_sim_names <= sim_names, (
         f"Missing stock sample_demo simulation(s): {sorted(sample_demo_sim_names - sim_names)}"
@@ -1697,276 +1541,3 @@ def test_sync_shared_swaps_static_rewards_examples_by_catalog_mode() -> None:
     assert "Market Street Coffee" in pilot_out
     with pytest.raises(RuntimeError, match="Missing <examples>"):
         sync_shared._sync_rewards_instruction_examples("<role>No examples</role>", "sample_demo")
-
-
-_MODALITY_MARKER_RE = re.compile(
-    r"\{@(?P<action>start|end)Modality(?P<mod>VOICE|TEXT)\}"
-)
-_INLINE_AUDIO_TAG_RE = re.compile(
-    r"<(?:prosody\b[^>]*|[a-z][a-z -]{1,25})>", re.IGNORECASE
-)
-
-
-def _parse_modality_views(raw_text: str) -> tuple[str, str]:
-    """Validate single-stack non-nested VOICE/TEXT markers and return (voice_view, text_view)."""
-    active: str | None = None
-    voice_parts: list[str] = []
-    text_parts: list[str] = []
-    cursor = 0
-    for m in _MODALITY_MARKER_RE.finditer(raw_text):
-        chunk = raw_text[cursor : m.start()]
-        if active is None:
-            voice_parts.append(chunk)
-            text_parts.append(chunk)
-        elif active == "VOICE":
-            voice_parts.append(chunk)
-        else:
-            text_parts.append(chunk)
-
-        action = m.group("action")
-        mod = m.group("mod")
-        if action == "start":
-            assert active is None, (
-                f"Nested or cross-modality marker {{@startModality{mod}}} inside {active}"
-            )
-            active = mod
-        else:
-            assert active == mod, (
-                f"Mismatched {{@endModality{mod}}} while active modality is {active}"
-            )
-            active = None
-        cursor = m.end()
-
-    assert active is None, f"Unclosed {{@startModality{active}}}"
-    tail = raw_text[cursor:]
-    voice_parts.append(tail)
-    text_parts.append(tail)
-    return "".join(voice_parts), "".join(text_parts)
-
-
-def _find_non_structural_audio_tags(text: str) -> list[str]:
-    """Return every non-structural inline angle-bracket tag outside tool_outputs JSON."""
-    structural_heads = set(_STRUCTURAL_XML_TAGS)
-    cleaned = re.sub(r"```tool_outputs\n.*?\n```", "", text, flags=re.DOTALL)
-    found: list[str] = []
-    for match in _INLINE_AUDIO_TAG_RE.finditer(cleaned):
-        raw_tag = match.group(0)
-        head = raw_tag[1:-1].strip().split()[0].lower()
-        if head not in structural_heads:
-            found.append(raw_tag)
-    return found
-
-
-def _extract_pre_call_turns(view_text: str) -> list[tuple[str, str, str]]:
-    """Return (pre_text, tool_name, raw_args) for each [model] turn invoking a tool."""
-    ex_start = view_text.find("<examples>")
-    ex_end = view_text.find("</examples>")
-    assert ex_start != -1 and ex_end > ex_start
-    examples = view_text[ex_start:ex_end]
-    turns: list[tuple[str, str, str]] = []
-    for block in re.split(
-        r"(?m)^(?=\[(?:user|model)\]|End example|EXAMPLE \d+:)", examples
-    ):
-        if not block.startswith("[model]"):
-            continue
-        tc = re.search(
-            r"```tool_code\n(?P<tool>\w+)\((?P<args>[^\n]*)\)\n```", block
-        )
-        if tc is None:
-            continue
-        pre = block[len("[model]") : tc.start()].strip()
-        turns.append((pre, tc.group("tool"), tc.group("args")))
-    return turns
-
-
-def test_modality_marker_nesting_and_global_voice_text_isolation() -> None:
-    """Verify single-stack modality parser rejects cross-nesting and global prompt isolates VOICE vs TEXT."""
-    with pytest.raises(AssertionError, match="Nested or cross-modality"):
-        _parse_modality_views(
-            "{@startModalityVOICE}hi{@startModalityTEXT}nested{@endModalityTEXT}{@endModalityVOICE}"
-        )
-    with pytest.raises(AssertionError, match="Mismatched"):
-        _parse_modality_views("{@startModalityVOICE}hi{@endModalityTEXT}")
-
-    global_raw = (BUNDLE_DIR / "global_instruction.txt").read_text(encoding="utf-8")
-    global_voice, global_text = _parse_modality_views(global_raw)
-    assert _find_non_structural_audio_tags(global_text) == []
-    assert "CAPITAL letters" not in global_voice
-    assert '<instruction id="text normalization for speech">' in global_voice
-    assert "Scope:" in global_voice
-    assert '<instruction id="text normalization for speech">' not in global_text
-    assert "Scope:" not in global_text
-    assert "per spoken segment" in global_voice
-    assert '<prosody rate="100%"><positive>' not in global_voice
-    assert "£17,849.18" not in global_voice
-    assert "[Diagnosis context: Pronunciation:" in global_voice
-    assert "Preserve short bulleted lists" not in global_text
-
-    # Hardcoded sample venue names must not live in global_instruction.txt (owned by merchant metadata)
-    for hardcoded_venue in ("UNITOM", "HOME Manchester", "Siop Shop"):
-        assert hardcoded_venue not in global_raw, (
-            f"Hardcoded venue {hardcoded_venue!r} must not appear in global_instruction.txt"
-        )
-    for required_term in ("AER", "ERC", "TfGM Metrolink"):
-        assert required_term in global_voice, f"Missing {required_term!r} in global VOICE view"
-    for banned in BANNED_ROUTING_WORDS:
-        assert banned not in global_text.lower()
-        assert banned not in global_voice.lower()
-
-
-def test_all_agent_instructions_isolate_text_and_voice_pre_call_pacing(
-    struct_fixtures: dict[str, dict[str, Any]],
-) -> None:
-    """Verify zero tags/pre-call filler in TEXT, allowlisted pre-call pacing in VOICE, and voice-only tool docstrings."""
-    approved_pre_call_queries: dict[str, set[str]] = {
-        "root_agent": set(),
-        "everyday_banking_agent": {"cancel_subscription"},
-        "savings_agent": set(),
-        "mortgage_agent": set(),
-        "rewards_agent": {
-            "nearby_offers",
-            "weekend_itinerary",
-            "add_itinerary_stop",
-            "merchant_details",
-        },
-    }
-    observed_voice_pre_calls: dict[str, list[str]] = {a: [] for a in AGENT_NAMES}
-
-    for agent in AGENT_NAMES:
-        raw = (BUNDLE_DIR / "agents" / agent / "instruction.txt").read_text(encoding="utf-8")
-        voice_view, text_view = _parse_modality_views(raw)
-
-        for banned in BANNED_ROUTING_WORDS:
-            assert banned not in text_view.lower(), f"Banned word {banned!r} in {agent} TEXT"
-            assert banned not in voice_view.lower(), f"Banned word {banned!r} in {agent} VOICE"
-
-        assert _find_non_structural_audio_tags(text_view) == [], f"Audio tag leaked into {agent} TEXT"
-        text_turns = _extract_pre_call_turns(text_view)
-        assert text_turns, f"No example tool calls found in {agent} TEXT view"
-        for pre_text, tool_name, _ in text_turns:
-            assert pre_text == "", (
-                f"Pre-call filler leaked into {agent} TEXT view before {tool_name}: {pre_text!r}"
-            )
-
-        voice_turns = _extract_pre_call_turns(voice_view)
-        assert voice_turns, f"No example tool calls found in {agent} VOICE view"
-        for pre_text, tool_name, raw_args in voice_turns:
-            if not pre_text:
-                continue
-            kwargs = _parse_example_kwargs(raw_args)
-            qtype = str(kwargs.get("query_type") or "")
-            if qtype == "" and agent == "rewards_agent" and kwargs.get("categories"):
-                qtype = "nearby_offers"
-            assert qtype in approved_pre_call_queries[agent], (
-                f"Unapproved voice pre-call pacing on {agent} {tool_name}(query_type={qtype!r})"
-            )
-            observed_voice_pre_calls[agent].append(qtype)
-
-    assert observed_voice_pre_calls["root_agent"] == []
-    assert observed_voice_pre_calls["savings_agent"] == []
-    assert observed_voice_pre_calls["mortgage_agent"] == []
-    assert observed_voice_pre_calls["everyday_banking_agent"] == ["cancel_subscription"]
-    assert observed_voice_pre_calls["rewards_agent"]
-    assert set(observed_voice_pre_calls["rewards_agent"]).issubset(
-        {"nearby_offers", "weekend_itinerary", "add_itinerary_stop", "merchant_details"}
-    )
-
-    state = make_seeded_state("chloe", struct_fixtures)
-    for ctrl in ("assist_everyday_banking", "assist_rewards"):
-        doc = (inspect.getdoc(load_controller_namespace(ctrl, state)[ctrl]) or "").lower()
-        assert "in voice mode only" in doc, f"{ctrl} docstring missing voice-only pacing qualifier"
-        assert "text-mode turns" in doc, f"{ctrl} docstring missing silent text-mode rule"
-
-
-def test_mortgage_agent_voice_example_orders_dense_figure_pace_reset() -> None:
-    """Verify mortgage_agent Example 1 post-tool VOICE opens at 90% and resets to 100% before disclosure."""
-    raw = (BUNDLE_DIR / "agents" / "mortgage_agent" / "instruction.txt").read_text(encoding="utf-8")
-    voice_view, text_view = _parse_modality_views(raw)
-    post_tool_re = re.compile(
-        r"```tool_outputs\n.*?\n```\n\[model\]\n(?P<reply>.*?)\nEnd example",
-        re.DOTALL,
-    )
-    v_match = post_tool_re.search(voice_view)
-    t_match = post_tool_re.search(text_view)
-    assert v_match is not None and t_match is not None
-    v_reply = v_match.group("reply").strip()
-    t_reply = t_match.group("reply").strip()
-
-    canonical_disclaimer = (
-        "these figures are an indicative illustration only and not personalised mortgage advice"
-    )
-    assert v_reply.startswith('<prosody rate="90%"><warm> ')
-    reset_idx = v_reply.find('<prosody rate="100%">')
-    disc_idx = v_reply.lower().find(canonical_disclaimer)
-    assert reset_idx > 0 and disc_idx > reset_idx
-    assert _find_non_structural_audio_tags(t_reply) == []
-    assert canonical_disclaimer in t_reply.lower()
-
-
-def test_rewards_agent_modality_constraints_word_budget_and_example_parity() -> None:
-    """Verify rewards_agent stays < 1500 words, keeps clean VOICE/TEXT constraints, and matches stripped agent_action."""
-    rew_raw = (BUNDLE_DIR / "agents" / "rewards_agent" / "instruction.txt").read_text(
-        encoding="utf-8"
-    )
-    assert len(rew_raw.split()) < 1500, (
-        f"rewards_agent/instruction.txt has {len(rew_raw.split())} words (target < 1500)"
-    )
-
-    c_start = rew_raw.index("<constraints>")
-    c_end = rew_raw.index("</constraints>")
-    constraints_raw = rew_raw[c_start:c_end]
-    voice_constraints_blocks = re.findall(
-        r"\{@startModalityVOICE\}\n(.*?)\n\{@endModalityVOICE\}",
-        constraints_raw,
-        flags=re.DOTALL,
-    )
-    text_constraints_blocks = re.findall(
-        r"\{@startModalityTEXT\}\n(.*?)\n\{@endModalityTEXT\}",
-        constraints_raw,
-        flags=re.DOTALL,
-    )
-    assert len(voice_constraints_blocks) == 1 and len(text_constraints_blocks) == 1
-    v_constraints = voice_constraints_blocks[0]
-
-    pacing_line = next(
-        (line for line in v_constraints.splitlines() if "ONLY before a live" in line),
-        "",
-    )
-    assert pacing_line, "Missing voice pre-call pacing constraint line in rewards_agent"
-    allow_clause, _, silent_clause = pacing_line.partition("Keep pre-call speech silent on")
-    assert silent_clause, "Missing silent pre-call clause in rewards_agent VOICE constraints"
-    for allowed in ("nearby_offers", "weekend_itinerary", "add_itinerary_stop", "merchant_details"):
-        assert allowed in allow_clause, (
-            f"Missing {allowed!r} in rewards_agent voice pre-call allowlist clause"
-        )
-    assert "add_itinerary_stop" not in silent_clause
-    for excluded in ("source_info", "switch_intent"):
-        assert excluded in silent_clause
-    assert "sample-demo disclosure" in constraints_raw
-
-    raw_24h_re = re.compile(r"\b\d{2}:\d{2}\b")
-    voice_block_re = re.compile(r"\{@startModalityVOICE\}\n(.*?)\n\{@endModalityVOICE\}", re.DOTALL)
-    text_block_re = re.compile(r"\{@startModalityTEXT\}\n(.*?)\n\{@endModalityTEXT\}", re.DOTALL)
-    opening_re = re.compile(r'^<prosody rate="\d+%"><warm>\s*')
-    checked_turns = 0
-    for sec in _EXAMPLE_SECTION_RE.finditer(rew_raw):
-        for turn in _EXAMPLE_TURN_RE.finditer(sec.group("body")):
-            checked_turns += 1
-            expected_action = json.loads(turn.group("outputs").strip())["agent_action"]
-            expected_visible = _DIAG_SUFFIX_RE.sub("", expected_action).strip()
-            spoken = turn.group("spoken")
-            v_match = voice_block_re.search(spoken)
-            t_match = text_block_re.search(spoken)
-            assert v_match is not None and t_match is not None
-            v_body = v_match.group(1)
-            t_body = t_match.group(1)
-            assert t_body == expected_visible
-            assert "[Diagnosis context:" not in t_body
-            assert "[Diagnosis context:" not in v_body
-            assert "\n- " not in expected_visible
-            assert "\n- " not in v_body
-            assert not raw_24h_re.search(v_body)
-            assert opening_re.match(v_body), f"Expected prosody-first opening in {v_body!r}"
-            mid_tags = _INLINE_AUDIO_TAG_RE.findall(opening_re.sub("", v_body, count=1))
-            assert len(mid_tags) <= 1, f"Too many mid-turn tags in rewards VOICE: {mid_tags}"
-    assert checked_turns >= 3

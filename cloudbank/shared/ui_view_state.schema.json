@@ -155,20 +155,10 @@
       ]
     },
     "vendor": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 120,
-      "not": {
-        "pattern": "[<>\\u0000-\\u001f\\u007f]"
-      }
+      "$ref": "#/definitions/safeString120"
     },
     "highlight_vendor": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 120,
-      "not": {
-        "pattern": "[<>\\u0000-\\u001f\\u007f]"
-      }
+      "$ref": "#/definitions/safeString120"
     },
     "anomaly_status": {
       "type": "string",
@@ -177,11 +167,7 @@
     "anomaly_by_vendor": {
       "type": "object",
       "propertyNames": {
-        "minLength": 1,
-        "maxLength": 120,
-        "not": {
-          "pattern": "[<>\\u0000-\\u001f\\u007f]"
-        }
+        "$ref": "#/definitions/safeString120"
       },
       "additionalProperties": {
         "type": "string",

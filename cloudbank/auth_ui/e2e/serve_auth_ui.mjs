@@ -81,6 +81,26 @@ function parseCookieHeader(headerValue) {
   return cookies
 }
 
+function sendText(res, status, body, headers = {}, contentType = 'text/plain; charset=utf-8') {
+  res.writeHead(status, { ...headers, 'Content-Type': contentType })
+  res.end(body)
+}
+
+function sendJson(res, status, payload, headers = {}) {
+  sendText(res, status, JSON.stringify(payload), headers, 'application/json; charset=utf-8')
+}
+
+function corsHeadersFor(reqOrigin, { methods, headers, credentials = false }) {
+  if (!allowedAuthOrigins.has(reqOrigin)) return {}
+  return {
+    'Access-Control-Allow-Origin': reqOrigin,
+    ...(credentials ? { 'Access-Control-Allow-Credentials': 'true' } : {}),
+    'Access-Control-Allow-Methods': methods,
+    'Access-Control-Allow-Headers': headers,
+    Vary: 'Origin',
+  }
+}
+
 function createStaticAuthServer({ distSubdir, siteId, origin, allowedProviders }) {
   const distDir = resolve(pkgDir, distSubdir)
   const rendered = renderHostingConfig({
@@ -153,14 +173,10 @@ const passwordOnlyAuthServer = createStaticAuthServer({
 const redirectServer = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', redirectOrigin)
   const reqOrigin = req.headers.origin ?? ''
-  const corsHeaders = allowedAuthOrigins.has(reqOrigin)
-    ? {
-        'Access-Control-Allow-Origin': reqOrigin,
-        'Access-Control-Allow-Methods': 'POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'content-type',
-        Vary: 'Origin',
-      }
-    : {}
+  const corsHeaders = corsHeadersFor(reqOrigin, {
+    methods: 'POST, OPTIONS',
+    headers: 'content-type',
+  })
 
   if (req.method === 'OPTIONS' && url.pathname === '/iap-redirect') {
     res.writeHead(204, corsHeaders)
@@ -170,8 +186,7 @@ const redirectServer = createServer(async (req, res) => {
 
   if (req.method === 'POST' && url.pathname === '/iap-redirect') {
     if (!allowedAuthOrigins.has(reqOrigin)) {
-      res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' })
-      res.end(JSON.stringify({ error: { status: 'PERMISSION_DENIED', message: 'Disallowed Origin' } }))
+      sendJson(res, 403, { error: { status: 'PERMISSION_DENIED', message: 'Disallowed Origin' } })
       return
     }
     const raw = await readBody(req)
@@ -179,8 +194,12 @@ const redirectServer = createServer(async (req, res) => {
     try {
       parsed = JSON.parse(raw || '{}')
     } catch {
-      res.writeHead(400, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' })
-      res.end(JSON.stringify({ error: { status: 'INVALID_ARGUMENT', message: 'Invalid JSON' } }))
+      sendJson(
+        res,
+        400,
+        { error: { status: 'INVALID_ARGUMENT', message: 'Invalid JSON' } },
+        corsHeaders,
+      )
       return
     }
 
@@ -194,28 +213,26 @@ const redirectServer = createServer(async (req, res) => {
       tenant !== CI_SYNTHETIC_ENV.VITE_AUTH_TENANT_ID ||
       !state.startsWith('state-')
     ) {
-      res.writeHead(400, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' })
-      res.end(
-        JSON.stringify({
-          error: { status: 'INVALID_ARGUMENT', message: 'Invalid tenant token or state' },
-        }),
+      sendJson(
+        res,
+        400,
+        { error: { status: 'INVALID_ARGUMENT', message: 'Invalid tenant token or state' } },
+        corsHeaders,
       )
       return
     }
 
     const redirectToken = `iap-3p-${randomUUID()}`
     pendingRedirectTokens.set(redirectToken, { email, state, tenant })
-    res.writeHead(200, {
-      ...corsHeaders,
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
-    })
-    res.end(
-      JSON.stringify({
+    sendJson(
+      res,
+      200,
+      {
         redirectToken,
         originalUri: `${targetOrigin}/target-app/signed-in`,
         targetUri: `${targetOrigin}/target-app/set-cookie`,
-      }),
+      },
+      { ...corsHeaders, 'Cache-Control': 'no-store' },
     )
     return
   }
@@ -227,15 +244,11 @@ const redirectServer = createServer(async (req, res) => {
 const targetServer = createServer((req, res) => {
   const url = new URL(req.url ?? '/', targetOrigin)
   const reqOrigin = req.headers.origin ?? ''
-  const corsHeaders = allowedAuthOrigins.has(reqOrigin)
-    ? {
-        'Access-Control-Allow-Origin': reqOrigin,
-        'Access-Control-Allow-Credentials': 'true',
-        'Access-Control-Allow-Methods': 'GET, OPTIONS',
-        'Access-Control-Allow-Headers': 'x-iap-3p-token',
-        Vary: 'Origin',
-      }
-    : {}
+  const corsHeaders = corsHeadersFor(reqOrigin, {
+    methods: 'GET, OPTIONS',
+    headers: 'x-iap-3p-token',
+    credentials: true,
+  })
 
   if (req.method === 'OPTIONS' && url.pathname === '/target-app/set-cookie') {
     res.writeHead(204, corsHeaders)
@@ -247,20 +260,17 @@ const targetServer = createServer((req, res) => {
     const token = String(req.headers['x-iap-3p-token'] ?? '')
     const exchange = pendingRedirectTokens.get(token)
     if (!exchange || !allowedAuthOrigins.has(reqOrigin)) {
-      res.writeHead(401, { ...corsHeaders, 'Content-Type': 'text/plain; charset=utf-8' })
-      res.end('Invalid or unknown x-iap-3p-token')
+      sendText(res, 401, 'Invalid or unknown x-iap-3p-token', corsHeaders)
       return
     }
     pendingRedirectTokens.delete(token)
     const cookieVal = `sess-${randomUUID()}`
     activeSessionCookies.set(cookieVal, exchange)
-    res.writeHead(200, {
+    sendText(res, 200, 'OK', {
       ...corsHeaders,
-      'Content-Type': 'text/plain; charset=utf-8',
       'Cache-Control': 'no-store',
       'Set-Cookie': `GCP_IAAP_AUTH_TOKEN=${cookieVal}; Path=/target-app; HttpOnly; SameSite=Lax`,
     })
-    res.end('OK')
     return
   }
 
@@ -269,19 +279,15 @@ const targetServer = createServer((req, res) => {
     const token = cookies.get('GCP_IAAP_AUTH_TOKEN') ?? ''
     const session = activeSessionCookies.get(token)
     if (!session) {
-      res.writeHead(401, {
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-store',
-      })
-      res.end('Missing or invalid IAP session cookie')
+      sendText(res, 401, 'Missing or invalid IAP session cookie', { 'Cache-Control': 'no-store' })
       return
     }
-    res.writeHead(200, {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'no-store',
-    })
-    res.end(
+    sendText(
+      res,
+      200,
       `<!doctype html><html lang="en"><body><h1>Cloudbank Session Established</h1><p id="exchange-status">verified:${session.email}:${session.state}</p></body></html>`,
+      { 'Cache-Control': 'no-store' },
+      'text/html; charset=utf-8',
     )
     return
   }

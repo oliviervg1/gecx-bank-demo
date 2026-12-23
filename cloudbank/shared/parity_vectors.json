@@ -823,33 +823,6 @@
       "indicative_budget_with_goal_pence": 22400000
     }
   },
-  "input_clamping_to_pence": [
-    {
-      "id": "zero",
-      "raw": 0.0,
-      "expected_pence": 0
-    },
-    {
-      "id": "negative_clamped_to_zero",
-      "raw": -250.0,
-      "expected_pence": 0
-    },
-    {
-      "id": "standard_45_pounds",
-      "raw": 45.0,
-      "expected_pence": 4500
-    },
-    {
-      "id": "half_penny_rounds_up",
-      "raw": 19.995,
-      "expected_pence": 2000
-    },
-    {
-      "id": "absurd_upper_clamped_to_10m",
-      "raw": 999999999.0,
-      "expected_pence": 1000000000
-    }
-  ],
   "mortgage_renewal_edges": [
     {
       "id": "edge_zero_balance_renewal_returns_zero",

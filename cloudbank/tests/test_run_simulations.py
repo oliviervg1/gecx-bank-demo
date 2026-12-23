@@ -43,10 +43,8 @@ def _make_valid_case(
         "use_tool_fakes": use_tool_fakes,
         "session_parameters": {
             "persona_id": "chloe",
-            "first_name": "Chloe",
             "demo_date": "2026-11-24",
             "time_of_day": "afternoon",
-            "customer_snapshot": _chloe_snapshot(),
         },
         "steps": [
             {
@@ -110,6 +108,11 @@ def test_preflight_simulations_validates_repo_suite_with_zero_rpcs_and_pilot_fil
     assert stock_sample_only <= sample_names
     assert stock_pilot_active <= sample_names
 
+    # Verify persona hydration from shared/personas/*.json even when omitted from YAML
+    chloe_case = next(c for c in sample_cases if c["name"] == "sim_chloe_hero_spending_to_savings_and_mortgage")
+    assert chloe_case["session_parameters"]["first_name"] == "Chloe"
+    assert chloe_case["session_parameters"]["customer_snapshot"] == _chloe_snapshot()
+
     pilot_cases = run_simulations.preflight_simulations(
         SIMULATIONS_DIR, app_dir=APP_DIR, catalog_mode="partner_pilot"
     )
@@ -138,6 +141,11 @@ def test_preflight_simulations_validates_repo_suite_with_zero_rpcs_and_pilot_fil
             id="missing_persona_id_with_drifted_snapshot",
         ),
         pytest.param(lambda c: c["session_parameters"].__setitem__("first_name", "Wrong"), "does not match persona", id="wrong_first_name"),
+        pytest.param(
+            lambda c: c["session_parameters"].__setitem__("customer_snapshot", {"user": {"first_name": "Drifted"}}),
+            "customer_snapshot drifted",
+            id="drifted_customer_snapshot",
+        ),
         pytest.param(
             lambda c: c["steps"][0].__setitem__("inject_variables", {"unknown_var": "1"}),
             "undeclared inject_variables",
@@ -358,6 +366,10 @@ def test_dispatch_boundary_runs_real_simulation_evals_without_adc_or_platform_wr
     assert all(
         call["use_tool_fakes"] is expected_use_fakes for call in recorded_sessions_calls
     )
+    # Verify hydrated first_name and customer_snapshot reached Sessions.run even though omitted in YAML
+    first_vars = recorded_sessions_calls[0].get("variables") or {}
+    assert first_vars.get("first_name") == "Chloe"
+    assert first_vars.get("customer_snapshot") == _chloe_snapshot()
 
 
 def test_validate_simulation_results_enforces_exact_coverage_and_full_met_expectations() -> None:
@@ -496,6 +508,25 @@ def test_preflight_requires_app_manifest_and_app_workspace_governs_catalog_mode(
     with pytest.raises(ValueError, match="Missing required app manifest"):
         run_simulations.preflight_simulations(
             tmp_path, app_dir=missing_app_dir, catalog_mode="sample_demo"
+        )
+
+    # Missing hydrated variable declaration (customer_snapshot or first_name) in app.json fails preflight
+    incomplete_ws = tmp_path / "incomplete_ws"
+    incomplete_app = incomplete_ws / "cxas_app" / "Cloudbank"
+    (incomplete_ws / "shared" / "personas").mkdir(parents=True)
+    incomplete_app.mkdir(parents=True)
+    for pf in PERSONAS_DIR.glob("*.json"):
+        (incomplete_ws / "shared" / "personas" / pf.name).write_text(
+            pf.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+    app_manifest = json.loads((APP_DIR / "app.json").read_text(encoding="utf-8"))
+    app_manifest["variableDeclarations"] = [
+        v for v in app_manifest["variableDeclarations"] if v["name"] != "customer_snapshot"
+    ]
+    (incomplete_app / "app.json").write_text(json.dumps(app_manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="undeclared session_parameters.*customer_snapshot"):
+        run_simulations.preflight_simulations(
+            tmp_path, app_dir=incomplete_app, catalog_mode="sample_demo"
         )
 
     pilot_ws = tmp_path / "pilot_ws"
