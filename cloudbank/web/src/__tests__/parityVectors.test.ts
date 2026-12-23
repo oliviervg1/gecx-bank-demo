@@ -32,21 +32,6 @@ import {
   subscriptionsView,
   vendorHistoryView,
 } from '../util/spendingViews'
-import {
-  formatCoord3dp,
-  formatOfferBadge,
-  formatOfferSummary,
-  merchantSavingPence,
-  quantizeCoord3dp,
-  selectItineraryPlan,
-  selectItineraryStops,
-  type CatalogueSummaryMerchant,
-  type MerchantOfferFields,
-  type RewardsCatalogMode,
-  type RewardsDayKey,
-  type RewardsMerchant,
-} from '../data/rewardsCatalog'
-import type { RewardsCanonicalCategoryId } from '../agent/protocol'
 
 const DEMO_DATE = parityVectors.demo_date
 
@@ -79,12 +64,10 @@ describe('parity_vectors.json: half_up_cases & BigInt upper-bound safety', () =>
   })
 
   it('maintains exact halfUp precision via BigInt when n * 2 exceeds Number.MAX_SAFE_INTEGER', () => {
-    // 5_000_000_000_000_001 * 2 > Number.MAX_SAFE_INTEGER (9_007_199_254_740_991)
     const hugeN = 5_000_000_000_000_001
     expect(halfUp(hugeN, 2)).toBe(2_500_000_000_000_001)
     expect(Number.isSafeInteger(halfUp(hugeN, 2))).toBe(true)
 
-    // Schema-maximum £10M balance at 50% rate with 1p payment exits early without overflow.
     const schemaMaxNonAmort = simulateMortgage(1_000_000_000, 5000, 1, 600)
     expect(schemaMaxNonAmort).toEqual({
       months: 600,
@@ -321,85 +304,4 @@ describe('parity_vectors.json: mortgage_renewals & renter_readiness', () => {
     expect(formatMonthsDuration(12)).toBe('1 year')
     expect(formatMonthsDuration(13)).toBe('1 year and 1 month')
   })
-})
-
-describe('parity_vectors.json: rewards_offer_vectors (5 reward variants, summaries, 3dp coords, itinerary parity)', () => {
-  const rewardsVectors = parityVectors.rewards_offer_vectors
-
-  it.each(rewardsVectors.saving_and_badge_cases)(
-    'matches saving and badge vector $id',
-    (row) => {
-      const m = row.merchant as MerchantOfferFields
-      expect(merchantSavingPence(m)).toBe(row.expected_saving_pence)
-      expect(formatOfferBadge(m)).toBe(row.expected_badge)
-    },
-  )
-
-  it.each(rewardsVectors.catalogue_summary_cases)(
-    'matches separated discount vs cashback catalogue summary vector $id',
-    (row) => {
-      const header = formatOfferSummary(
-        { catalog_mode: row.catalog_mode as RewardsCatalogMode },
-        row.merchants as CatalogueSummaryMerchant[],
-      )
-      expect(header).toBe(row.expected_header)
-    },
-  )
-
-  it.each(rewardsVectors.coord_3dp_vectors)(
-    'matches exact half-up 3dp quantization vector $id ($raw -> $expected_str)',
-    (row) => {
-      const qVal = quantizeCoord3dp(row.raw)
-      expect(qVal).toBe(row.expected_float)
-      expect(Object.is(qVal, -0)).toBe(false)
-      expect(formatCoord3dp(row.raw)).toBe(row.expected_str)
-    },
-  )
-
-  it.each(rewardsVectors.itinerary_selection_cases)(
-    'matches deterministic itinerary selection parity vector $id',
-    (row) => {
-      const pool = rewardsVectors.itinerary_pool as unknown as RewardsMerchant[]
-      const targetStops =
-        'target_stops' in row && typeof row.target_stops === 'number' ? row.target_stops : 0
-      const lockedIds =
-        'locked_ids' in row && Array.isArray(row.locked_ids) ? (row.locked_ids as string[]) : []
-      const explicitIncludeIds =
-        'explicit_include_ids' in row && Array.isArray(row.explicit_include_ids)
-          ? (row.explicit_include_ids as string[])
-          : []
-      const planned = selectItineraryPlan(
-        row.city_slug,
-        row.selected_categories as RewardsCanonicalCategoryId[],
-        row.day_key as RewardsDayKey,
-        row.prioritized_ids,
-        pool,
-        false,
-        row.origin_lat,
-        row.origin_lng,
-        row.day_parts,
-        targetStops,
-        lockedIds,
-        explicitIncludeIds,
-      )
-      expect(planned.map((item) => item.merchant.id)).toEqual(row.expected_ids)
-      expect(planned.map((item) => item.role)).toEqual(row.expected_roles)
-
-      const selectedStops = selectItineraryStops(
-        row.city_slug,
-        row.selected_categories as RewardsCanonicalCategoryId[],
-        row.day_key as RewardsDayKey,
-        row.prioritized_ids,
-        pool,
-        false,
-        row.origin_lat,
-        row.origin_lng,
-        row.day_parts,
-        targetStops,
-        lockedIds,
-        explicitIncludeIds,
-      )
-      expect(selectedStops.map((m) => m.id)).toEqual(row.expected_ids)
-    },
-  )
 })

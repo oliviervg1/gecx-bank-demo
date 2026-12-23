@@ -11,12 +11,12 @@ import {
 } from '../../components/SegmentedTabs'
 import {
   REWARDS_CATALOG,
-  buildManualItineraryPlan,
   findCitySlug,
   formatOfferSummary,
   getAvailableCategoriesForCity,
   getMerchantById,
   getMerchantsForCity,
+  getOpenMerchantsForCity,
   getRewardsCategoryLabel,
   getRewardsCityList,
   getTodayRewardsDayKey,
@@ -25,7 +25,6 @@ import {
   resolveCitySlug,
   type RewardsCatalog,
   type RewardsDayKey,
-  type RewardsItineraryRole,
   type RewardsMerchant,
 } from '../../data/rewardsCatalog'
 import { usePersona } from '../../personas/PersonaProvider'
@@ -132,34 +131,6 @@ export function RewardsPage({ catalog = REWARDS_CATALOG, manualDayKey }: Rewards
 
   const effectiveManualDayKey = manualDayKey ?? getTodayRewardsDayKey()
 
-  const manualItineraryPlan = useMemo(
-    () =>
-      !rewardsHasLiveAgentData && rewardsView === 'itinerary'
-        ? buildManualItineraryPlan(
-            activeCitySlug,
-            rewardsCategories,
-            catalog,
-            effectiveManualDayKey,
-          )
-        : [],
-    [
-      rewardsHasLiveAgentData,
-      rewardsView,
-      activeCitySlug,
-      rewardsCategories,
-      catalog,
-      effectiveManualDayKey,
-    ],
-  )
-
-  const manualPlannedRoles = useMemo<Record<string, RewardsItineraryRole>>(() => {
-    const roles: Record<string, RewardsItineraryRole> = {}
-    for (const item of manualItineraryPlan) {
-      roles[item.merchant.id] = item.role
-    }
-    return roles
-  }, [manualItineraryPlan])
-
   const allDisplayedMerchants = useMemo<RewardsMerchant[]>(() => {
     if (rewardsHasLiveAgentData) {
       const resolved: RewardsMerchant[] = []
@@ -170,17 +141,22 @@ export function RewardsPage({ catalog = REWARDS_CATALOG, manualDayKey }: Rewards
       return resolved
     }
     if (rewardsView === 'itinerary') {
-      return manualItineraryPlan.map((item) => item.merchant)
+      return getOpenMerchantsForCity(
+        activeCitySlug,
+        rewardsCategories,
+        catalog,
+        effectiveManualDayKey,
+      )
     }
     return getMerchantsForCity(activeCitySlug, rewardsCategories, catalog)
   }, [
     rewardsHasLiveAgentData,
     rewardsMerchantIds,
     rewardsView,
-    manualItineraryPlan,
     activeCitySlug,
     rewardsCategories,
     catalog,
+    effectiveManualDayKey,
   ])
 
   const categoriesKey = rewardsCategories.join(',')
@@ -488,7 +464,6 @@ export function RewardsPage({ catalog = REWARDS_CATALOG, manualDayKey }: Rewards
             <RewardsItineraryView
               stops={visibleMerchants}
               itemsById={rewardsItems}
-              plannedRoles={rewardsHasLiveAgentData ? undefined : manualPlannedRoles}
               manualDayKey={effectiveManualDayKey}
               arrivalLeg={mapArrivalLeg}
               showArrivalInfo={isConfirmedNonBrowserItinerary || showBrowserOriginPin}

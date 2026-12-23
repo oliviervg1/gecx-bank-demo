@@ -46,7 +46,7 @@ export interface SpendingViewState {
   anomalyByVendor?: Record<string, WireAnomalyStatus>
 }
 
-interface BankingViewReducerState {
+interface SpendingSlice {
   view: SpendingView
   period: SpendingPeriod
   category: string | undefined
@@ -55,66 +55,90 @@ interface BankingViewReducerState {
   anomalyStatus: AnomalyStatus
   anomalyByVendor: Record<string, WireAnomalyStatus>
   direction: 'forward' | 'back'
+}
+
+interface SavingsSlice {
   extraMonthlyPence: number
   customTargetPence: number
-  mortgageSubview: MortgageSubview
+}
+
+interface MortgageSlice {
+  subview: MortgageSubview
   monthlyOverpaymentPence: number
   lumpSumOverpaymentPence: number
-  rewardsView: RewardsViewId
-  rewardsCategories: RewardsCanonicalCategoryId[]
-  rewardsCity: string
-  rewardsAreaLabel: string
-  rewardsLocationSource: RewardsLocationSource
-  rewardsTravelMode: RewardsTravelMode
-  rewardsSampleOffers: boolean
-  rewardsOutOfAreaNote: string
-  rewardsMerchantIds: string[]
-  rewardsSelectedMerchantId: string
-  rewardsItems: Record<string, RewardsItemState>
-  rewardsArrivalLeg: RewardsArrivalLegState | null
-  rewardsOriginCoords: RewardsOriginCoords | null
-  rewardsItineraryLegs: RewardsItineraryLegState[]
-  rewardsWeather: RewardsWeatherState | null
-  rewardsMapsSources: MapsSourceItem[]
-  rewardsHasLiveAgentData: boolean
+}
+
+interface RewardsSlice {
+  view: RewardsViewId
+  categories: RewardsCanonicalCategoryId[]
+  city: string
+  areaLabel: string
+  locationSource: RewardsLocationSource
+  travelMode: RewardsTravelMode
+  sampleOffers: boolean
+  outOfAreaNote: string
+  merchantIds: string[]
+  selectedMerchantId: string
+  items: Record<string, RewardsItemState>
+  arrivalLeg: RewardsArrivalLegState | null
+  originCoords: RewardsOriginCoords | null
+  itineraryLegs: RewardsItineraryLegState[]
+  weather: RewardsWeatherState | null
+  mapsSources: MapsSourceItem[]
+  hasLiveAgentData: boolean
   confirmedSpokenArea: string
   confirmedSpokenCity: string
+}
+
+interface BankingViewReducerState {
+  spending: SpendingSlice
+  savings: SavingsSlice
+  mortgage: MortgageSlice
+  rewards: RewardsSlice
   navigationAnnouncement: string
 }
 
 const INITIAL_BANKING_VIEW_STATE: BankingViewReducerState = {
-  view: 'overview',
-  period: 'this_month',
-  category: undefined,
-  vendor: undefined,
-  highlightVendor: '',
-  anomalyStatus: '',
-  anomalyByVendor: {},
-  direction: 'forward',
-  extraMonthlyPence: 0,
-  customTargetPence: 0,
-  mortgageSubview: 'overview',
-  monthlyOverpaymentPence: 0,
-  lumpSumOverpaymentPence: 0,
-  rewardsView: 'nearby',
-  rewardsCategories: [],
-  rewardsCity: '',
-  rewardsAreaLabel: '',
-  rewardsLocationSource: 'persona',
-  rewardsTravelMode: 'WALK',
-  rewardsSampleOffers: REWARDS_CATALOG.catalog_mode === 'sample_demo',
-  rewardsOutOfAreaNote: '',
-  rewardsMerchantIds: [],
-  rewardsSelectedMerchantId: '',
-  rewardsItems: {},
-  rewardsArrivalLeg: null,
-  rewardsOriginCoords: null,
-  rewardsItineraryLegs: [],
-  rewardsWeather: null,
-  rewardsMapsSources: [],
-  rewardsHasLiveAgentData: false,
-  confirmedSpokenArea: '',
-  confirmedSpokenCity: '',
+  spending: {
+    view: 'overview',
+    period: 'this_month',
+    category: undefined,
+    vendor: undefined,
+    highlightVendor: '',
+    anomalyStatus: '',
+    anomalyByVendor: {},
+    direction: 'forward',
+  },
+  savings: {
+    extraMonthlyPence: 0,
+    customTargetPence: 0,
+  },
+  mortgage: {
+    subview: 'overview',
+    monthlyOverpaymentPence: 0,
+    lumpSumOverpaymentPence: 0,
+  },
+  rewards: {
+    view: 'nearby',
+    categories: [],
+    city: '',
+    areaLabel: '',
+    locationSource: 'persona',
+    travelMode: 'WALK',
+    sampleOffers: REWARDS_CATALOG.catalog_mode === 'sample_demo',
+    outOfAreaNote: '',
+    merchantIds: [],
+    selectedMerchantId: '',
+    items: {},
+    arrivalLeg: null,
+    originCoords: null,
+    itineraryLegs: [],
+    weather: null,
+    mapsSources: [],
+    hasLiveAgentData: false,
+    confirmedSpokenArea: '',
+    confirmedSpokenCity: '',
+  },
   navigationAnnouncement: '',
 }
 
@@ -143,36 +167,22 @@ function normalizeCanonicalCategories(
   return REWARDS_CANONICAL_CATEGORIES.filter((c) => present.has(c))
 }
 
-function resetDependentLiveRewardsFields(): Pick<
-  BankingViewReducerState,
-  | 'rewardsAreaLabel'
-  | 'rewardsLocationSource'
-  | 'rewardsTravelMode'
-  | 'rewardsOutOfAreaNote'
-  | 'rewardsMerchantIds'
-  | 'rewardsSelectedMerchantId'
-  | 'rewardsItems'
-  | 'rewardsArrivalLeg'
-  | 'rewardsOriginCoords'
-  | 'rewardsItineraryLegs'
-  | 'rewardsWeather'
-  | 'rewardsMapsSources'
-  | 'rewardsHasLiveAgentData'
-> {
+function clearLiveRewardsData(rewards: RewardsSlice): RewardsSlice {
   return {
-    rewardsAreaLabel: '',
-    rewardsLocationSource: 'persona',
-    rewardsTravelMode: 'WALK',
-    rewardsOutOfAreaNote: '',
-    rewardsMerchantIds: [],
-    rewardsSelectedMerchantId: '',
-    rewardsItems: {},
-    rewardsArrivalLeg: null,
-    rewardsOriginCoords: null,
-    rewardsItineraryLegs: [],
-    rewardsWeather: null,
-    rewardsMapsSources: [],
-    rewardsHasLiveAgentData: false,
+    ...rewards,
+    areaLabel: '',
+    locationSource: 'persona',
+    travelMode: 'WALK',
+    outOfAreaNote: '',
+    merchantIds: [],
+    selectedMerchantId: '',
+    items: {},
+    arrivalLeg: null,
+    originCoords: null,
+    itineraryLegs: [],
+    weather: null,
+    mapsSources: [],
+    hasLiveAgentData: false,
   }
 }
 
@@ -263,6 +273,105 @@ export function describeUiNavigation(payload: UiViewStatePayload): string {
   }
 }
 
+function applySpendingUiState(
+  spending: SpendingSlice,
+  payload: UiViewStatePayload,
+  mergedAnomalies: Record<string, WireAnomalyStatus>,
+): SpendingSlice {
+  const nextView: SpendingView = payload.view ?? 'overview'
+  const nextHighlight = payload.highlight_vendor ?? ''
+  const resolvedScalar =
+    payload.anomaly_status ??
+    (nextHighlight
+      ? resolveAnomalyStatusForVendor(nextHighlight, mergedAnomalies, '', '')
+      : nextView === 'overview'
+        ? ''
+        : spending.anomalyStatus)
+  return {
+    ...spending,
+    direction: nextView === 'overview' && spending.view !== 'overview' ? 'back' : 'forward',
+    view: nextView,
+    period: payload.period ?? spending.period,
+    category: payload.category,
+    vendor: payload.vendor,
+    highlightVendor: nextHighlight,
+    anomalyStatus: resolvedScalar,
+    anomalyByVendor: mergedAnomalies,
+  }
+}
+
+function applySavingsUiState(savings: SavingsSlice, payload: UiViewStatePayload): SavingsSlice {
+  return {
+    extraMonthlyPence:
+      typeof payload.extra_monthly_pence === 'number'
+        ? Math.max(0, payload.extra_monthly_pence)
+        : savings.extraMonthlyPence,
+    customTargetPence:
+      typeof payload.custom_target_pence === 'number'
+        ? Math.max(0, payload.custom_target_pence)
+        : 0,
+  }
+}
+
+function applyMortgageUiState(mortgage: MortgageSlice, payload: UiViewStatePayload): MortgageSlice {
+  return {
+    subview: payload.subview ?? mortgage.subview,
+    monthlyOverpaymentPence:
+      typeof payload.monthly_overpayment_pence === 'number'
+        ? Math.max(0, payload.monthly_overpayment_pence)
+        : mortgage.monthlyOverpaymentPence,
+    lumpSumOverpaymentPence:
+      typeof payload.lump_sum_overpayment_pence === 'number'
+        ? Math.max(0, payload.lump_sum_overpayment_pence)
+        : mortgage.lumpSumOverpaymentPence,
+  }
+}
+
+function applyRewardsUiState(rewards: RewardsSlice, payload: UiViewStatePayload): RewardsSlice {
+  const nextCity = payload.rewards_city ?? rewards.city
+  const nextSource = payload.rewards_location_source ?? rewards.locationSource
+  const nextArea = payload.rewards_area_label ?? ''
+  const nextOutNote = payload.rewards_out_of_area_note ?? ''
+
+  let confirmedSpokenArea = rewards.confirmedSpokenArea
+  let confirmedSpokenCity = rewards.confirmedSpokenCity
+  if (payload.rewards_location_source === 'spoken' && nextArea && !nextOutNote) {
+    confirmedSpokenArea = nextArea
+    confirmedSpokenCity = nextCity
+  } else if (
+    payload.rewards_location_source === 'browser' ||
+    payload.rewards_location_source === 'persona'
+  ) {
+    confirmedSpokenArea = ''
+    confirmedSpokenCity = ''
+  }
+
+  return {
+    view: payload.rewards_view ?? rewards.view,
+    categories:
+      payload.rewards_categories !== undefined
+        ? normalizeCanonicalCategories(payload.rewards_categories)
+        : [],
+    city: nextCity,
+    areaLabel: nextArea,
+    locationSource: nextSource,
+    travelMode: payload.rewards_travel_mode ?? 'WALK',
+    sampleOffers: payload.rewards_sample_offers ?? REWARDS_CATALOG.catalog_mode === 'sample_demo',
+    outOfAreaNote: nextOutNote,
+    merchantIds: payload.rewards_merchant_ids ?? [],
+    selectedMerchantId: payload.rewards_selected_merchant_id ?? '',
+    items: payload.rewards_items ?? {},
+    arrivalLeg: payload.rewards_arrival_leg ?? null,
+    originCoords: payload.rewards_origin_coords ?? null,
+    itineraryLegs: payload.rewards_itinerary_legs ?? [],
+    weather: payload.rewards_weather ?? null,
+    mapsSources: payload.maps_sources ?? [],
+    hasLiveAgentData: true,
+    confirmedSpokenArea,
+    confirmedSpokenCity,
+  }
+}
+
 function bankingViewReducer(
   state: BankingViewReducerState,
   action: BankingViewAction,
@@ -270,233 +379,157 @@ function bankingViewReducer(
   switch (action.type) {
     case 'SET_VIEW': {
       const { next } = action
-      const incomingIsOverview = next.view === 'overview'
-      const prevWasOverview = state.view === 'overview'
-      const nextHighlight =
-        next.highlightVendor !== undefined ? next.highlightVendor : state.highlightVendor
-      const nextScalar =
-        next.anomalyStatus !== undefined ? next.anomalyStatus : state.anomalyStatus
       return {
         ...state,
-        direction: incomingIsOverview && !prevWasOverview ? 'back' : 'forward',
-        view: next.view,
-        category: next.category,
-        vendor: next.vendor,
-        period: next.period !== undefined ? next.period : state.period,
-        highlightVendor: nextHighlight,
-        anomalyStatus: nextScalar,
-        anomalyByVendor: mergeAnomalyByVendorMap(
-          state.anomalyByVendor,
-          next.anomalyByVendor,
-          next.highlightVendor ?? state.highlightVendor,
-          next.anomalyStatus,
-        ),
+        spending: {
+          ...state.spending,
+          direction:
+            next.view === 'overview' && state.spending.view !== 'overview' ? 'back' : 'forward',
+          view: next.view,
+          category: next.category,
+          vendor: next.vendor,
+          period: next.period !== undefined ? next.period : state.spending.period,
+          highlightVendor:
+            next.highlightVendor !== undefined
+              ? next.highlightVendor
+              : state.spending.highlightVendor,
+          anomalyStatus:
+            next.anomalyStatus !== undefined ? next.anomalyStatus : state.spending.anomalyStatus,
+          anomalyByVendor: mergeAnomalyByVendorMap(
+            state.spending.anomalyByVendor,
+            next.anomalyByVendor,
+            next.highlightVendor ?? state.spending.highlightVendor,
+            next.anomalyStatus,
+          ),
+        },
       }
     }
     case 'SET_PERIOD':
-      return { ...state, period: action.period }
+      return { ...state, spending: { ...state.spending, period: action.period } }
     case 'SET_HIGHLIGHT_VENDOR':
-      return { ...state, highlightVendor: action.vendor }
+      return { ...state, spending: { ...state.spending, highlightVendor: action.vendor } }
     case 'SET_ANOMALY_STATUS': {
-      const targetVendor = action.vendor ?? state.highlightVendor
+      const targetVendor = action.vendor ?? state.spending.highlightVendor
       return {
         ...state,
-        anomalyStatus: action.status,
-        anomalyByVendor: targetVendor
-          ? upsertVendorAnomalyStatus(state.anomalyByVendor, targetVendor, action.status)
-          : state.anomalyByVendor,
+        spending: {
+          ...state.spending,
+          anomalyStatus: action.status,
+          anomalyByVendor: targetVendor
+            ? upsertVendorAnomalyStatus(state.spending.anomalyByVendor, targetVendor, action.status)
+            : state.spending.anomalyByVendor,
+        },
       }
     }
     case 'SET_EXTRA_MONTHLY_PENCE':
-      return { ...state, extraMonthlyPence: Math.max(0, Math.trunc(action.pence)) }
-    case 'SET_CUSTOM_TARGET_PENCE':
-      return { ...state, customTargetPence: Math.max(0, Math.trunc(action.pence)) }
-    case 'SET_MORTGAGE_SUBVIEW':
-      return { ...state, mortgageSubview: action.subview }
-    case 'SET_MONTHLY_OVERPAYMENT_PENCE':
-      return { ...state, monthlyOverpaymentPence: Math.max(0, Math.trunc(action.pence)) }
-    case 'SET_LUMP_SUM_OVERPAYMENT_PENCE':
-      return { ...state, lumpSumOverpaymentPence: Math.max(0, Math.trunc(action.pence)) }
-    case 'SET_REWARDS_VIEW':
-      // Preserve confirmedSpokenArea & confirmedSpokenCity across manual tab switches.
       return {
         ...state,
-        rewardsView: action.view,
-        ...(state.rewardsView !== action.view && state.rewardsHasLiveAgentData
-          ? resetDependentLiveRewardsFields()
-          : {}),
+        savings: { ...state.savings, extraMonthlyPence: Math.max(0, Math.trunc(action.pence)) },
       }
+    case 'SET_CUSTOM_TARGET_PENCE':
+      return {
+        ...state,
+        savings: { ...state.savings, customTargetPence: Math.max(0, Math.trunc(action.pence)) },
+      }
+    case 'SET_MORTGAGE_SUBVIEW':
+      return { ...state, mortgage: { ...state.mortgage, subview: action.subview } }
+    case 'SET_MONTHLY_OVERPAYMENT_PENCE':
+      return {
+        ...state,
+        mortgage: {
+          ...state.mortgage,
+          monthlyOverpaymentPence: Math.max(0, Math.trunc(action.pence)),
+        },
+      }
+    case 'SET_LUMP_SUM_OVERPAYMENT_PENCE':
+      return {
+        ...state,
+        mortgage: {
+          ...state.mortgage,
+          lumpSumOverpaymentPence: Math.max(0, Math.trunc(action.pence)),
+        },
+      }
+    case 'SET_REWARDS_VIEW': {
+      // Preserve confirmedSpokenArea & confirmedSpokenCity across manual tab switches.
+      const base =
+        state.rewards.view !== action.view && state.rewards.hasLiveAgentData
+          ? clearLiveRewardsData(state.rewards)
+          : state.rewards
+      return { ...state, rewards: { ...base, view: action.view } }
+    }
     case 'TOGGLE_REWARDS_CATEGORY': {
       // Preserve confirmedSpokenArea & confirmedSpokenCity across manual category toggles.
-      const nextCategories =
+      const categories =
         action.category === 'all'
           ? []
-          : state.rewardsCategories.includes(action.category)
-            ? state.rewardsCategories.filter((c) => c !== action.category)
-            : normalizeCanonicalCategories([...state.rewardsCategories, action.category])
+          : state.rewards.categories.includes(action.category)
+            ? state.rewards.categories.filter((c) => c !== action.category)
+            : normalizeCanonicalCategories([...state.rewards.categories, action.category])
       return {
         ...state,
-        rewardsCategories: nextCategories,
-        ...resetDependentLiveRewardsFields(),
+        rewards: { ...clearLiveRewardsData(state.rewards), categories },
       }
     }
     case 'SET_REWARDS_CITY':
       return {
         ...state,
-        rewardsCity: action.city,
-        rewardsCategories: [],
-        confirmedSpokenArea: '',
-        confirmedSpokenCity: '',
-        ...resetDependentLiveRewardsFields(),
+        rewards: {
+          ...clearLiveRewardsData(state.rewards),
+          city: action.city,
+          categories: [],
+          confirmedSpokenArea: '',
+          confirmedSpokenCity: '',
+        },
       }
     case 'SELECT_REWARDS_MERCHANT':
       return {
         ...state,
-        rewardsSelectedMerchantId: action.merchantId,
+        rewards: { ...state.rewards, selectedMerchantId: action.merchantId },
       }
     case 'INVALIDATE_LIVE_REWARDS_FOR_LOCATION_CHANGE':
-      // Always clear confirmed spoken context on fresh browser grant or revocation,
-      // even if live data was already cleared by a manual tab/category switch.
       if (
-        !state.rewardsHasLiveAgentData &&
-        !state.confirmedSpokenArea &&
-        !state.confirmedSpokenCity
+        !state.rewards.hasLiveAgentData &&
+        !state.rewards.confirmedSpokenArea &&
+        !state.rewards.confirmedSpokenCity
       ) {
         return state
       }
       return {
         ...state,
-        confirmedSpokenArea: '',
-        confirmedSpokenCity: '',
-        ...resetDependentLiveRewardsFields(),
+        rewards: {
+          ...clearLiveRewardsData(state.rewards),
+          confirmedSpokenArea: '',
+          confirmedSpokenCity: '',
+        },
       }
     case 'APPLY_SERVER_UI_STATE': {
       const { payload } = action
-      const announcement = describeUiNavigation(payload)
       const mergedAnomalies = mergeAnomalyByVendorMap(
-        state.anomalyByVendor,
+        state.spending.anomalyByVendor,
         payload.anomaly_by_vendor,
         payload.highlight_vendor,
         payload.anomaly_status,
       )
-      let next: BankingViewReducerState = {
-        ...state,
-        navigationAnnouncement: announcement,
-        anomalyByVendor: mergedAnomalies,
+      return {
+        navigationAnnouncement: describeUiNavigation(payload),
+        spending:
+          payload.page === 'spending'
+            ? applySpendingUiState(state.spending, payload, mergedAnomalies)
+            : { ...state.spending, anomalyByVendor: mergedAnomalies },
+        savings:
+          payload.page === 'savings' ? applySavingsUiState(state.savings, payload) : state.savings,
+        mortgage:
+          payload.page === 'mortgage'
+            ? applyMortgageUiState(state.mortgage, payload)
+            : state.mortgage,
+        rewards:
+          payload.page === 'rewards' ? applyRewardsUiState(state.rewards, payload) : state.rewards,
       }
-
-      if (payload.page === 'spending') {
-        const nextView: SpendingView = payload.view ?? 'overview'
-        const incomingIsOverview = nextView === 'overview'
-        const prevWasOverview = state.view === 'overview'
-        const nextHighlight = payload.highlight_vendor ?? ''
-        const resolvedScalar =
-          payload.anomaly_status ??
-          (nextHighlight
-            ? resolveAnomalyStatusForVendor(nextHighlight, mergedAnomalies, '', '')
-            : nextView === 'overview'
-              ? ''
-              : state.anomalyStatus)
-        next = {
-          ...next,
-          direction: incomingIsOverview && !prevWasOverview ? 'back' : 'forward',
-          view: nextView,
-          period: payload.period ?? state.period,
-          category: payload.category,
-          vendor: payload.vendor,
-          highlightVendor: nextHighlight,
-          anomalyStatus: resolvedScalar,
-        }
-      }
-
-      if (payload.page === 'savings') {
-        next = {
-          ...next,
-          extraMonthlyPence:
-            typeof payload.extra_monthly_pence === 'number'
-              ? Math.max(0, Math.trunc(payload.extra_monthly_pence))
-              : state.extraMonthlyPence,
-          customTargetPence:
-            typeof payload.custom_target_pence === 'number'
-              ? Math.max(0, Math.trunc(payload.custom_target_pence))
-              : 0,
-        }
-      }
-
-      if (payload.page === 'mortgage') {
-        next = {
-          ...next,
-          mortgageSubview: payload.subview ?? state.mortgageSubview,
-          monthlyOverpaymentPence:
-            typeof payload.monthly_overpayment_pence === 'number'
-              ? Math.max(0, Math.trunc(payload.monthly_overpayment_pence))
-              : state.monthlyOverpaymentPence,
-          lumpSumOverpaymentPence:
-            typeof payload.lump_sum_overpayment_pence === 'number'
-              ? Math.max(0, Math.trunc(payload.lump_sum_overpayment_pence))
-              : state.lumpSumOverpaymentPence,
-        }
-      }
-
-      if (payload.page === 'rewards') {
-        const nextCity = payload.rewards_city ?? state.rewardsCity
-        const nextSource = payload.rewards_location_source ?? state.rewardsLocationSource
-        const nextArea = payload.rewards_area_label ?? ''
-        const nextOutNote = payload.rewards_out_of_area_note ?? ''
-
-        let nextConfirmedArea = state.confirmedSpokenArea
-        let nextConfirmedCity = state.confirmedSpokenCity
-        if (payload.rewards_location_source === 'spoken' && nextArea && !nextOutNote) {
-          nextConfirmedArea = nextArea
-          nextConfirmedCity = nextCity
-        } else if (
-          payload.rewards_location_source === 'browser' ||
-          payload.rewards_location_source === 'persona'
-        ) {
-          nextConfirmedArea = ''
-          nextConfirmedCity = ''
-        }
-
-        const resolvedCategories: RewardsCanonicalCategoryId[] =
-          payload.rewards_categories !== undefined
-            ? normalizeCanonicalCategories(payload.rewards_categories)
-            : payload.rewards_category === 'all' || payload.rewards_category === undefined
-              ? []
-              : payload.rewards_category === 'food_and_drink'
-                ? ['coffee_and_bakery', 'dining']
-                : [payload.rewards_category]
-
-        next = {
-          ...next,
-          rewardsView: payload.rewards_view ?? state.rewardsView,
-          rewardsCategories: resolvedCategories,
-          rewardsCity: nextCity,
-          rewardsAreaLabel: nextArea,
-          rewardsLocationSource: nextSource,
-          rewardsTravelMode: payload.rewards_travel_mode ?? 'WALK',
-          rewardsSampleOffers:
-            payload.rewards_sample_offers ?? REWARDS_CATALOG.catalog_mode === 'sample_demo',
-          rewardsOutOfAreaNote: nextOutNote,
-          rewardsMerchantIds: payload.rewards_merchant_ids ?? [],
-          rewardsSelectedMerchantId: payload.rewards_selected_merchant_id ?? '',
-          rewardsItems: payload.rewards_items ?? {},
-          rewardsArrivalLeg: payload.rewards_arrival_leg ?? null,
-          rewardsOriginCoords: payload.rewards_origin_coords ?? null,
-          rewardsItineraryLegs: payload.rewards_itinerary_legs ?? [],
-          rewardsWeather: payload.rewards_weather ?? null,
-          rewardsMapsSources: payload.maps_sources ?? [],
-          rewardsHasLiveAgentData: true,
-          confirmedSpokenArea: nextConfirmedArea,
-          confirmedSpokenCity: nextConfirmedCity,
-        }
-      }
-
-      return next
     }
     case 'RESET_UI_STATE':
       return {
         ...INITIAL_BANKING_VIEW_STATE,
-        direction: 'back',
+        spending: { ...INITIAL_BANKING_VIEW_STATE.spending, direction: 'back' },
       }
   }
 }
@@ -564,55 +597,42 @@ export function BankingViewStateProvider({ children }: { children: ReactNode }) 
   const setView = useCallback((next: SpendingViewState) => {
     dispatch({ type: 'SET_VIEW', next })
   }, [])
-
   const setPeriod = useCallback((period: SpendingPeriod) => {
     dispatch({ type: 'SET_PERIOD', period })
   }, [])
-
   const setHighlightVendor = useCallback((vendor: string) => {
     dispatch({ type: 'SET_HIGHLIGHT_VENDOR', vendor })
   }, [])
-
   const setAnomalyStatus = useCallback((status: AnomalyStatus, vendor?: string) => {
     dispatch({ type: 'SET_ANOMALY_STATUS', status, vendor })
   }, [])
-
   const setExtraMonthlyPence = useCallback((pence: number) => {
     dispatch({ type: 'SET_EXTRA_MONTHLY_PENCE', pence })
   }, [])
-
   const setCustomTargetPence = useCallback((pence: number) => {
     dispatch({ type: 'SET_CUSTOM_TARGET_PENCE', pence })
   }, [])
-
   const setMortgageSubview = useCallback((subview: MortgageSubview) => {
     dispatch({ type: 'SET_MORTGAGE_SUBVIEW', subview })
   }, [])
-
   const setMonthlyOverpaymentPence = useCallback((pence: number) => {
     dispatch({ type: 'SET_MONTHLY_OVERPAYMENT_PENCE', pence })
   }, [])
-
   const setLumpSumOverpaymentPence = useCallback((pence: number) => {
     dispatch({ type: 'SET_LUMP_SUM_OVERPAYMENT_PENCE', pence })
   }, [])
-
   const setRewardsView = useCallback((view: RewardsViewId) => {
     dispatch({ type: 'SET_REWARDS_VIEW', view })
   }, [])
-
   const toggleRewardsCategory = useCallback((category: RewardsCanonicalCategoryId | 'all') => {
     dispatch({ type: 'TOGGLE_REWARDS_CATEGORY', category })
   }, [])
-
   const setRewardsCity = useCallback((city: string) => {
     dispatch({ type: 'SET_REWARDS_CITY', city })
   }, [])
-
   const selectRewardsMerchant = useCallback((merchantId: string) => {
     dispatch({ type: 'SELECT_REWARDS_MERCHANT', merchantId })
   }, [])
-
   const invalidateLiveRewardsForLocationChange = useCallback(() => {
     dispatch({ type: 'INVALIDATE_LIVE_REWARDS_FOR_LOCATION_CHANGE' })
   }, [])
@@ -621,11 +641,15 @@ export function BankingViewStateProvider({ children }: { children: ReactNode }) 
     (vendor: string): AnomalyStatus =>
       resolveAnomalyStatusForVendor(
         vendor,
-        state.anomalyByVendor,
-        state.highlightVendor,
-        state.anomalyStatus,
+        state.spending.anomalyByVendor,
+        state.spending.highlightVendor,
+        state.spending.anomalyStatus,
       ),
-    [state.anomalyByVendor, state.highlightVendor, state.anomalyStatus],
+    [
+      state.spending.anomalyByVendor,
+      state.spending.highlightVendor,
+      state.spending.anomalyStatus,
+    ],
   )
 
   const applyServerUiState = useCallback(
@@ -649,39 +673,39 @@ export function BankingViewStateProvider({ children }: { children: ReactNode }) 
 
   const value = useMemo<BankingViewStateContextValue>(
     () => ({
-      view: state.view,
-      period: state.period,
-      category: state.category,
-      vendor: state.vendor,
-      highlightVendor: state.highlightVendor,
-      anomalyStatus: state.anomalyStatus,
-      anomalyByVendor: state.anomalyByVendor,
+      view: state.spending.view,
+      period: state.spending.period,
+      category: state.spending.category,
+      vendor: state.spending.vendor,
+      highlightVendor: state.spending.highlightVendor,
+      anomalyStatus: state.spending.anomalyStatus,
+      anomalyByVendor: state.spending.anomalyByVendor,
       getVendorAnomalyStatus,
-      direction: state.direction,
-      extraMonthlyPence: state.extraMonthlyPence,
-      customTargetPence: state.customTargetPence,
-      mortgageSubview: state.mortgageSubview,
-      monthlyOverpaymentPence: state.monthlyOverpaymentPence,
-      lumpSumOverpaymentPence: state.lumpSumOverpaymentPence,
-      rewardsView: state.rewardsView,
-      rewardsCategories: state.rewardsCategories,
-      rewardsCity: state.rewardsCity,
-      rewardsAreaLabel: state.rewardsAreaLabel,
-      rewardsLocationSource: state.rewardsLocationSource,
-      rewardsTravelMode: state.rewardsTravelMode,
-      rewardsSampleOffers: state.rewardsSampleOffers,
-      rewardsOutOfAreaNote: state.rewardsOutOfAreaNote,
-      rewardsMerchantIds: state.rewardsMerchantIds,
-      rewardsSelectedMerchantId: state.rewardsSelectedMerchantId,
-      rewardsItems: state.rewardsItems,
-      rewardsArrivalLeg: state.rewardsArrivalLeg,
-      rewardsOriginCoords: state.rewardsOriginCoords,
-      rewardsItineraryLegs: state.rewardsItineraryLegs,
-      rewardsWeather: state.rewardsWeather,
-      rewardsMapsSources: state.rewardsMapsSources,
-      rewardsHasLiveAgentData: state.rewardsHasLiveAgentData,
-      confirmedSpokenArea: state.confirmedSpokenArea,
-      confirmedSpokenCity: state.confirmedSpokenCity,
+      direction: state.spending.direction,
+      extraMonthlyPence: state.savings.extraMonthlyPence,
+      customTargetPence: state.savings.customTargetPence,
+      mortgageSubview: state.mortgage.subview,
+      monthlyOverpaymentPence: state.mortgage.monthlyOverpaymentPence,
+      lumpSumOverpaymentPence: state.mortgage.lumpSumOverpaymentPence,
+      rewardsView: state.rewards.view,
+      rewardsCategories: state.rewards.categories,
+      rewardsCity: state.rewards.city,
+      rewardsAreaLabel: state.rewards.areaLabel,
+      rewardsLocationSource: state.rewards.locationSource,
+      rewardsTravelMode: state.rewards.travelMode,
+      rewardsSampleOffers: state.rewards.sampleOffers,
+      rewardsOutOfAreaNote: state.rewards.outOfAreaNote,
+      rewardsMerchantIds: state.rewards.merchantIds,
+      rewardsSelectedMerchantId: state.rewards.selectedMerchantId,
+      rewardsItems: state.rewards.items,
+      rewardsArrivalLeg: state.rewards.arrivalLeg,
+      rewardsOriginCoords: state.rewards.originCoords,
+      rewardsItineraryLegs: state.rewards.itineraryLegs,
+      rewardsWeather: state.rewards.weather,
+      rewardsMapsSources: state.rewards.mapsSources,
+      rewardsHasLiveAgentData: state.rewards.hasLiveAgentData,
+      confirmedSpokenArea: state.rewards.confirmedSpokenArea,
+      confirmedSpokenCity: state.rewards.confirmedSpokenCity,
       navigationAnnouncement: state.navigationAnnouncement,
       setView,
       setPeriod,

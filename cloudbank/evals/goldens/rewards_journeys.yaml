@@ -278,7 +278,6 @@ conversations:
             lat: 51.4816
             lng: -3.1791
             source: "browser"
-            clear_override_id: "eval-cardiff-1"
             grant_id: 1
         tool_calls:
           - action: route_banking_intent

@@ -10,7 +10,6 @@ import {
   type SessionMachineState,
 } from '../agent/sessionMachine'
 import { sanitizeAgentProse, stripDiagnosisBlocks } from '../agent/streamSanitizer'
-import { getFixture } from '../data/fixture'
 
 function step(
   state: SessionMachineState,
@@ -293,8 +292,13 @@ describe('sessionMachine.ts: transition invariants, voice floor, continuous mode
       msg: { type: 'session_expired', message: 'Session paused due to inactivity' },
     }).state
     expect(paused.phase).toBe('paused')
+    expect(paused.sessionExpiredMessage).toBe('Session paused due to inactivity')
     const pausedClose = reduceSessionMachine(paused, { type: 'WS_CLOSED', epoch: 1 })
     expect(pausedClose.state.phase).toBe('paused')
+    expect(pausedClose.state.sessionExpiredMessage).toBe('Session paused due to inactivity')
+
+    const reconnectingFromPaused = reduceSessionMachine(paused, { type: 'CONNECT_REQUESTED' }).state
+    expect(reconnectingFromPaused.sessionExpiredMessage).toBeNull()
 
     // Transient Wi-Fi / socket drop in ready sets resumeSessionId and schedules reconnect!
     const droppedReady = reduceSessionMachine(ready, { type: 'WS_CLOSED', epoch: 1 })
@@ -416,12 +420,21 @@ describe('sessionMachine.ts: transition invariants, voice floor, continuous mode
     expect(reduceSessionMachine(capturing, { type: 'PTT_PRESS' }).effects).toEqual([])
   })
 
-  it('preserves seenUiSeqKey.maxSeq across GoAway ready on the SAME sessionId, and resets on new sessionId / PERSONA_SWITCH', () => {
+  it('enforces exact-integer seq, preserves seenUiSeqKey.maxSeq across GoAway ready on the SAME sessionId, and resets on new sessionId / PERSONA_SWITCH', () => {
     const ready = connectedReadyState('sess-a')
-    const u1 = reduceSessionMachine(ready, {
+    // Fractional seq is strictly rejected without Math.trunc coercion
+    const fractional = reduceSessionMachine(ready, {
       type: 'SERVER_MESSAGE',
       epoch: 1,
       msg: { type: 'ui_state', tier: 1, state: { seq: 2.9, page: 'spending' } },
+    })
+    expect(fractional.effects.some((e) => e.type === 'APPLY_UI_STATE')).toBe(false)
+    expect(fractional.state.seenUiSeqKey.maxSeq).toBe(0)
+
+    const u1 = reduceSessionMachine(ready, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'ui_state', tier: 1, state: { seq: 2, page: 'spending' } },
     })
     expect(u1.effects).toContainEqual({
       type: 'APPLY_UI_STATE',
@@ -589,30 +602,31 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
     )
   })
 
-  it('preserves Sarah fixture vendors (BT, OVO), UK acronyms (TSB, NHS, GWR, NOW), and dynamic custom fixture tokens while lowercasing stress caps', () => {
-    expect(sanitizeAgentProse('HIGHER')).toBe('higher')
-    expect(sanitizeAgentProse('FLAGGED')).toBe('flagged')
+  it('preserves original casing for acronyms, brand names, and emphasis words across streamed turns', () => {
     expect(
       sanitizeAgentProse(
-        'Your BT broadband and OVO Energy bills plus TSB, NHS, GWR, and NOW charges were NOT FLAGGED.',
+        'Your BT broadband, OVO Energy, TSB, NHS, GWR, NOW, and UNITOM charges were NOT FLAGGED.',
       ),
     ).toBe(
-      'Your BT broadband and OVO Energy bills plus TSB, NHS, GWR, and NOW charges were not flagged.',
+      'Your BT broadband, OVO Energy, TSB, NHS, GWR, NOW, and UNITOM charges were NOT FLAGGED.',
     )
 
-    // Dynamic custom fixture vendor token preservation:
-    const customFixture = structuredClone(getFixture('sarah'))
-    customFixture.transactions.push({
-      id: 'txn-custom-kfc',
-      month_offset: 0,
-      day: 12,
-      vendor: 'KFC Bristol',
-      category: 'eating_out',
-      amount_pence: 1250,
-    })
-    expect(sanitizeAgentProse('Your KFC Bristol charge was CONFIRMED.', customFixture)).toBe(
-      'Your KFC Bristol charge was confirmed.',
-    )
+    const ready = connectedReadyState('sess-casing')
+    const streamed = step(
+      ready,
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: '<warm> Your BT bill is 4.50% AER and REALLY clear', partial: true },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'at UNITOM.', partial: false },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 1 } },
+    ).state
+    expect(streamed.turns[0]?.text).toBe('Your BT bill is 4.50% AER and REALLY clear at UNITOM.')
   })
 
   it('infers rewards_agent, delivers maps_sources in latestUiState across Tiers 1-3, and suppresses duplicate seq', () => {
@@ -883,7 +897,7 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       createInitialSessionState('chloe'),
       { type: 'CONNECT_REQUESTED' },
       { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-loc-order' } },
-      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356 },
     ).state
 
     // GoAway -> clear while connecting -> submit text -> verified same-ID resume replays revoke BEFORE text
@@ -935,7 +949,7 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       createInitialSessionState('chloe'),
       { type: 'CONNECT_REQUESTED' },
       { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-mic' } },
-      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356 },
       { type: 'PTT_PRESS' },
       { type: 'MIC_DENIED' },
     ).state
@@ -970,7 +984,7 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       createInitialSessionState('chloe'),
       { type: 'CONNECT_REQUESTED' },
       { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-ptt' } },
-      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356 },
       { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'AA==' } },
       { type: 'LOCATION_CLEARED' },
       { type: 'LOCATION_SYNC_FAILED' },
@@ -985,7 +999,7 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       createInitialSessionState('chloe'),
       { type: 'CONNECT_REQUESTED' },
       { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-1' } },
-      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356 },
     ).state
 
     // 1. session_expired wipes consent; new session never replays old coords
@@ -1039,7 +1053,7 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
     const optedInConnecting = step(
       createInitialSessionState('chloe'),
       { type: 'CONNECT_REQUESTED' },
-      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356 },
     ).state
     const onNewReady = reduceSessionMachine(optedInConnecting, {
       type: 'SERVER_MESSAGE',
@@ -1050,7 +1064,6 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       type: 'SEND_CLIENT_LOCATION',
       lat: 53.4824,
       lng: -2.2356,
-      resetOverride: true,
       grantId: 1,
     })
     expect(onNewReady.state.locationSessionId).toBe('sess-opt-in')
@@ -1059,7 +1072,7 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
     const clearedBeforeReady = step(
       createInitialSessionState('chloe'),
       { type: 'CONNECT_REQUESTED' },
-      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356 },
       { type: 'LOCATION_CLEARED' },
       { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-clean' } },
     )
@@ -1122,28 +1135,25 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
     expect(resumed.seenUiSeqKey).toEqual({ sessionId: 'sess-split', maxSeq: 1 })
   })
 
-  it('preserves resetOverride on LOCATION_SYNC_FAILED (F1), requeues suppressed text/capture cleanly (F2), bumps monotonic locationGrantId (F3), and handles continuous-mode GoAway attribution & text precedence (F5)', () => {
+  it('recovers failed location syncs (F1/F2), bumps monotonic locationGrantId (F3), fails closed on all location server errors, and handles continuous-mode GoAway & text precedence (F5)', () => {
     const ready = step(
       createInitialSessionState('chloe'),
       { type: 'CONNECT_REQUESTED' },
       { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-retry' } },
-      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356 },
     ).state
     const grantA = ready.locationGrantId
     expect(grantA).toBe(1)
 
-    // F1: Failed location send preserves resetOverride: true for the retry on same-ID resume
+    // F1: Failed location send marks pendingLocationSync for retry with the same grantId
     const syncFailed = reduceSessionMachine(ready, {
       type: 'LOCATION_SYNC_FAILED',
-      resetOverride: true,
     }).state
     expect(syncFailed.pendingLocationSync).toBe(true)
-    expect(syncFailed.pendingLocationResetOverride).toBe(true)
 
     // F2: Suppressed text during ready requeues pendingPostConnect and schedules same-ID reconnect without leaving thinking stuck
     const suppressedText = reduceSessionMachine(syncFailed, {
       type: 'LOCATION_SYNC_FAILED',
-      resetOverride: true,
       suppressedAction: { kind: 'text', text: 'Offers near me?' },
     })
     expect(suppressedText.state.phase).toBe('connecting')
@@ -1164,12 +1174,148 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       type: 'SEND_CLIENT_LOCATION',
       lat: 53.4824,
       lng: -2.2356,
-      resetOverride: true,
       grantId: 1,
     })
     expect(onRecoveredReady.effects[1]).toEqual({
       type: 'SEND_CLIENT_TEXT',
       text: 'Offers near me?',
+    })
+
+    // Proxy location rejection on any location field fails closed on local consent + browser UI state,
+    // emits an idempotent null-pair clear, and retains `'revoked'` for same-ID resume without ending turns.
+    for (const locField of ['location', 'lat', 'lng', 'grantId'] as const) {
+      const grantedWithBrowserUi = step(
+        createInitialSessionState('chloe'),
+        { type: 'CONNECT_REQUESTED' },
+        { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: `sess-err-${locField}` } },
+        { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356 },
+        {
+          type: 'SERVER_MESSAGE',
+          epoch: 1,
+          msg: {
+            type: 'ui_state',
+            tier: 1,
+            state: {
+              seq: 1,
+              page: 'rewards',
+              rewards_location_source: 'browser',
+              rewards_location_grant_id: 1,
+              rewards_area_label: 'Shared location',
+            },
+          },
+        },
+      ).state
+      expect(grantedWithBrowserUi.latestUiState?.rewards_location_source).toBe('browser')
+      const rejected = reduceSessionMachine(grantedWithBrowserUi, {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'error', field: locField, message: `Bad ${locField}` },
+      })
+      expect(rejected.state.phase).toBe('ready')
+      expect(rejected.state.locationStatus).toBe('revoked')
+      expect(rejected.state.locationSessionId).toBe(`sess-err-${locField}`)
+      expect(rejected.state.locationCoords).toBeNull()
+      expect(rejected.state.locationGrantId).toBeNull()
+      expect(rejected.state.latestUiState).toBeNull()
+      expect(rejected.state.locationError).toBe(`Bad ${locField}`)
+      expect(rejected.effects).toEqual([{ type: 'SEND_CLIENT_LOCATION', lat: null, lng: null }])
+    }
+
+    // F2: Live location rejection during held barge-in PTT preserves capturing/mic/floor through PTT_RELEASE
+    const duringPtt = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-ptt-loc-err' } },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356 },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'AA==' } },
+      { type: 'PTT_PRESS' },
+      { type: 'MIC_CAPTURE_ACTIVE' },
+    ).state
+    expect(duringPtt.phase).toBe('capturing')
+    expect(duringPtt.hasCapturedAudioInTurn).toBe(true)
+    expect(duringPtt.userHasFloor).toBe(true)
+    const errDuringPtt = reduceSessionMachine(duringPtt, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'error', field: 'location', message: 'too many location updates' },
+    })
+    expect(errDuringPtt.state.phase).toBe('capturing')
+    expect(errDuringPtt.state.micActive).toBe(true)
+    expect(errDuringPtt.state.hasCapturedAudioInTurn).toBe(true)
+    expect(errDuringPtt.state.userHasFloor).toBe(true)
+    expect(errDuringPtt.state.locationStatus).toBe('revoked')
+    expect(errDuringPtt.effects).toEqual([{ type: 'SEND_CLIENT_LOCATION', lat: null, lng: null }])
+    const afterPttRelease = reduceSessionMachine(errDuringPtt.state, { type: 'PTT_RELEASE' })
+    expect(afterPttRelease.state.phase).toBe('thinking')
+    expect(afterPttRelease.effects.some((e) => e.type === 'FLUSH_MIC_AND_SEND_SILENCE')).toBe(true)
+    expect(afterPttRelease.effects.some((e) => e.type === 'START_THINKING_WATCHDOG')).toBe(true)
+
+    // F2: Live location rejection during thinking and agentSpeaking preserves phase/playback/watchdog
+    const duringThinking = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-think-loc-err' } },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356 },
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'Check my balance' },
+    ).state
+    const errDuringThinking = reduceSessionMachine(duringThinking, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'error', field: 'lat', message: 'invalid lat' },
+    })
+    expect(errDuringThinking.state.phase).toBe('thinking')
+    expect(errDuringThinking.effects).toEqual([{ type: 'SEND_CLIENT_LOCATION', lat: null, lng: null }])
+
+    const duringSpeaking = reduceSessionMachine(duringThinking, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'audio', data: 'AA==' },
+    }).state
+    expect(duringSpeaking.phase).toBe('agentSpeaking')
+    const errDuringSpeaking = reduceSessionMachine(duringSpeaking, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'error', field: 'grantId', message: 'invalid grantId' },
+    })
+    expect(errDuringSpeaking.state.phase).toBe('agentSpeaking')
+    expect(errDuringSpeaking.state.playerActive).toBe(true)
+    expect(errDuringSpeaking.state.playbackEpoch).toBe(duringSpeaking.playbackEpoch)
+    expect(errDuringSpeaking.effects).toEqual([{ type: 'SEND_CLIENT_LOCATION', lat: null, lng: null }])
+
+    // F3: Delayed error for rate-limited grant B arriving after newer grant C fails closed upstream
+    // immediately AND replays null-pair revocation on same-ID resume.
+    const newerGrantC = step(
+      createInitialSessionState('chloe'),
+      { type: 'CONNECT_REQUESTED' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-race-c' } },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356 }, // grant 1
+      { type: 'LOCATION_SET', lat: 53.4831, lng: -2.2361 }, // grant 2 (rate-limited on proxy)
+      { type: 'LOCATION_SET', lat: 51.5128, lng: -0.1322 }, // grant 3 (accepted after window rollover)
+    ).state
+    expect(newerGrantC.locationGrantId).toBe(3)
+    const lateErrForB = reduceSessionMachine(newerGrantC, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'error', field: 'location', message: 'too many location updates' },
+    })
+    expect(lateErrForB.state.locationStatus).toBe('revoked')
+    expect(lateErrForB.state.locationSessionId).toBe('sess-race-c')
+    expect(lateErrForB.state.locationGrantId).toBeNull()
+    expect(lateErrForB.effects).toEqual([{ type: 'SEND_CLIENT_LOCATION', lat: null, lng: null }])
+    const goAwayAfterLateErr = reduceSessionMachine(lateErrForB.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'go_away', sessionId: 'sess-race-c' },
+    }).state
+    const resumedAfterLateErr = reduceSessionMachine(goAwayAfterLateErr, {
+      type: 'SERVER_MESSAGE',
+      epoch: goAwayAfterLateErr.connectionEpoch,
+      msg: { type: 'ready', sessionId: 'sess-race-c' },
+    })
+    expect(resumedAfterLateErr.effects).toContainEqual({
+      type: 'SEND_CLIENT_LOCATION',
+      lat: null,
+      lng: null,
     })
 
     // F3: Session expiry clears locationGrantId, and a new grant with identical coords gets a fresh grant ID
@@ -1179,6 +1325,7 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       msg: { type: 'session_expired', message: 'Expired' },
     }).state
     expect(afterExpiry.locationGrantId).toBeNull()
+    expect(afterExpiry.sessionExpiredMessage).toBe('Expired')
     const freshSessionGrant = step(
       afterExpiry,
       { type: 'CONNECT_REQUESTED' },
@@ -1187,7 +1334,7 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
         epoch: afterExpiry.connectionEpoch + 1,
         msg: { type: 'ready', sessionId: 'sess-b' },
       },
-      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356 },
     ).state
     expect(freshSessionGrant.locationGrantId).toBeGreaterThan(grantA!)
 
@@ -1262,12 +1409,11 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       createInitialSessionState('chloe'),
       { type: 'CONNECT_REQUESTED' },
       { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-cap' } },
-      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356 },
     ).state
     for (let attempt = 1; attempt <= 3; attempt++) {
       const failRes = reduceSessionMachine(loopState, {
         type: 'LOCATION_SYNC_FAILED',
-        resetOverride: true,
         suppressedAction: { kind: 'text', text: 'Retry' },
       })
       expect(failRes.state.phase).toBe('connecting')
@@ -1283,7 +1429,6 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
     }
     const exhausted = reduceSessionMachine(loopState, {
       type: 'LOCATION_SYNC_FAILED',
-      resetOverride: true,
       suppressedAction: { kind: 'text', text: 'Retry' },
     })
     expect(exhausted.state.phase).toBe('error')
@@ -1307,14 +1452,13 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       createInitialSessionState('chloe'),
       { type: 'CONNECT_REQUESTED' },
       { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-grant-corr' } },
-      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356, resetOverride: true },
+      { type: 'LOCATION_SET', lat: 53.4824, lng: -2.2356 },
     )
     expect(withGrantA.state.locationGrantId).toBe(1)
     expect(withGrantA.effects.find((e) => e.type === 'SEND_CLIENT_LOCATION')).toEqual({
       type: 'SEND_CLIENT_LOCATION',
       lat: 53.4824,
       lng: -2.2356,
-      resetOverride: true,
       grantId: 1,
     })
 
@@ -1367,7 +1511,6 @@ describe('Assistant text accumulation and sanitizeAgentProse hardening', () => {
       type: 'LOCATION_SET',
       lat: 51.5128,
       lng: -0.1322,
-      resetOverride: true,
     }).state
     expect(withGrantB.locationGrantId).toBe(2)
     expect(withGrantB.latestUiState).toBeNull()

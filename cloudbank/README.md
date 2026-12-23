@@ -97,7 +97,7 @@ All `OBJECT` variables declare `{"type": "OBJECT", "required": []}` with no `pro
 | `demo_date` | `STRING` | `cloudbank/proxy` (`ClientStart.demoDate`) | `global_instruction.txt`, Controllers | Validated statement anchor date (`YYYY-MM-DD`, default `2026-11-24`). |
 | `time_of_day` | `STRING` | `cloudbank/proxy` (`ClientStart.timeOfDay`) | `route_banking_intent` | `morning`, `afternoon` (default), or `evening`. |
 | `customer_snapshot` | `OBJECT` | `cloudbank/proxy` (`shared/personas/*.json`) | Spoke controllers | Server-loaded persona fixture in integer `*_pence` and `*_bps` (skipped only on verified active session resumes). |
-| `customer_location` | `OBJECT` | `cloudbank/proxy` (`ClientLocation`) | `assist_rewards` | Optional session-scoped browser coordinates `{lat, lng, source: "browser", grant_id, clear_override_id?}` quantized to 3 decimal places (~110 m), or `{}` when revoked. |
+| `customer_location` | `OBJECT` | `cloudbank/proxy` (`ClientLocation`) | `assist_rewards` | Optional session-scoped browser coordinates `{lat, lng, source: "browser", grant_id}` quantized to 3 decimal places (~110 m), or `{}` when revoked. |
 | `target_agent` | `STRING` | All 5 controllers | `before_model_guard` | Next agent ID for silent callback transfer (`""` once consumed). |
 | `handoff_context` | `OBJECT` | `assist_everyday_banking` | `assist_savings`, `assist_mortgages` | One-shot `{from_agent, vendor, freed_monthly_pence}` preserved across Everyday Banking / Savings / Mortgages hops; explicitly cleared to `{}` on `REWARDS` pivots (alongside spoke pending flags), `Home`/`Profile` navigation, or local consumption. |
 | `ui_view_state` | `OBJECT` | All 5 controllers | `before_model_guard`, `relay.py` | Monotonic `{seq, page, ...}` screen state (including per-merchant `anomaly_by_vendor` and rewards map/itinerary fields) synchronised to React. |
@@ -105,7 +105,7 @@ All `OBJECT` variables declare `{"type": "OBJECT", "required": []}` with no `pro
 | `unclear_count` | `STRING` | All 5 controllers | All 5 controllers | Shared 2-strike counter (`"0"` / `"1"`, resets to `"0"` and clears pending flags on Strike 2 without hanging up). |
 | `everyday_state` | `OBJECT` | `assist_everyday_banking` | `assist_everyday_banking` | Tracks `pending_anomaly_vendor`, `anomaly_by_vendor`, `pending_redirect_offer` (`{vendor, monthly_pence}` or `{}`), `last_discussed_subscription`. |
 | `mortgage_state` | `OBJECT` | `assist_mortgages` | `assist_mortgages` | Tracks `pending_savings_pivot` for renter deposit-timeline follow-up turns. |
-| `rewards_state` | `OBJECT` | `assist_rewards` | `assist_rewards` | Tracks the 4-stage conversational discovery state (`stage`, `confirmed_origin_key`, `selected_categories`, `last_overview_ids`, pending intent/day/mode/categories/extend/retry slots, sticky `override_location`, and `last_cleared_override_id`). |
+| `rewards_state` | `OBJECT` | `assist_rewards` | `assist_rewards` | Tracks the 4-stage conversational discovery state (`stage`, `confirmed_origin_key`, `selected_categories`, `last_overview_ids`, pending intent/day/mode/categories/extend/retry slots, sticky `override_location`, and `last_browser_grant_id`). |
 | `pass_turn_id` / `pass_count` | `STRING` | `before_model_guard` | `before_model_guard`, Controllers | Per-invocation loop guard (`_MAX_PASSES = 8`). |
 | `call_complete` | `STRING` | All 5 controllers, callbacks | `before_model_guard`, `after_model_guard` | `""` -> `"true"` (farewell staged) -> `"released"` (`end_session` emitted). |
 | `escalation_reason` | `STRING` | Controllers, callbacks | `before_model_guard`, `after_model_guard` | Reason attached to `Part.from_end_session` (e.g. `CALL_COMPLETED`). |
@@ -114,7 +114,7 @@ All `OBJECT` variables declare `{"type": "OBJECT", "required": []}` with no `pro
 
 ```mermaid
 flowchart LR
-    Personas["shared/personas/*.json"] --> ProxySeed["proxy/src/proxy/main.py"]
+    Personas["shared/personas/*.json"] --> ProxySeed["proxy/src/proxy/config.py"]
     Personas --> SyncShared["scripts/sync_shared.py"]
     Personas --> WebData["web/src/data/fixture.ts"]
     Schema1["shared/customer_snapshot.schema.json"] --> PyTest["tests/test_bundle_integrity.py"]

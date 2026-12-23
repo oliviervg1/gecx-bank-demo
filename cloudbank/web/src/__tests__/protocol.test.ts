@@ -3,6 +3,7 @@ import Ajv from 'ajv'
 import uiViewStateSchema from '../../../shared/ui_view_state.schema.json'
 import wsProtocolSchema from '../../../shared/ws_protocol.schema.json'
 import {
+  CLIENT_PROTOCOL_VERSION,
   MAX_AUDIO_B64_LEN,
   MAX_CLIENT_TEXT_CHARS,
   isAllowedMapsAttributionUrl,
@@ -35,8 +36,9 @@ function createProtocolValidators() {
 
 const { ajv, validateRoot, validateClient, validateServer } = createProtocolValidators()
 
-describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json', () => {
+describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json (Protocol v3)', () => {
   it('serializes all ClientMsg variants in strict conformance with ws_protocol.schema.json', () => {
+    expect(CLIENT_PROTOCOL_VERSION).toBe(3)
     const clientSamples: ClientMsg[] = [
       buildClientStart('chloe', { demoDate: '2026-11-24', timeOfDay: 'morning' }),
       buildClientStart('sarah', {
@@ -47,8 +49,7 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
       }),
       { type: 'audio', data: 'AAAA' },
       { type: 'text', text: 'Show my savings pot' },
-      { type: 'location', lat: 53.4824, lng: -2.2356 },
-      { type: 'location', lat: 53.4824, lng: -2.2356, resetOverride: true, grantId: 3 },
+      { type: 'location', lat: 53.4824, lng: -2.2356, grantId: 3 },
       { type: 'location', lat: null, lng: null },
       { type: 'stop' },
     ]
@@ -104,7 +105,7 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
     }
   })
 
-  it('parses per-vendor anomaly_by_vendor maps and enforces MAX_AUDIO_B64_LEN = 87,384 & MAX_CLIENT_TEXT_CHARS = 8,192', () => {
+  it('parses per-vendor anomaly_by_vendor maps and enforces exact-integer seq and pence bounds', () => {
     expect(MAX_AUDIO_B64_LEN).toBe(87_384)
     expect(MAX_CLIENT_TEXT_CHARS).toBe(8_192)
 
@@ -122,6 +123,29 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
       Netflix: 'unrecognised',
       PureGym: 'confirmed',
     })
+
+    // Strict exact-integer checks reject fractional and out-of-range seq & pence
+    expect(() => parseUiViewStatePayload({ seq: 1.5, page: 'home' })).toThrow(/invalid seq/)
+    expect(() => parseUiViewStatePayload({ seq: 0, page: 'home' })).toThrow(/out-of-range seq/)
+    expect(() => parseUiViewStatePayload({ seq: 1_000_001, page: 'home' })).toThrow(
+      /out-of-range seq/,
+    )
+    expect(() =>
+      parseUiViewStatePayload({ seq: 1, page: 'savings', extra_monthly_pence: 25.5 }),
+    ).toThrow(/extra_monthly_pence/)
+    expect(() =>
+      parseUiViewStatePayload({ seq: 1, page: 'savings', custom_target_pence: -1 }),
+    ).toThrow(/custom_target_pence/)
+    expect(() =>
+      parseUiViewStatePayload({
+        seq: 1,
+        page: 'mortgage',
+        monthly_overpayment_pence: 1_000_000_001,
+      }),
+    ).toThrow(/monthly_overpayment_pence/)
+    expect(() =>
+      parseUiViewStatePayload({ seq: 1, page: 'mortgage', lump_sum_overpayment_pence: 99.9 }),
+    ).toThrow(/lump_sum_overpayment_pence/)
 
     expect(wsProtocolSchema.definitions.ClientAudio.properties.data.maxLength).toBe(87_384)
     expect(wsProtocolSchema.definitions.ui_view_state).toEqual({
@@ -167,7 +191,7 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
     ).toThrow(/8192/)
   })
 
-  it('rejects removed client_function, malformed frames, and hostile ui_state properties', () => {
+  it('rejects removed client_function, malformed frames, legacy rewards_category, and hostile ui_state properties', () => {
     expect(() =>
       parseServerMsg(JSON.stringify({ type: 'client_function', id: '1', name: 'x', args: {} })),
     ).toThrow(/unknown server message/i)
@@ -196,10 +220,13 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
         }),
       ),
     ).toThrow(/unexpected property/)
+    expect(() =>
+      parseUiViewStatePayload({ seq: 8, page: 'rewards', rewards_category: 'food_and_drink' }),
+    ).toThrow(/unexpected property rewards_category/)
     expect(() => parseServerMsg(JSON.stringify({ type: 'go_away' }))).toThrow(/go_away frame/)
   })
 
-  it('omits null/undefined sessionId and variables on start serialization, and includes sessionId + lastUiSeq on resume', () => {
+  it('omits null/undefined sessionId and variables on start serialization, and emits clientVersion 3 on fresh and resumed start', () => {
     const fresh = JSON.parse(
       serializeClientMsg(
         buildClientStart('chloe', {
@@ -214,7 +241,7 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
       persona: 'chloe',
       timeOfDay: 'morning',
       demoDate: '2026-11-24',
-      clientVersion: 2,
+      clientVersion: 3,
     })
     expect(fresh).not.toHaveProperty('variables')
     expect(fresh).not.toHaveProperty('sessionId')
@@ -232,15 +259,15 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
     )
     expect(resumed.sessionId).toBe('sess-goaway')
     expect(resumed.lastUiSeq).toBe(5)
-    expect(resumed.clientVersion).toBe(2)
+    expect(resumed.clientVersion).toBe(3)
   })
 
-  it('parses full rewards ui_view_state payloads, validates Maps URL allowlists, and rejects malformed ClientLocation frames', () => {
+  it('parses full v2 rewards ui_view_state payloads, validates Maps URL allowlists, and rejects malformed ClientLocation frames', () => {
     const rewardsState = parseUiViewStatePayload({
       seq: 5,
       page: 'rewards',
       rewards_view: 'itinerary',
-      rewards_category: 'all',
+      rewards_categories: ['coffee_and_bakery', 'shops'],
       rewards_city: 'Manchester',
       rewards_area_label: 'Northern Quarter, Manchester',
       rewards_location_source: 'browser',
@@ -388,29 +415,31 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
       }),
     ).toThrow(/maps_sources/)
 
-    expect(() => serializeClientMsg({ type: 'location', lat: 53.48, lng: null })).toThrow(
-      /location frame/,
-    )
-    expect(() => serializeClientMsg({ type: 'location', lat: 95, lng: 0 })).toThrow(
-      /location frame/,
-    )
+    // Protocol v3 ClientLocation validation: requires grantId on numeric coords and forbids resetOverride
     expect(() =>
-      serializeClientMsg({ type: 'location', lat: null, lng: null, grantId: 2 }),
+      serializeClientMsg({ type: 'location', lat: 53.48, lng: null } as unknown as ClientMsg),
+    ).toThrow(/location frame/)
+    expect(() =>
+      serializeClientMsg({ type: 'location', lat: 95, lng: 0, grantId: 1 }),
+    ).toThrow(/location frame/)
+    expect(() =>
+      serializeClientMsg({ type: 'location', lat: 53.48, lng: -2.23 } as unknown as ClientMsg),
+    ).toThrow(/grantId/)
+    expect(() =>
+      serializeClientMsg({
+        type: 'location',
+        lat: 53.48,
+        lng: -2.23,
+        grantId: 1,
+        resetOverride: true,
+      } as unknown as ClientMsg),
+    ).toThrow(/resetOverride/)
+    expect(() =>
+      serializeClientMsg({ type: 'location', lat: null, lng: null, grantId: 2 } as unknown as ClientMsg),
     ).toThrow(/grantId/)
     expect(() =>
       serializeClientMsg({ type: 'location', lat: 53.48, lng: -2.23, grantId: 0 }),
     ).toThrow(/grantId/)
-
-    // Legacy food_and_drink adapts to canonical rewards_categories; privacy cross-field rules reject invalid combinations
-    const adaptedFood = parseUiViewStatePayload({
-      seq: 8,
-      page: 'rewards',
-      rewards_category: 'food_and_drink',
-      rewards_location_source: 'spoken',
-      rewards_origin_coords: { lat: 53.482, lng: -2.236 },
-    })
-    expect(adaptedFood.rewards_categories).toEqual(['coffee_and_bakery', 'dining'])
-    expect(adaptedFood.rewards_origin_coords).toEqual({ lat: 53.482, lng: -2.236 })
 
     expect(() =>
       parseUiViewStatePayload({

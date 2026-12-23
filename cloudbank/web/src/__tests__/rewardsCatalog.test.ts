@@ -2,8 +2,6 @@ import { describe, it, expect } from 'vitest'
 import {
   REWARDS_CATALOG,
   buildGoogleMapsDirectionsUrl,
-  buildManualItinerary,
-  buildManualItineraryPlan,
   decodeGooglePolyline,
   estimateCombinedSavingsPence,
   findCitySlug,
@@ -15,13 +13,16 @@ import {
   getAvailableCategoriesForCity,
   getDefaultCitySlugForPersona,
   getMerchantsForCity,
+  getOpenMerchantsForCity,
   getTodayRewardsDayKey,
+  merchantSavingPence,
   quantizeCoord3dp,
   resolveDisplayedHours,
   resolveMerchantMapsLink,
-  selectItineraryPlan,
-  validateRewardsMerchantVariant,
+  type CatalogueSummaryMerchant,
+  type MerchantOfferFields,
   type RewardsCatalog,
+  type RewardsCatalogMode,
   type RewardsMerchant,
 } from '../data/rewardsCatalog'
 
@@ -86,100 +87,227 @@ const PILOT_CATALOG: RewardsCatalog = {
   ],
 }
 
+const SAVING_AND_BADGE_CASES: Array<{
+  id: string
+  merchant: MerchantOfferFields
+  expected_saving_pence: number
+  expected_badge: string
+}> = [
+  {
+    id: 'percentage_off_whole_penny',
+    merchant: {
+      reward_type: 'percentage_off',
+      discount_pct: 15,
+      typical_spend_pence: 2400,
+      offer_title: 'design books and prints',
+    },
+    expected_saving_pence: 360,
+    expected_badge: '15% off',
+  },
+  {
+    id: 'percentage_off_half_penny_rounds_up',
+    merchant: {
+      reward_type: 'percentage_off',
+      discount_pct: 15,
+      typical_spend_pence: 1350,
+      offer_title: 'hand-tied flowers',
+    },
+    expected_saving_pence: 203,
+    expected_badge: '15% off',
+  },
+  {
+    id: 'percentage_off_omitted_type_defaults',
+    merchant: {
+      discount_pct: 10,
+      typical_spend_pence: 1275,
+      offer_title: 'deli items',
+    },
+    expected_saving_pence: 128,
+    expected_badge: '10% off',
+  },
+  {
+    id: 'cashback_half_penny_rounds_up',
+    merchant: {
+      reward_type: 'cashback',
+      discount_pct: 15,
+      typical_spend_pence: 2150,
+      offer_title: 'reformer pilates sessions',
+    },
+    expected_saving_pence: 323,
+    expected_badge: '15% cashback',
+  },
+  {
+    id: 'fixed_off_with_min_spend',
+    merchant: {
+      reward_type: 'fixed_off',
+      discount_pence: 500,
+      min_spend_pence: 2500,
+      typical_spend_pence: 2800,
+      offer_title: 'sharing boards and lunch',
+    },
+    expected_saving_pence: 500,
+    expected_badge: '£5 off £25+',
+  },
+  {
+    id: 'fixed_off_without_min_spend',
+    merchant: {
+      reward_type: 'fixed_off',
+      discount_pence: 350,
+      typical_spend_pence: 1800,
+      offer_title: 'street food stalls',
+    },
+    expected_saving_pence: 350,
+    expected_badge: '£3.50 off',
+  },
+  {
+    id: 'free_perk_saving_and_badge',
+    merchant: {
+      reward_type: 'free_perk',
+      reward_badge: 'Free doughnut',
+      estimated_saving_pence: 420,
+      typical_spend_pence: 1200,
+      offer_title: 'with any speciality coffee',
+    },
+    expected_saving_pence: 420,
+    expected_badge: 'Free doughnut',
+  },
+  {
+    id: 'two_for_one_saving_and_badge',
+    merchant: {
+      reward_type: 'two_for_one',
+      estimated_saving_pence: 1200,
+      typical_spend_pence: 2400,
+      offer_title: 'independent cinema tickets',
+    },
+    expected_saving_pence: 1200,
+    expected_badge: '2-for-1',
+  },
+]
+
+const CATALOGUE_SUMMARY_CASES: Array<{
+  id: string
+  catalog_mode: RewardsCatalogMode
+  merchants: CatalogueSummaryMerchant[]
+  expected_header: string
+}> = [
+  {
+    id: 'only_percentage_single_demo',
+    catalog_mode: 'sample_demo',
+    merchants: [{ reward_type: 'percentage_off', discount_pct: 10 }],
+    expected_header: '10% local rewards',
+  },
+  {
+    id: 'only_percentage_range_pilot',
+    catalog_mode: 'partner_pilot',
+    merchants: [
+      { reward_type: 'percentage_off', discount_pct: 15 },
+      { reward_type: 'percentage_off', discount_pct: 20 },
+    ],
+    expected_header: '15%–20% partner offers',
+  },
+  {
+    id: 'only_cashback_single_pilot',
+    catalog_mode: 'partner_pilot',
+    merchants: [{ reward_type: 'cashback', discount_pct: 15 }],
+    expected_header: '15% cashback offers',
+  },
+  {
+    id: 'only_cashback_range_demo',
+    catalog_mode: 'sample_demo',
+    merchants: [
+      { reward_type: 'cashback', discount_pct: 10 },
+      { reward_type: 'cashback', discount_pct: 15 },
+    ],
+    expected_header: '10%–15% cashback rewards',
+  },
+  {
+    id: 'mixed_discount_and_perks_no_cashback',
+    catalog_mode: 'sample_demo',
+    merchants: [
+      { reward_type: 'percentage_off', discount_pct: 15 },
+      { reward_type: 'fixed_off', discount_pence: 500 },
+    ],
+    expected_header: 'Up to 15% off & local perks',
+  },
+  {
+    id: 'mixed_discount_cashback_and_perks_keeps_discount_cap_separate',
+    catalog_mode: 'sample_demo',
+    merchants: [
+      { reward_type: 'percentage_off', discount_pct: 15 },
+      { reward_type: 'cashback', discount_pct: 25 },
+      { reward_type: 'free_perk', reward_badge: 'Free pastry' },
+    ],
+    expected_header: 'Up to 15% off, cashback & perks',
+  },
+  {
+    id: 'cashback_and_perks_without_discount',
+    catalog_mode: 'partner_pilot',
+    merchants: [
+      { reward_type: 'cashback', discount_pct: 15 },
+      { reward_type: 'two_for_one', estimated_saving_pence: 1200 },
+    ],
+    expected_header: 'Up to 15% cashback & local perks',
+  },
+  {
+    id: 'non_percentage_only_demo',
+    catalog_mode: 'sample_demo',
+    merchants: [
+      { reward_type: 'fixed_off', discount_pence: 400 },
+      { reward_type: 'free_perk', reward_badge: 'Free coffee' },
+    ],
+    expected_header: 'Local rewards & perks',
+  },
+  {
+    id: 'non_percentage_only_pilot',
+    catalog_mode: 'partner_pilot',
+    merchants: [
+      { reward_type: 'fixed_off', discount_pence: 400 },
+      { reward_type: 'two_for_one', estimated_saving_pence: 1000 },
+    ],
+    expected_header: 'Local partner perks & savings',
+  },
+]
+
+const COORD_3DP_VECTORS = [
+  { id: 'positive_even_half_tie', raw: 53.4805, expected_float: 53.481, expected_str: '53.481' },
+  { id: 'positive_odd_half_tie', raw: 53.4815, expected_float: 53.482, expected_str: '53.482' },
+  { id: 'negative_odd_half_tie', raw: -2.0035, expected_float: -2.004, expected_str: '-2.004' },
+  { id: 'negative_even_half_tie', raw: -2.0025, expected_float: -2.003, expected_str: '-2.003' },
+  { id: 'raw_below_half_no_double_round', raw: 53.48049, expected_float: 53.48, expected_str: '53.480' },
+  { id: 'negative_near_zero_no_minus_zero', raw: -0.0004, expected_float: 0.0, expected_str: '0.000' },
+  { id: 'negative_half_near_zero', raw: -0.0005, expected_float: -0.001, expected_str: '-0.001' },
+]
+
 describe('rewardsCatalog helpers', () => {
-  it('validates all 5 disjoint reward variants, rejects invalid field combinations, and formats badges/details', () => {
-    for (const m of REWARDS_CATALOG.merchants) {
-      expect(validateRewardsMerchantVariant(m), `merchant ${m.id}`).toBeNull()
-    }
+  it.each(SAVING_AND_BADGE_CASES)('computes saving & badge for $id', (row) => {
+    expect(merchantSavingPence(row.merchant)).toBe(row.expected_saving_pence)
+    expect(formatOfferBadge(row.merchant)).toBe(row.expected_badge)
+  })
+
+  it.each(CATALOGUE_SUMMARY_CASES)('computes separated catalogue summary for $id', (row) => {
+    expect(formatOfferSummary({ catalog_mode: row.catalog_mode }, row.merchants)).toBe(
+      row.expected_header,
+    )
+  })
+
+  it.each(COORD_3DP_VECTORS)('quantizes 3dp half-up coord $id ($raw -> $expected_str)', (row) => {
+    const qVal = quantizeCoord3dp(row.raw)
+    expect(qVal).toBe(row.expected_float)
+    expect(Object.is(qVal, -0)).toBe(false)
+    expect(formatCoord3dp(row.raw)).toBe(row.expected_str)
+  })
+
+  it('loads the active catalog and computes exact integer-pence savings and summary headers', () => {
     if (REWARDS_CATALOG.catalog_mode === 'sample_demo') {
       expect(REWARDS_CATALOG.merchants.length).toBeGreaterThanOrEqual(64)
     } else {
       expect(REWARDS_CATALOG.merchants.length).toBeGreaterThanOrEqual(1)
     }
 
-    const fixedMerchant: RewardsMerchant = {
-      ...PILOT_CATALOG.merchants[0]!,
-      id: 'fixed-1',
-      reward_type: 'fixed_off',
-      discount_pct: undefined,
-      discount_pence: 500,
-      min_spend_pence: 2500,
-      typical_spend_pence: 3000,
-      offer_title: 'sharing boards',
-    }
-    expect(validateRewardsMerchantVariant(fixedMerchant)).toBeNull()
-    expect(formatOfferBadge(fixedMerchant)).toBe('£5 off £25+')
-
-    const perkMerchant: RewardsMerchant = {
-      ...PILOT_CATALOG.merchants[0]!,
-      id: 'perk-1',
-      reward_type: 'free_perk',
-      discount_pct: undefined,
-      reward_badge: 'Free doughnut',
-      estimated_saving_pence: 380,
-      typical_spend_pence: 1200,
-      offer_title: 'with any speciality coffee',
-    }
-    expect(validateRewardsMerchantVariant(perkMerchant)).toBeNull()
-    expect(formatOfferBadge(perkMerchant)).toBe('Free doughnut')
-
-    const twoForOneMerchant: RewardsMerchant = {
-      ...PILOT_CATALOG.merchants[0]!,
-      id: 'tfo-1',
-      reward_type: 'two_for_one',
-      discount_pct: undefined,
-      estimated_saving_pence: 1200,
-      typical_spend_pence: 2400,
-      offer_title: 'independent cinema tickets',
-    }
-    expect(validateRewardsMerchantVariant(twoForOneMerchant)).toBeNull()
-    expect(formatOfferBadge(twoForOneMerchant)).toBe('2-for-1')
-
-    // Disjoint / cross-field violations fail loudly
-    expect(
-      validateRewardsMerchantVariant({
-        ...fixedMerchant,
-        discount_pct: 10,
-      }),
-    ).toMatch(/forbids/)
-    expect(
-      validateRewardsMerchantVariant({
-        ...fixedMerchant,
-        min_spend_pence: 5000,
-      }),
-    ).toMatch(/min_spend_pence cannot exceed/)
-    expect(
-      validateRewardsMerchantVariant({
-        ...perkMerchant,
-        estimated_saving_pence: 5000,
-      }),
-    ).toMatch(/estimated_saving_pence/)
-    expect(
-      validateRewardsMerchantVariant({
-        ...twoForOneMerchant,
-        reward_badge: 'Extra badge',
-      }),
-    ).toMatch(/forbids/)
-  })
-
-  it('computes dynamic separated discount vs cashback offer summaries and exact integer-pence savings', () => {
     expect(formatOfferSummary(PILOT_CATALOG)).toBe('5%–15% partner offers')
     expect(formatOfferSummary(PILOT_CATALOG, [PILOT_CATALOG.merchants[0]!])).toBe(
       '5% partner offers',
     )
-
-    // Cashback-only pilot never mislabels cashback as "% off"
-    const cashbackOnly = [{ reward_type: 'cashback' as const, discount_pct: 15 }]
-    expect(formatOfferSummary(PILOT_CATALOG, cashbackOnly)).toBe('15% cashback offers')
-
-    // Mixed discount (15%) + higher cashback (25%) keeps discount cap strictly at 15%
-    const mixed = [
-      { reward_type: 'percentage_off' as const, discount_pct: 15 },
-      { reward_type: 'cashback' as const, discount_pct: 25 },
-      { reward_type: 'free_perk' as const, reward_badge: 'Free pastry' },
-    ]
-    expect(formatOfferSummary(PILOT_CATALOG, mixed)).toBe('Up to 15% off, cashback & perks')
-
     // Half-up integer pence: halfUp(1150 * 5, 100) = 58; halfUp(2133 * 15, 100) = 320 -> 378p
     expect(estimateCombinedSavingsPence(PILOT_CATALOG.merchants)).toBe(378)
 
@@ -188,7 +316,7 @@ describe('rewardsCatalog helpers', () => {
     expect(activeSummary.length).toBeGreaterThan(5)
   })
 
-  it('resolves persona default cities, city available categories, multi-category filtering, and 3dp half-up coords', () => {
+  it('resolves persona default cities, city available categories, multi-category filtering, and display formatting', () => {
     expect(getDefaultCitySlugForPersona('chloe', PILOT_CATALOG)).toBe('edinburgh')
     expect(findCitySlug('Edinburgh', PILOT_CATALOG)).toBe('edinburgh')
     expect(findCitySlug('Unknown City', PILOT_CATALOG)).toBe('')
@@ -201,17 +329,6 @@ describe('rewardsCatalog helpers', () => {
       getMerchantsForCity('edinburgh', ['coffee_and_bakery', 'shops'], PILOT_CATALOG),
     ).toHaveLength(2)
 
-    const itinerary = buildManualItinerary('edinburgh', [], PILOT_CATALOG)
-    expect(itinerary.map((m) => m.id)).toEqual(['edinburgh-coffee', 'edinburgh-books'])
-    expect(buildManualItinerary('edinburgh', ['shops'], PILOT_CATALOG).map((m) => m.id)).toEqual([
-      'edinburgh-books',
-    ])
-
-    expect(formatCoord3dp(53.4805)).toBe('53.481')
-    expect(quantizeCoord3dp(-2.0035)).toBe(-2.004)
-    expect(Object.is(quantizeCoord3dp(-0.0004), -0)).toBe(false)
-    expect(formatCoord3dp(-0.0004)).toBe('0.000')
-
     expect(formatUkDistance(120)).toBe('120 m')
     expect(formatUkDistance(644)).toBe('0.4 mi')
     expect(formatUkDistance(644, true)).toBe('~0.4 mi')
@@ -222,6 +339,87 @@ describe('rewardsCatalog helpers', () => {
     expect(dirUrl).toBe(
       'https://www.google.com/maps/dir/?api=1&destination=55.948600%2C-3.193200&travelmode=walking',
     )
+  })
+
+  it('orders open merchants by itinerary_slot and excludes closed venues for the requested day', () => {
+    const yorkCatalog: RewardsCatalog = {
+      catalog_mode: 'partner_pilot',
+      cities: {
+        york: {
+          display_name: 'York',
+          area_label: 'Shambles, York',
+          center_lat: 53.9591,
+          center_lng: -1.0815,
+          default_for_personas: ['chloe'],
+        },
+      },
+      merchants: [
+        {
+          ...PILOT_CATALOG.merchants[1]!,
+          id: 'york-afternoon',
+          city: 'york',
+          category: 'activities',
+          itinerary_slot: 'afternoon',
+        },
+        {
+          ...PILOT_CATALOG.merchants[1]!,
+          id: 'york-late-closed',
+          city: 'york',
+          category: 'florists',
+          itinerary_slot: 'late_morning',
+          fallback_hours_by_day: { weekday: '09:00-17:00', saturday: 'Closed', sunday: 'Closed' },
+        },
+        {
+          ...PILOT_CATALOG.merchants[0]!,
+          id: 'york-lunch',
+          city: 'york',
+          category: 'dining',
+          itinerary_slot: 'lunch',
+        },
+        {
+          ...PILOT_CATALOG.merchants[1]!,
+          id: 'york-late-open',
+          city: 'york',
+          category: 'shops',
+          itinerary_slot: 'late_morning',
+        },
+        {
+          ...PILOT_CATALOG.merchants[0]!,
+          id: 'york-morning-a',
+          city: 'york',
+          category: 'coffee_and_bakery',
+          itinerary_slot: 'morning',
+        },
+        {
+          ...PILOT_CATALOG.merchants[0]!,
+          id: 'york-morning-b',
+          city: 'york',
+          category: 'coffee_and_bakery',
+          itinerary_slot: 'morning',
+        },
+      ],
+    }
+
+    const saturdayOpen = getOpenMerchantsForCity('york', [], yorkCatalog, 'saturday')
+    expect(saturdayOpen.map((m) => m.id)).toEqual([
+      'york-morning-a',
+      'york-morning-b',
+      'york-late-open',
+      'york-lunch',
+      'york-afternoon',
+    ])
+    expect(getOpenMerchantsForCity('york', ['shops'], yorkCatalog, 'saturday').map((m) => m.id)).toEqual([
+      'york-late-open',
+    ])
+
+    // All-closed day returns empty array
+    const allClosed: RewardsMerchant[] = yorkCatalog.merchants.map((m) => ({
+      ...m,
+      fallback_hours_by_day: { weekday: '09:00-17:00', saturday: 'Closed', sunday: 'Closed' },
+    }))
+    expect(
+      getOpenMerchantsForCity('york', [], { ...yorkCatalog, merchants: allClosed }, 'sunday'),
+    ).toEqual([])
   })
 
   it('decodes Google encoded polylines accurately and rejects malformed or oversized inputs', () => {
@@ -240,227 +438,11 @@ describe('rewardsCatalog helpers', () => {
   })
 
   it('maps Europe/London dates to weekday, saturday, and sunday day keys cleanly including BST midnight boundaries', () => {
-    // 2026-12-21 is Monday, 2026-12-26 is Saturday, 2026-12-27 is Sunday in Europe/London (GMT)
     expect(getTodayRewardsDayKey(new Date('2026-12-21T12:00:00Z'))).toBe('weekday')
     expect(getTodayRewardsDayKey(new Date('2026-12-26T12:00:00Z'))).toBe('saturday')
     expect(getTodayRewardsDayKey(new Date('2026-12-27T12:00:00Z'))).toBe('sunday')
-    // Summer BST (UTC+1): Friday 23:30 UTC -> Saturday 00:30 London; Sunday 23:30 UTC -> Monday 00:30 London
     expect(getTodayRewardsDayKey(new Date('2026-06-26T23:30:00Z'))).toBe('saturday')
     expect(getTodayRewardsDayKey(new Date('2026-06-28T23:30:00Z'))).toBe('weekday')
-  })
-
-  it('builds 4-slot manual itineraries without skipping lunch and excludes closed venues for the requested day', () => {
-    const fourSlotCatalog: RewardsCatalog = {
-      catalog_mode: 'sample_demo',
-      cities: {
-        york: {
-          display_name: 'York',
-          area_label: 'Shambles, York',
-          center_lat: 53.9591,
-          center_lng: -1.0815,
-          default_for_personas: ['chloe'],
-        },
-      },
-      merchants: [
-        {
-          ...PILOT_CATALOG.merchants[0]!,
-          id: 'york-morning-cafe',
-          city: 'york',
-          category: 'coffee_and_bakery',
-          itinerary_slot: 'morning',
-        },
-        {
-          ...PILOT_CATALOG.merchants[1]!,
-          id: 'york-late-closed',
-          city: 'york',
-          category: 'florists',
-          itinerary_slot: 'late_morning',
-          fallback_hours_by_day: { weekday: '09:00-17:00', saturday: 'Closed', sunday: 'Closed' },
-        },
-        {
-          ...PILOT_CATALOG.merchants[1]!,
-          id: 'york-late-open',
-          city: 'york',
-          category: 'shops',
-          itinerary_slot: 'late_morning',
-        },
-        {
-          ...PILOT_CATALOG.merchants[0]!,
-          id: 'york-lunch-bistro',
-          city: 'york',
-          category: 'dining',
-          itinerary_slot: 'lunch',
-        },
-        {
-          ...PILOT_CATALOG.merchants[1]!,
-          id: 'york-afternoon-gallery',
-          city: 'york',
-          category: 'activities',
-          itinerary_slot: 'afternoon',
-        },
-      ],
-    }
-
-    // Explicitly testing Saturday excludes the Saturday-closed florist while keeping lunch
-    const stops = buildManualItinerary('york', [], fourSlotCatalog, 'saturday')
-    expect(stops.map((s) => s.itinerary_slot)).toEqual([
-      'morning',
-      'late_morning',
-      'lunch',
-      'afternoon',
-    ])
-    expect(stops.map((s) => s.id)).not.toContain('york-late-closed')
-    expect(stops.map((s) => s.id)).toContain('york-lunch-bistro')
-
-    // Competing open stops: avoids stacking back-to-back food (picks Alpha Books over Zeta Bakery)
-    // and breaks exact equal-distance same-category ties deterministically by catalogue order.
-    const competingSlotCatalog: RewardsCatalog = {
-      catalog_mode: 'partner_pilot',
-      cities: {
-        york: fourSlotCatalog.cities.york!,
-      },
-      merchants: [
-        {
-          ...PILOT_CATALOG.merchants[0]!,
-          id: 'york-morn',
-          name: 'Morning Cup',
-          city: 'york',
-          category: 'coffee_and_bakery',
-          itinerary_slot: 'morning',
-        },
-        {
-          ...PILOT_CATALOG.merchants[0]!,
-          id: 'york-late-zeta',
-          name: 'Zeta Bakery',
-          city: 'york',
-          category: 'coffee_and_bakery',
-          itinerary_slot: 'late_morning',
-        },
-        {
-          ...PILOT_CATALOG.merchants[1]!,
-          id: 'york-late-alpha',
-          name: 'Alpha Books',
-          city: 'york',
-          category: 'shops',
-          itinerary_slot: 'late_morning',
-        },
-        {
-          ...PILOT_CATALOG.merchants[0]!,
-          id: 'york-lunch',
-          name: 'Midday Plate',
-          city: 'york',
-          category: 'dining',
-          itinerary_slot: 'lunch',
-        },
-        {
-          ...PILOT_CATALOG.merchants[1]!,
-          id: 'york-afternoon',
-          name: 'Evening Cinema',
-          city: 'york',
-          category: 'activities',
-          itinerary_slot: 'afternoon',
-        },
-      ],
-    }
-    expect(buildManualItinerary('york', [], competingSlotCatalog).map((s) => s.id)).toEqual([
-      'york-morn',
-      'york-late-alpha',
-      'york-lunch',
-      'york-afternoon',
-    ])
-
-    const equalCategoryTieCatalog: RewardsCatalog = {
-      ...competingSlotCatalog,
-      merchants: competingSlotCatalog.merchants.map((m) =>
-        m.id === 'york-late-zeta'
-          ? {
-              ...m,
-              category: 'shops' as const,
-              lat: PILOT_CATALOG.merchants[1]!.lat,
-              lng: PILOT_CATALOG.merchants[1]!.lng,
-            }
-          : m,
-      ),
-    }
-    expect(buildManualItinerary('york', [], equalCategoryTieCatalog).map((s) => s.id)).toEqual([
-      'york-morn',
-      'york-late-zeta',
-      'york-lunch',
-      'york-afternoon',
-    ])
-
-    if (REWARDS_CATALOG.catalog_mode === 'sample_demo') {
-      // Real Manchester weekday 'All' itinerary never stacks back-to-back food or schedules post-lunch wellness.
-      const mcrPlan = buildManualItineraryPlan('manchester', [], REWARDS_CATALOG)
-      expect(mcrPlan).toHaveLength(4)
-      const foodCats = new Set(['coffee_and_bakery', 'dining', 'food_markets'])
-      for (let i = 0; i < mcrPlan.length - 1; i++) {
-        expect(
-          foodCats.has(mcrPlan[i]!.merchant.category) &&
-            foodCats.has(mcrPlan[i + 1]!.merchant.category),
-        ).toBe(false)
-      }
-      const lunchIdx = mcrPlan.findIndex((p) => p.merchant.category === 'dining')
-      if (lunchIdx >= 0) {
-        expect(mcrPlan.slice(lunchIdx + 1).some((p) => p.merchant.category === 'wellness')).toBe(
-          false,
-        )
-      }
-
-      // Dining-only manual itinerary caps at 2 stops labelled Lunch and Dinner.
-      const londonDiningPlan = buildManualItineraryPlan('london', ['dining'], REWARDS_CATALOG)
-      expect(londonDiningPlan.map((p) => p.role)).toEqual(['lunch', 'dinner'])
-    }
-
-    // All-closed Saturday city returns empty list (never reintroduces closed venues)
-    const allClosedCatalog: RewardsCatalog = {
-      catalog_mode: 'partner_pilot',
-      cities: {
-        closedtown: {
-          display_name: 'Closedtown',
-          area_label: 'High Street, Closedtown',
-          center_lat: 52.0,
-          center_lng: -1.0,
-          default_for_personas: ['chloe'],
-        },
-      },
-      merchants: [
-        {
-          ...PILOT_CATALOG.merchants[0]!,
-          id: 'closed-1',
-          city: 'closedtown',
-          fallback_hours_by_day: { weekday: '09:00-17:00', saturday: 'Closed', sunday: 'Closed' },
-        },
-        {
-          ...PILOT_CATALOG.merchants[1]!,
-          id: 'closed-2',
-          city: 'closedtown',
-          fallback_hours_by_day: { weekday: '09:00-17:00', saturday: 'Closed', sunday: 'Closed' },
-        },
-        {
-          ...PILOT_CATALOG.merchants[1]!,
-          id: 'closed-3',
-          city: 'closedtown',
-          fallback_hours_by_day: { weekday: '09:00-17:00', saturday: 'Closed', sunday: 'Closed' },
-        },
-      ],
-    }
-    expect(buildManualItinerary('closedtown', [], allClosedCatalog, 'saturday')).toEqual([])
-    expect(buildManualItinerary('closedtown', [], allClosedCatalog, 'weekday')).toHaveLength(3)
-    expect(
-      selectItineraryPlan(
-        'closedtown',
-        [],
-        'saturday',
-        [],
-        allClosedCatalog.merchants,
-        true,
-        null,
-        null,
-        [],
-        2,
-      ),
-    ).toHaveLength(2)
   })
 
   it('preserves day-specific unverified hours and labels place vs directions Google Maps links accurately', () => {

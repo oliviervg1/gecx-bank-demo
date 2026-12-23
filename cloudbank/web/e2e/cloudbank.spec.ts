@@ -164,6 +164,53 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
   test('syncs Tier 1 ui_view_state, numerical screen/speech parity, live announcements, sandboxed search chips, and GoAway resume', async ({
     page,
   }) => {
+    const startFrames: Array<{
+      clientVersion?: number
+      sessionId?: string
+      lastUiSeq?: number
+    }> = []
+    const readySessionIds: string[] = []
+    const goAwaySessionIds: string[] = []
+    const uiStateFrames: Array<{ seq: number; page: string }> = []
+
+    page.on('websocket', (ws) => {
+      if (!ws.url().includes('/ws/agent')) return
+      ws.on('framesent', ({ payload }) => {
+        if (typeof payload !== 'string') return
+        try {
+          const parsed = JSON.parse(payload) as Record<string, unknown>
+          if (parsed.type === 'start') {
+            startFrames.push({
+              clientVersion:
+                typeof parsed.clientVersion === 'number' ? parsed.clientVersion : undefined,
+              sessionId: typeof parsed.sessionId === 'string' ? parsed.sessionId : undefined,
+              lastUiSeq: typeof parsed.lastUiSeq === 'number' ? parsed.lastUiSeq : undefined,
+            })
+          }
+        } catch {
+          // Ignore non-JSON frames
+        }
+      })
+      ws.on('framereceived', ({ payload }) => {
+        if (typeof payload !== 'string') return
+        try {
+          const parsed = JSON.parse(payload) as Record<string, unknown>
+          if (parsed.type === 'ready' && typeof parsed.sessionId === 'string') {
+            readySessionIds.push(parsed.sessionId)
+          } else if (parsed.type === 'go_away' && typeof parsed.sessionId === 'string') {
+            goAwaySessionIds.push(parsed.sessionId)
+          } else if (parsed.type === 'ui_state' && parsed.state && typeof parsed.state === 'object') {
+            const st = parsed.state as Record<string, unknown>
+            if (typeof st.seq === 'number' && typeof st.page === 'string') {
+              uiStateFrames.push({ seq: st.seq, page: st.page })
+            }
+          }
+        } catch {
+          // Ignore non-JSON frames
+        }
+      })
+    })
+
     await page.goto('/')
     await expect(page).toHaveTitle('Cloudbank — Home')
 
@@ -218,13 +265,20 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     const citationLink = searchBlock.getByRole('link', { name: /How to cancel Netflix/i })
     await expect(citationLink).toHaveAttribute('href', 'https://help.netflix.com/en/node/407')
 
+    // Mixed-product transition (Spending -> real assist_rewards -> Savings + GoAway -> Mortgage -> real assist_rewards -> Spending)
+    // proving a single unified monotonic seq counter across simulated banking turns, real assist_rewards, and GoAway resume.
+    await input.fill('What local rewards are available?')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await expect(page).toHaveTitle('Cloudbank — Local Rewards')
+    await expect(page.getByTestId('active-specialist-pill')).toHaveText('Local Rewards')
+
     // ServerGoAway seamless session resume preserving turns and monotonic lastUiSeq cursor.
     await input.fill('trigger goaway')
     await page.getByRole('button', { name: 'Send message' }).click()
     await expect(page.getByRole('heading', { name: 'Home Emergency Pot' })).toBeVisible()
     await expect(page).toHaveTitle('Cloudbank — Savings')
     await expect(pill).toContainText('Hold to talk')
-    await expect(page.getByTestId('turn-assistant')).toHaveCount(2)
+    await expect(page.getByTestId('turn-assistant')).toHaveCount(3)
 
     await input.fill('confirm resumed')
     await page.getByRole('button', { name: 'Send message' }).click()
@@ -234,6 +288,42 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
       'aria-selected',
       'true',
     )
+
+    // Real assist_rewards after GoAway resume advances shared seq cleanly, and a subsequent simulated Spending turn still applies!
+    await input.fill('Build a walking itinerary for restaurants in London for lunch and dinner.')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await expect(page).toHaveTitle('Cloudbank — Local Rewards')
+    await expect(page.getByTestId('rewards-itinerary-stop-role')).toHaveCount(2)
+
+    await input.fill('Give me a quick look at my spending this month.')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await expect(page).toHaveTitle('Cloudbank — Spending')
+    await expect(page.getByRole('heading', { name: 'Spending', exact: true })).toBeVisible()
+
+    // Wire-level proof: GoAway resumed the exact same sessionId with the last pre-GoAway seq,
+    // dropped the stale pre-GoAway seq on resume, and advanced monotonic seq across all 6 turns.
+    expect(startFrames).toHaveLength(2)
+    expect(readySessionIds).toHaveLength(2)
+    expect(goAwaySessionIds).toEqual([readySessionIds[0]])
+    expect(startFrames[0]).toEqual({
+      clientVersion: 3,
+      sessionId: undefined,
+      lastUiSeq: undefined,
+    })
+    expect(startFrames[1]).toEqual({
+      clientVersion: 3,
+      sessionId: readySessionIds[0],
+      lastUiSeq: 3,
+    })
+    expect(readySessionIds[1]).toBe(readySessionIds[0])
+    expect(uiStateFrames).toEqual([
+      { seq: 1, page: 'spending' },
+      { seq: 2, page: 'rewards' },
+      { seq: 3, page: 'savings' },
+      { seq: 4, page: 'mortgage' },
+      { seq: 5, page: 'rewards' },
+      { seq: 6, page: 'spending' },
+    ])
   })
 
   test('renders card-freeze Toast strictly inside viewport bounds on Profile page', async ({
@@ -482,18 +572,20 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     await expect(page.getByTestId('maps-sources-block')).toHaveCount(0)
     await expect(page.getByTestId('rewards-page-maps-sources')).toBeVisible()
     await expect(page.getByTestId('conversation-stream')).toContainText(
-      'Would you like more details on any of these offers, or shall I turn them into a walking itinerary?',
+      'Would you like details on any of these, or a walking itinerary?',
     )
     await expect(page.getByTestId('conversation-stream')).toContainText(
       /\b\d{1,2}(?::\d{2})?am to \d{1,2}(?::\d{2})?pm\b/i,
     )
     await expect(page.getByTestId('conversation-stream')).not.toContainText(/\b\d{2}:\d{2}\b/)
+    await expect(page.getByTestId('conversation-stream')).not.toContainText('Diagnosis context')
     const visibleOfferNames = await page.getByTestId('rewards-offer-name').allTextContents()
-    expect(visibleOfferNames.length).toBeGreaterThan(0)
+    expect(visibleOfferNames.length).toBeGreaterThanOrEqual(4)
     const nearbyFormatted = page.getByTestId('assistant-formatted-content').last()
-    await expect(nearbyFormatted.getByRole('listitem')).toHaveCount(visibleOfferNames.length)
-    for (const offerName of visibleOfferNames) {
-      await expect(nearbyFormatted).toContainText(offerName)
+    const nearbyBoldedVenues = await nearbyFormatted.locator('strong').allTextContents()
+    expect(nearbyBoldedVenues).toHaveLength(4)
+    for (const boldedVenue of nearbyBoldedVenues) {
+      expect(visibleOfferNames).toContain(boldedVenue)
     }
 
     const requestsBeforeItin = staticUrlRequests.length
@@ -504,28 +596,34 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
       'true',
     )
     await expect(page.getByTestId('rewards-arrival-leg')).toBeVisible()
-    await expect(page.getByTestId('rewards-weather-strip')).toContainText('Today forecast:')
+    await expect(page.getByTestId('rewards-weather-strip')).toContainText(/Today forecast:/i)
     await expect(page.getByTestId('rewards-walking-beta-notice')).toBeVisible()
     const visibleStopNames = await page.getByTestId('rewards-itinerary-stop-name').allTextContents()
-    expect(visibleStopNames).toHaveLength(3)
+    expect(visibleStopNames).toHaveLength(4)
     const visibleStopRoles = await page.getByTestId('rewards-itinerary-stop-role').allTextContents()
-    expect(visibleStopRoles.map((r) => r.trim())).toEqual(['Morning', 'Late morning', 'Afternoon'])
+    expect(visibleStopRoles.map((r) => r.trim())).toEqual([
+      'Morning',
+      'Late morning',
+      'Afternoon',
+      'Afternoon',
+    ])
     const itineraryFormatted = page.getByTestId('assistant-formatted-content').last()
-    await expect(itineraryFormatted).toContainText('for today in Manchester:')
-    await expect(itineraryFormatted.getByRole('listitem')).toHaveCount(visibleStopNames.length)
+    await expect(itineraryFormatted).toContainText('Your 4-stop Manchester walk for today:')
+    await expect(itineraryFormatted).not.toContainText('Diagnosis context')
+    const itineraryBoldedVenues = await itineraryFormatted.locator('strong').allTextContents()
     for (const stopName of visibleStopNames) {
-      await expect(itineraryFormatted).toContainText(stopName)
+      expect(itineraryBoldedVenues).toContain(stopName)
     }
 
-    // Verify intercepted POST /api/maps/static-url received 3dp origin, 3 stops, and 3 route polylines
-    // (1 arrival + 2 inter-stop legs), and SVG fallback mirrors ['arrival', 'leg', 'leg'] with chained endpoints!
+    // Verify intercepted POST /api/maps/static-url received 3dp origin, 4 stops, and 4 route polylines
+    // (1 arrival + 3 inter-stop legs), and SVG fallback mirrors ['arrival', 'leg', 'leg', 'leg'] with chained endpoints!
     const isMatchedItinReq = (r: Record<string, unknown>) =>
       r.mode === 'itinerary' &&
       r.showOriginPin === true &&
       Array.isArray(r.merchantIds) &&
-      r.merchantIds.length === 3 &&
+      r.merchantIds.length === 4 &&
       Array.isArray(r.encodedPolylines) &&
-      r.encodedPolylines.length === 3 &&
+      r.encodedPolylines.length === 4 &&
       r.encodedPolylines.every((p) => typeof p === 'string' && p.length >= 2)
     await expect
       .poll(() => staticUrlRequests.slice(requestsBeforeItin).find(isMatchedItinReq))
@@ -537,7 +635,7 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     expect(Number(reqOrigin.lng.toFixed(3))).toBe(reqOrigin.lng)
 
     const svgPolys = page.getByTestId('rewards-svg-polyline')
-    await expect(svgPolys).toHaveCount(3)
+    await expect(svgPolys).toHaveCount(4)
     const segmentMetrics = await page.evaluate(() => {
       const originEl = document.querySelector('[data-testid="rewards-svg-origin-pin"] circle')
       const origin = originEl
@@ -565,24 +663,27 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
       )
       return { origin, pins, polys }
     })
-    expect(segmentMetrics.polys.map((p) => p.role)).toEqual(['arrival', 'leg', 'leg'])
+    expect(segmentMetrics.polys.map((p) => p.role)).toEqual(['arrival', 'leg', 'leg', 'leg'])
     expect(segmentMetrics.origin).not.toBeNull()
-    expect(segmentMetrics.pins).toHaveLength(3)
-    // Arrival segment connects quantized origin pin to Stop 1; legs chain Stop 1 -> Stop 2 -> Stop 3
+    expect(segmentMetrics.pins).toHaveLength(4)
+    // Arrival segment connects quantized origin pin to Stop 1; legs chain Stop 1 -> Stop 2 -> Stop 3 -> Stop 4
     expect(Math.hypot(segmentMetrics.polys[0]!.first!.x - segmentMetrics.origin!.x, segmentMetrics.polys[0]!.first!.y - segmentMetrics.origin!.y)).toBeLessThanOrEqual(2)
     expect(Math.hypot(segmentMetrics.polys[0]!.last!.x - segmentMetrics.pins[0]!.x, segmentMetrics.polys[0]!.last!.y - segmentMetrics.pins[0]!.y)).toBeLessThanOrEqual(2)
     expect(Math.hypot(segmentMetrics.polys[1]!.first!.x - segmentMetrics.pins[0]!.x, segmentMetrics.polys[1]!.first!.y - segmentMetrics.pins[0]!.y)).toBeLessThanOrEqual(2)
     expect(Math.hypot(segmentMetrics.polys[1]!.last!.x - segmentMetrics.pins[1]!.x, segmentMetrics.polys[1]!.last!.y - segmentMetrics.pins[1]!.y)).toBeLessThanOrEqual(2)
     expect(Math.hypot(segmentMetrics.polys[2]!.first!.x - segmentMetrics.pins[1]!.x, segmentMetrics.polys[2]!.first!.y - segmentMetrics.pins[1]!.y)).toBeLessThanOrEqual(2)
     expect(Math.hypot(segmentMetrics.polys[2]!.last!.x - segmentMetrics.pins[2]!.x, segmentMetrics.polys[2]!.last!.y - segmentMetrics.pins[2]!.y)).toBeLessThanOrEqual(2)
+    expect(Math.hypot(segmentMetrics.polys[3]!.first!.x - segmentMetrics.pins[2]!.x, segmentMetrics.polys[3]!.first!.y - segmentMetrics.pins[2]!.y)).toBeLessThanOrEqual(2)
+    expect(Math.hypot(segmentMetrics.polys[3]!.last!.x - segmentMetrics.pins[3]!.x, segmentMetrics.polys[3]!.last!.y - segmentMetrics.pins[3]!.y)).toBeLessThanOrEqual(2)
 
     await expectNoDesktopDocumentOverflow(page, 'Split Workbench - Rewards Walking Itinerary (Live)')
     await expectZeroAxeViolations(page, 'Split Workbench - Rewards Walking Itinerary (Live)')
 
-    // 1a. Additive follow-up ("What about dinner?") keeps the 3 existing stops and appends Stop 4 (Dinner)
+    // 1a. Additive follow-up ("What about dinner?") keeps existing stops and adds Stop 4 (Dinner)
     await input.fill('What about dinner?')
     await page.getByRole('button', { name: 'Send message' }).click()
     await expect(page.getByTestId('rewards-itinerary-stop-role')).toHaveCount(4)
+    await expect(page.getByTestId('rewards-itinerary-stop-role').last()).toHaveText('Dinner')
     const afterDinnerRoles = await page.getByTestId('rewards-itinerary-stop-role').allTextContents()
     expect(afterDinnerRoles.map((r) => r.trim())).toEqual([
       'Morning',
@@ -591,9 +692,9 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
       'Dinner',
     ])
     const afterDinnerNames = await page.getByTestId('rewards-itinerary-stop-name').allTextContents()
-    for (const stopName of visibleStopNames) {
-      expect(afterDinnerNames).toContain(stopName)
-    }
+    expect(afterDinnerNames).toContain(visibleStopNames[0]!)
+    expect(afterDinnerNames).toContain(visibleStopNames[1]!)
+    expect(afterDinnerNames).toContain(visibleStopNames[3]!)
     await expect(page.getByTestId('rewards-svg-polyline')).toHaveCount(4)
 
     // 1b. Meal-part itinerary briefing ("lunch and dinner" in London Restaurants) -> Lunch + Dinner roles + upsell

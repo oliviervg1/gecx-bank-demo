@@ -452,7 +452,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       expect(getCurrentPosition).not.toHaveBeenCalled()
       expect(screen.getByTestId('loc-status').textContent).toBe('unchanged')
 
-      // 2. Explicit click sends location with resetOverride: true
+      // 2. Explicit click sends location with monotonic grantId (no resetOverride)
       act(() => {
         fireEvent.click(screen.getByText('use-location'))
       })
@@ -467,11 +467,10 @@ describe('AgentProvider (sessionMachine integration)', () => {
         type: 'location',
         lat: 53.4824,
         lng: -2.2356,
-        resetOverride: true,
         grantId: 1,
       })
 
-      // 3. GoAway verified resume replays location with resetOverride: false before queued text!
+      // 3. GoAway verified resume replays the exact same grantId before queued text!
       act(() => {
         spy.instances[0]!.deliver({ type: 'go_away', sessionId: 'sess-geo' })
       })
@@ -488,7 +487,6 @@ describe('AgentProvider (sessionMachine integration)', () => {
         type: 'location',
         lat: 53.4824,
         lng: -2.2356,
-        resetOverride: false,
         grantId: 1,
       })
       expect(resumedFrames[2]).toEqual({ type: 'text', text: 'Ping' })
@@ -948,7 +946,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
     }
   })
 
-  it('preserves resetOverride on CLOSING initial set (F1), recovers suppressed text and capture on failed ready send (F2), and invalidates browser-live panel & grantId on expiry (F3)', () => {
+  it('preserves grantId on CLOSING initial set (F1), recovers suppressed text and capture on failed ready send (F2), invalidates on expiry & proxy location errors (F3)', () => {
     vi.useFakeTimers()
     const spy = installWebSocketSpy()
     const origGeo = navigator.geolocation
@@ -967,7 +965,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
         spy.instances[0]!.deliver({ type: 'ready', sessionId: 'sess-r3' })
       })
 
-      // F1: Socket is CLOSING during explicit initial set -> resetOverride: true MUST survive to same-ID resume before text!
+      // F1: Socket is CLOSING during explicit initial set -> grantId MUST survive to same-ID resume before text!
       spy.instances[0]!.setReadyState(2)
       act(() => {
         fireEvent.click(screen.getByText('use-location'))
@@ -981,7 +979,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       expect(screen.getByTestId('loc-grant-id').textContent).toBe('1')
 
       // F2: Submitting text while ready and send fails on pending location MUST NOT lose the message;
-      // it transitions cleanly to connecting, schedules reconnect, and sends location(resetOverride:true) THEN text!
+      // it transitions cleanly to connecting, schedules reconnect, and sends location(grantId:1) THEN text!
       act(() => {
         fireEvent.click(screen.getByText('send-text'))
       })
@@ -998,7 +996,6 @@ describe('AgentProvider (sessionMachine integration)', () => {
         type: 'location',
         lat: 53.4824,
         lng: -2.2356,
-        resetOverride: true,
         grantId: 1,
       })
       expect(r1Frames[2]).toEqual({ type: 'text', text: 'Ping' })
@@ -1044,6 +1041,49 @@ describe('AgentProvider (sessionMachine integration)', () => {
           tier: 1,
           state: {
             seq: 1,
+            page: 'rewards',
+            rewards_view: 'nearby',
+            rewards_area_label: 'your shared location',
+            rewards_location_source: 'browser',
+            rewards_location_grant_id: Number(screen.getByTestId('loc-grant-id').textContent),
+            rewards_merchant_ids: ['manchester-takks'],
+          },
+        })
+      })
+      expect(screen.getByTestId('rewards-live').textContent).toBe('true')
+      // F3b: Proxy location rejection (field='location'/'lat'/'lng'/'grantId') fails closed on local grant & live rewards,
+      // retaining 'revoked' and sending an idempotent null-pair clear upstream.
+      act(() => {
+        spy.instances[2]!.deliver({
+          type: 'error',
+          field: 'location',
+          message: 'Too many location updates; please wait a moment and try again.',
+        })
+      })
+      expect(screen.getByTestId('loc-status').textContent).toBe('revoked')
+      expect(screen.getByTestId('loc-grant-id').textContent).toBe('')
+      expect(screen.getByTestId('loc-error').textContent).toMatch(/Too many location updates/i)
+      expect(screen.getByTestId('rewards-live').textContent).toBe('false')
+      expect(screen.getByTestId('rewards-area').textContent).toBe('')
+      expect(spy.instances[2]!.sent[spy.instances[2]!.sent.length - 1]).toBe(
+        JSON.stringify({ type: 'location', lat: null, lng: null }),
+      )
+
+      // Re-grant and verify session expiry also invalidates live rewards and clears grantId
+      act(() => {
+        fireEvent.click(screen.getByText('use-location'))
+      })
+      act(() => {
+        pendingCallbacks[pendingCallbacks.length - 1]?.({
+          coords: { latitude: 53.4824, longitude: -2.2356 },
+        } as GeolocationPosition)
+      })
+      act(() => {
+        spy.instances[2]!.deliver({
+          type: 'ui_state',
+          tier: 1,
+          state: {
+            seq: 2,
             page: 'rewards',
             rewards_view: 'nearby',
             rewards_area_label: 'your shared location',

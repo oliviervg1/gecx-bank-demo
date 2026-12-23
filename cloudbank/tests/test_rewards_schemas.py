@@ -273,7 +273,6 @@ def test_ui_view_state_schema_validates_rewards_payload_and_attribution_bounds(
         "seq": 4,
         "page": "rewards",
         "rewards_view": "itinerary",
-        "rewards_category": "all",
         "rewards_categories": ["coffee_and_bakery", "shops"],
         "rewards_city": "Manchester",
         "rewards_area_label": "Northern Quarter, Manchester",
@@ -379,6 +378,7 @@ def test_ui_view_state_schema_validates_rewards_payload_and_attribution_bounds(
         lambda p: p["rewards_weather"].__setitem__("is_daily_high", "yes"),
         lambda p: p.__setitem__("rewards_categories", ["shops", "shops"]),
         lambda p: p.__setitem__("rewards_categories", ["food_and_drink"]),
+        lambda p: p.__setitem__("rewards_category", "all"),
         lambda p: p.__setitem__("rewards_location_grant_id", 2),
         lambda p: p.__setitem__("rewards_location_source", "browser"),
         lambda p: p["rewards_items"]["manchester-chapter-one-books"].__setitem__(
@@ -449,13 +449,12 @@ def test_ws_protocol_schema_validates_client_location_and_revocation(
     ] @ Registry()
     validator = jsonschema.Draft7Validator(ws_schema, registry=registry)
 
-    validator.validate({"type": "start", "persona": "chloe", "clientVersion": 2})
+    validator.validate({"type": "start", "persona": "chloe", "clientVersion": 3})
     validator.validate(
         {
             "type": "location",
             "lat": 53.4824,
             "lng": -2.2356,
-            "resetOverride": True,
             "grantId": 3,
         }
     )
@@ -465,15 +464,17 @@ def test_ws_protocol_schema_validates_client_location_and_revocation(
     for invalid in (
         {"type": "start", "persona": "chloe", "clientVersion": 0},
         {"type": "start", "persona": "chloe", "clientVersion": 101},
-        {"type": "start", "persona": "chloe", "clientVersion": "2"},
+        {"type": "start", "persona": "chloe", "clientVersion": "3"},
         {"type": "location", "lat": 53.4824, "lng": None},
         {"type": "location", "lat": None, "lng": -2.2356},
+        {"type": "location", "lat": 53.4824, "lng": -2.2356},
         {"type": "location", "lat": 53.4824, "lng": -2.2356, "grantId": None},
         {"type": "location", "lat": 53.4824, "lng": -2.2356, "grantId": 0},
+        {"type": "location", "lat": 53.4824, "lng": -2.2356, "grantId": 1, "resetOverride": True},
         {"type": "location", "lat": None, "lng": None, "grantId": 3},
-        {"type": "location", "lat": 91.0, "lng": 0.0},
-        {"type": "location", "lat": 0.0, "lng": -181.0},
-        {"type": "location", "lat": 53.48, "lng": -2.23, "extra": 1},
+        {"type": "location", "lat": 91.0, "lng": 0.0, "grantId": 1},
+        {"type": "location", "lat": 0.0, "lng": -181.0, "grantId": 1},
+        {"type": "location", "lat": 53.48, "lng": -2.23, "grantId": 1, "extra": 1},
     ):
         with pytest.raises(jsonschema.ValidationError):
             validator.validate(invalid)

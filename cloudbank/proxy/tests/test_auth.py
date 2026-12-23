@@ -102,26 +102,28 @@ async def test_raises_when_refresh_leaves_token_none() -> None:
 
 def test_lifespan_warms_credentials_when_enabled_and_tolerates_missing_adc(
     monkeypatch: pytest.MonkeyPatch,
+    allow_test_hosts: None,
 ) -> None:
-    # 1. Explicit warm-up enabled: calls _tokens.get_token() during startup.
-    monkeypatch.setenv("PROXY_WARM_CREDENTIALS", "1")
+    # 1. Default (unset PROXY_WARM_CREDENTIALS) warms app.state.token_provider without PYTEST_CURRENT_TEST magic.
+    monkeypatch.delenv("PROXY_WARM_CREDENTIALS", raising=False)
     warm_mock = AsyncMock(return_value="warm-token")
-    monkeypatch.setattr(main._tokens, "get_token", warm_mock)
+    monkeypatch.setattr(main.app.state.token_provider, "get_token", warm_mock)
     with TestClient(main.app) as tc:
         assert tc.get("/health").status_code == 200
     assert warm_mock.await_count == 1
 
     # 2. Missing local ADC during startup does not crash lifespan.
+    monkeypatch.setenv("PROXY_WARM_CREDENTIALS", "1")
     failing_mock = AsyncMock(side_effect=RuntimeError("no local ADC"))
-    monkeypatch.setattr(main._tokens, "get_token", failing_mock)
+    monkeypatch.setattr(main.app.state.token_provider, "get_token", failing_mock)
     with TestClient(main.app) as tc:
         assert tc.get("/health").status_code == 200
     assert failing_mock.await_count == 1
 
-    # 3. Disabled in tests by default: skips ADC warm-up cleanly.
-    monkeypatch.delenv("PROXY_WARM_CREDENTIALS", raising=False)
+    # 3. Explicitly disabled via PROXY_WARM_CREDENTIALS=0: skips ADC warm-up cleanly.
+    monkeypatch.setenv("PROXY_WARM_CREDENTIALS", "0")
     skipped_mock = AsyncMock(return_value="unused")
-    monkeypatch.setattr(main._tokens, "get_token", skipped_mock)
+    monkeypatch.setattr(main.app.state.token_provider, "get_token", skipped_mock)
     with TestClient(main.app) as tc:
         assert tc.get("/health").status_code == 200
     assert skipped_mock.await_count == 0

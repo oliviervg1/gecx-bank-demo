@@ -1,0 +1,982 @@
+{
+  "itinerary_pool": [
+    {
+      "id": "pool-cafe-morning",
+      "city": "testville",
+      "category": "coffee_and_bakery",
+      "lat": 53.4825,
+      "lng": -2.2345,
+      "itinerary_slot": "morning",
+      "fallback_hours_by_day": {
+        "weekday": "08:00-16:00",
+        "saturday": "09:00-16:00",
+        "sunday": "09:00-15:00"
+      }
+    },
+    {
+      "id": "pool-cafe-morning-2",
+      "city": "testville",
+      "category": "coffee_and_bakery",
+      "lat": 53.4845,
+      "lng": -2.234,
+      "itinerary_slot": "morning",
+      "fallback_hours_by_day": {
+        "weekday": "07:30-18:00",
+        "saturday": "08:30-18:00",
+        "sunday": "09:00-17:00"
+      }
+    },
+    {
+      "id": "pool-deli-late-morning",
+      "city": "testville",
+      "category": "food_markets",
+      "lat": 53.4835,
+      "lng": -2.2309,
+      "itinerary_slot": "late_morning",
+      "fallback_hours_by_day": {
+        "weekday": "08:00-21:00",
+        "saturday": "08:00-21:30",
+        "sunday": "09:00-20:00"
+      }
+    },
+    {
+      "id": "pool-shop-late-morning",
+      "city": "testville",
+      "category": "shops",
+      "lat": 53.4829,
+      "lng": -2.2339,
+      "itinerary_slot": "late_morning",
+      "fallback_hours_by_day": {
+        "weekday": "10:00-18:00",
+        "saturday": "10:00-18:00",
+        "sunday": "11:00-17:00"
+      }
+    },
+    {
+      "id": "pool-shop-records",
+      "city": "testville",
+      "category": "shops",
+      "lat": 53.4829,
+      "lng": -2.2357,
+      "itinerary_slot": "late_morning",
+      "fallback_hours_by_day": {
+        "weekday": "10:00-18:00",
+        "saturday": "10:00-18:00",
+        "sunday": "11:00-17:00"
+      }
+    },
+    {
+      "id": "pool-florist-sun-closed",
+      "city": "testville",
+      "category": "florists",
+      "lat": 53.4835,
+      "lng": -2.2367,
+      "itinerary_slot": "late_morning",
+      "fallback_hours_by_day": {
+        "weekday": "09:30-17:30",
+        "saturday": "10:00-17:00",
+        "sunday": "closed"
+      }
+    },
+    {
+      "id": "pool-florist-sun-open",
+      "city": "testville",
+      "category": "florists",
+      "lat": 53.4834,
+      "lng": -2.2341,
+      "itinerary_slot": "late_morning",
+      "fallback_hours_by_day": {
+        "weekday": "09:30-17:30",
+        "saturday": "10:00-17:00",
+        "sunday": "10:30-16:00"
+      }
+    },
+    {
+      "id": "pool-dining-lunch",
+      "city": "testville",
+      "category": "dining",
+      "lat": 53.4829,
+      "lng": -2.2357,
+      "itinerary_slot": "lunch",
+      "fallback_hours_by_day": {
+        "weekday": "09:00-22:00",
+        "saturday": "09:00-22:30",
+        "sunday": "12:00-16:00"
+      }
+    },
+    {
+      "id": "pool-dining-dinner",
+      "city": "testville",
+      "category": "dining",
+      "lat": 53.4834,
+      "lng": -2.2354,
+      "itinerary_slot": "lunch",
+      "fallback_hours_by_day": {
+        "weekday": "12:00-15:00, 17:00-22:30",
+        "saturday": "12:00-22:30",
+        "sunday": "12:00-21:30"
+      }
+    },
+    {
+      "id": "pool-dining-far",
+      "city": "testville",
+      "category": "dining",
+      "lat": 53.489,
+      "lng": -2.225,
+      "itinerary_slot": "lunch",
+      "fallback_hours_by_day": {
+        "weekday": "12:00-22:00",
+        "saturday": "12:00-22:00",
+        "sunday": "12:00-21:00"
+      }
+    },
+    {
+      "id": "pool-wellness-afternoon",
+      "city": "testville",
+      "category": "wellness",
+      "lat": 53.4841,
+      "lng": -2.2302,
+      "itinerary_slot": "afternoon",
+      "fallback_hours_by_day": {
+        "weekday": "07:00-20:00",
+        "saturday": "08:00-17:00",
+        "sunday": "09:00-16:00"
+      }
+    },
+    {
+      "id": "pool-activity-near",
+      "city": "testville",
+      "category": "activities",
+      "lat": 53.4841,
+      "lng": -2.2358,
+      "itinerary_slot": "afternoon",
+      "fallback_hours_by_day": {
+        "weekday": "10:00-18:00",
+        "saturday": "10:00-18:00",
+        "sunday": "11:00-17:00"
+      }
+    },
+    {
+      "id": "pool-activity-far",
+      "city": "testville",
+      "category": "activities",
+      "lat": 53.4729,
+      "lng": -2.2466,
+      "itinerary_slot": "afternoon",
+      "fallback_hours_by_day": {
+        "weekday": "11:00-22:00",
+        "saturday": "11:00-22:00",
+        "sunday": "11:00-21:00"
+      }
+    },
+    {
+      "id": "sparse-cafe-morning",
+      "city": "sparseville",
+      "category": "coffee_and_bakery",
+      "lat": 53.4825,
+      "lng": -2.2345,
+      "itinerary_slot": "morning",
+      "fallback_hours_by_day": {
+        "weekday": "08:00-16:00",
+        "saturday": "08:30-16:00",
+        "sunday": "09:00-15:00"
+      }
+    },
+    {
+      "id": "sparse-dining-lunch",
+      "city": "sparseville",
+      "category": "dining",
+      "lat": 53.4829,
+      "lng": -2.2357,
+      "itinerary_slot": "lunch",
+      "fallback_hours_by_day": {
+        "weekday": "11:00-21:00",
+        "saturday": "11:00-21:00",
+        "sunday": "12:00-16:00"
+      }
+    },
+    {
+      "id": "sparse-dining-dinner",
+      "city": "sparseville",
+      "category": "dining",
+      "lat": 53.4834,
+      "lng": -2.2354,
+      "itinerary_slot": "lunch",
+      "fallback_hours_by_day": {
+        "weekday": "12:00-15:00, 17:00-22:30",
+        "saturday": "12:00-22:30",
+        "sunday": "12:00-21:30"
+      }
+    },
+    {
+      "id": "onefood-koya",
+      "city": "onefoodville",
+      "category": "dining",
+      "lat": 51.5136,
+      "lng": -0.1317,
+      "itinerary_slot": "lunch",
+      "fallback_hours_by_day": {
+        "weekday": "12:00-22:30",
+        "saturday": "12:00-22:30",
+        "sunday": "12:00-21:30"
+      }
+    },
+    {
+      "id": "onefood-cinema",
+      "city": "onefoodville",
+      "category": "activities",
+      "lat": 51.5115,
+      "lng": -0.1302,
+      "itinerary_slot": "afternoon",
+      "fallback_hours_by_day": {
+        "weekday": "12:00-23:00",
+        "saturday": "11:30-23:00",
+        "sunday": "11:30-22:30"
+      }
+    },
+    {
+      "id": "onefood-gallery",
+      "city": "onefoodville",
+      "category": "activities",
+      "lat": 51.5149,
+      "lng": -0.139,
+      "itinerary_slot": "afternoon",
+      "fallback_hours_by_day": {
+        "weekday": "10:00-18:00",
+        "saturday": "10:00-18:00",
+        "sunday": "11:00-18:00"
+      }
+    },
+    {
+      "id": "daytime-lunch-1",
+      "city": "daytimeville",
+      "category": "dining",
+      "lat": 51.5136,
+      "lng": -0.1317,
+      "itinerary_slot": "lunch",
+      "fallback_hours_by_day": {
+        "weekday": "11:30-16:00",
+        "saturday": "11:30-16:00",
+        "sunday": "11:30-16:00"
+      }
+    },
+    {
+      "id": "daytime-lunch-2",
+      "city": "daytimeville",
+      "category": "dining",
+      "lat": 51.5141,
+      "lng": -0.1326,
+      "itinerary_slot": "lunch",
+      "fallback_hours_by_day": {
+        "weekday": "11:30-16:00",
+        "saturday": "11:30-16:00",
+        "sunday": "11:30-16:00"
+      }
+    },
+    {
+      "id": "daytime-lunch-3",
+      "city": "daytimeville",
+      "category": "dining",
+      "lat": 51.513,
+      "lng": -0.1396,
+      "itinerary_slot": "lunch",
+      "fallback_hours_by_day": {
+        "weekday": "11:30-16:00",
+        "saturday": "11:30-16:00",
+        "sunday": "11:30-16:00"
+      }
+    },
+    {
+      "id": "daytime-wellness",
+      "city": "daytimeville",
+      "category": "wellness",
+      "lat": 51.5137,
+      "lng": -0.1348,
+      "itinerary_slot": "afternoon",
+      "fallback_hours_by_day": {
+        "weekday": "08:00-18:00",
+        "saturday": "08:00-18:00",
+        "sunday": "09:00-17:00"
+      }
+    },
+    {
+      "id": "walk-shop-near-1",
+      "city": "walkville",
+      "category": "shops",
+      "lat": 51.5144,
+      "lng": -0.1359,
+      "itinerary_slot": "late_morning",
+      "fallback_hours_by_day": {
+        "weekday": "10:00-19:00",
+        "saturday": "10:00-19:00",
+        "sunday": "12:00-18:00"
+      }
+    },
+    {
+      "id": "walk-shop-near-2",
+      "city": "walkville",
+      "category": "shops",
+      "lat": 51.5133,
+      "lng": -0.1277,
+      "itinerary_slot": "late_morning",
+      "fallback_hours_by_day": {
+        "weekday": "10:00-18:30",
+        "saturday": "10:00-18:30",
+        "sunday": "11:30-17:30"
+      }
+    },
+    {
+      "id": "walk-shop-far-east",
+      "city": "walkville",
+      "category": "shops",
+      "lat": 51.525,
+      "lng": -0.0712,
+      "itinerary_slot": "late_morning",
+      "fallback_hours_by_day": {
+        "weekday": "10:00-18:00",
+        "saturday": "10:00-18:00",
+        "sunday": "11:00-17:00"
+      }
+    }
+  ],
+  "itinerary_selection_cases": [
+    {
+      "id": "all_categories_saturday_avoids_stacked_food_and_post_lunch_wellness",
+      "city_slug": "testville",
+      "selected_categories": [],
+      "day_key": "saturday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [],
+      "expected_ids": [
+        "pool-cafe-morning",
+        "pool-shop-records",
+        "pool-dining-lunch",
+        "pool-florist-sun-closed"
+      ],
+      "expected_roles": [
+        "morning",
+        "late_morning",
+        "lunch",
+        "afternoon"
+      ]
+    },
+    {
+      "id": "shops_and_cafes_overview_carryover_alternates_food_and_shops",
+      "city_slug": "testville",
+      "selected_categories": [
+        "shops",
+        "coffee_and_bakery"
+      ],
+      "day_key": "weekday",
+      "prioritized_ids": [
+        "pool-shop-late-morning",
+        "pool-shop-records",
+        "pool-cafe-morning-2",
+        "pool-cafe-morning"
+      ],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [],
+      "expected_ids": [
+        "pool-cafe-morning",
+        "pool-shop-late-morning",
+        "pool-cafe-morning-2",
+        "pool-shop-records"
+      ],
+      "expected_roles": [
+        "morning",
+        "late_morning",
+        "afternoon",
+        "afternoon"
+      ]
+    },
+    {
+      "id": "dining_only_caps_at_lunch_and_dinner_preferring_evening_shift",
+      "city_slug": "testville",
+      "selected_categories": [
+        "dining"
+      ],
+      "day_key": "weekday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [
+        "lunch",
+        "dinner"
+      ],
+      "expected_ids": [
+        "pool-dining-lunch",
+        "pool-dining-dinner"
+      ],
+      "expected_roles": [
+        "lunch",
+        "dinner"
+      ]
+    },
+    {
+      "id": "dining_sunday_skips_early_closing_venue_for_dinner",
+      "city_slug": "testville",
+      "selected_categories": [
+        "dining"
+      ],
+      "day_key": "sunday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [
+        "lunch",
+        "dinner"
+      ],
+      "expected_ids": [
+        "pool-dining-lunch",
+        "pool-dining-dinner"
+      ],
+      "expected_roles": [
+        "lunch",
+        "dinner"
+      ]
+    },
+    {
+      "id": "lunch_dinner_with_activities_inserts_closest_afternoon_stop",
+      "city_slug": "testville",
+      "selected_categories": [
+        "dining",
+        "activities"
+      ],
+      "day_key": "weekday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [
+        "lunch",
+        "dinner"
+      ],
+      "expected_ids": [
+        "pool-dining-lunch",
+        "pool-activity-near",
+        "pool-dining-dinner"
+      ],
+      "expected_roles": [
+        "lunch",
+        "afternoon",
+        "dinner"
+      ]
+    },
+    {
+      "id": "wellness_and_dining_schedules_wellness_before_lunch",
+      "city_slug": "testville",
+      "selected_categories": [
+        "wellness",
+        "dining"
+      ],
+      "day_key": "saturday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [],
+      "expected_ids": [
+        "pool-wellness-afternoon",
+        "pool-dining-dinner"
+      ],
+      "expected_roles": [
+        "morning",
+        "lunch"
+      ]
+    },
+    {
+      "id": "florists_strict_category_filter_no_silent_injection",
+      "city_slug": "testville",
+      "selected_categories": [
+        "florists"
+      ],
+      "day_key": "saturday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [],
+      "expected_ids": [
+        "pool-florist-sun-closed",
+        "pool-florist-sun-open"
+      ],
+      "expected_roles": [
+        "late_morning",
+        "afternoon"
+      ]
+    },
+    {
+      "id": "florists_sunday_skips_closed",
+      "city_slug": "testville",
+      "selected_categories": [
+        "florists"
+      ],
+      "day_key": "sunday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [],
+      "expected_ids": [
+        "pool-florist-sun-open"
+      ],
+      "expected_roles": [
+        "late_morning"
+      ]
+    },
+    {
+      "id": "five_day_parts_capped_drops_late_morning_preserves_dinner",
+      "city_slug": "testville",
+      "selected_categories": [],
+      "day_key": "weekday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [
+        "morning",
+        "late_morning",
+        "lunch",
+        "afternoon",
+        "dinner"
+      ],
+      "expected_ids": [
+        "pool-wellness-afternoon",
+        "pool-deli-late-morning",
+        "pool-florist-sun-open",
+        "pool-dining-dinner"
+      ],
+      "expected_roles": [
+        "morning",
+        "lunch",
+        "afternoon",
+        "dinner"
+      ]
+    },
+    {
+      "id": "explicit_morning_lunch_dinner_two_cafes_inserts_afternoon",
+      "city_slug": "testville",
+      "selected_categories": [
+        "coffee_and_bakery",
+        "dining"
+      ],
+      "day_key": "weekday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [
+        "morning",
+        "lunch",
+        "dinner"
+      ],
+      "expected_ids": [
+        "pool-cafe-morning",
+        "pool-dining-lunch",
+        "pool-cafe-morning-2",
+        "pool-dining-dinner"
+      ],
+      "expected_roles": [
+        "morning",
+        "lunch",
+        "afternoon",
+        "dinner"
+      ]
+    },
+    {
+      "id": "explicit_morning_lunch_dinner_sparse_pool_never_evicts_dinner",
+      "city_slug": "sparseville",
+      "selected_categories": [
+        "coffee_and_bakery",
+        "dining"
+      ],
+      "day_key": "weekday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [
+        "morning",
+        "lunch",
+        "dinner"
+      ],
+      "expected_ids": [
+        "sparse-cafe-morning",
+        "sparse-dining-lunch",
+        "sparse-dining-dinner"
+      ],
+      "expected_roles": [
+        "morning",
+        "lunch",
+        "dinner"
+      ]
+    },
+    {
+      "id": "explicit_dinner_only_never_assigns_non_food_cinema_as_dinner",
+      "city_slug": "testville",
+      "selected_categories": [
+        "activities"
+      ],
+      "day_key": "weekday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [
+        "dinner"
+      ],
+      "expected_ids": [],
+      "expected_roles": []
+    },
+    {
+      "id": "lunch_two_afternoon_dinner_repeated_day_parts",
+      "city_slug": "testville",
+      "selected_categories": [],
+      "day_key": "weekday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [
+        "lunch",
+        "afternoon",
+        "afternoon",
+        "dinner"
+      ],
+      "expected_ids": [
+        "pool-deli-late-morning",
+        "pool-shop-late-morning",
+        "pool-florist-sun-open",
+        "pool-dining-dinner"
+      ],
+      "expected_roles": [
+        "lunch",
+        "afternoon",
+        "afternoon",
+        "dinner"
+      ]
+    },
+    {
+      "id": "lunch_dinner_target_stops_4_fills_two_between_stops",
+      "city_slug": "testville",
+      "selected_categories": [
+        "dining",
+        "florists",
+        "activities"
+      ],
+      "day_key": "weekday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [
+        "lunch",
+        "dinner"
+      ],
+      "target_stops": 4,
+      "expected_ids": [
+        "pool-dining-lunch",
+        "pool-florist-sun-closed",
+        "pool-activity-near",
+        "pool-dining-dinner"
+      ],
+      "expected_roles": [
+        "lunch",
+        "afternoon",
+        "afternoon",
+        "dinner"
+      ]
+    },
+    {
+      "id": "lunch_dinner_target_stops_2_keeps_two_meals_without_cinema_as_lunch",
+      "city_slug": "testville",
+      "selected_categories": [
+        "dining",
+        "activities"
+      ],
+      "day_key": "weekday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [
+        "lunch",
+        "dinner"
+      ],
+      "target_stops": 2,
+      "expected_ids": [
+        "pool-dining-lunch",
+        "pool-dining-dinner"
+      ],
+      "expected_roles": [
+        "lunch",
+        "dinner"
+      ]
+    },
+    {
+      "id": "dining_only_repeated_afternoon_drops_all_unsupported_fillers",
+      "city_slug": "testville",
+      "selected_categories": [
+        "dining"
+      ],
+      "day_key": "weekday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [
+        "lunch",
+        "afternoon",
+        "afternoon",
+        "dinner"
+      ],
+      "expected_ids": [
+        "pool-dining-lunch",
+        "pool-dining-dinner"
+      ],
+      "expected_roles": [
+        "lunch",
+        "dinner"
+      ]
+    },
+    {
+      "id": "dining_wellness_repeated_afternoon_schedules_morning_wellness",
+      "city_slug": "testville",
+      "selected_categories": [
+        "dining",
+        "wellness"
+      ],
+      "day_key": "weekday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [
+        "lunch",
+        "afternoon",
+        "afternoon",
+        "dinner"
+      ],
+      "expected_ids": [
+        "pool-wellness-afternoon",
+        "pool-dining-lunch",
+        "pool-dining-dinner"
+      ],
+      "expected_roles": [
+        "morning",
+        "lunch",
+        "dinner"
+      ]
+    },
+    {
+      "id": "explicit_lunch_only_never_assigns_non_food_cinema_as_lunch",
+      "city_slug": "testville",
+      "selected_categories": [
+        "activities"
+      ],
+      "day_key": "weekday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [
+        "lunch"
+      ],
+      "expected_ids": [],
+      "expected_roles": []
+    },
+    {
+      "id": "single_food_venue_with_activities_lunch_dinner_drops_lunch",
+      "city_slug": "onefoodville",
+      "selected_categories": [
+        "dining",
+        "activities"
+      ],
+      "day_key": "weekday",
+      "prioritized_ids": [],
+      "origin_lat": 51.513,
+      "origin_lng": -0.132,
+      "day_parts": [
+        "lunch",
+        "dinner"
+      ],
+      "target_stops": 2,
+      "expected_ids": [
+        "onefood-koya"
+      ],
+      "expected_roles": [
+        "dinner"
+      ]
+    },
+    {
+      "id": "daytime_only_dining_repeated_afternoon_drops_dinner_and_fillers",
+      "city_slug": "daytimeville",
+      "selected_categories": [
+        "dining"
+      ],
+      "day_key": "weekday",
+      "prioritized_ids": [],
+      "origin_lat": 51.513,
+      "origin_lng": -0.132,
+      "day_parts": [
+        "lunch",
+        "afternoon",
+        "afternoon",
+        "dinner"
+      ],
+      "target_stops": 4,
+      "expected_ids": [
+        "daytime-lunch-1"
+      ],
+      "expected_roles": [
+        "lunch"
+      ]
+    },
+    {
+      "id": "daytime_dining_and_wellness_repeated_afternoon_moves_wellness_to_morning",
+      "city_slug": "daytimeville",
+      "selected_categories": [
+        "dining",
+        "wellness"
+      ],
+      "day_key": "weekday",
+      "prioritized_ids": [],
+      "origin_lat": 51.513,
+      "origin_lng": -0.132,
+      "day_parts": [
+        "lunch",
+        "afternoon",
+        "afternoon",
+        "dinner"
+      ],
+      "target_stops": 4,
+      "expected_ids": [
+        "daytime-wellness",
+        "daytime-lunch-2"
+      ],
+      "expected_roles": [
+        "morning",
+        "lunch"
+      ]
+    },
+    {
+      "id": "food_markets_and_cafe_lunch_afternoon_preserves_afternoon_cafe",
+      "city_slug": "testville",
+      "selected_categories": [
+        "food_markets",
+        "coffee_and_bakery"
+      ],
+      "day_key": "weekday",
+      "prioritized_ids": [],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [
+        "lunch",
+        "afternoon"
+      ],
+      "expected_ids": [
+        "pool-deli-late-morning",
+        "pool-cafe-morning-2"
+      ],
+      "expected_roles": [
+        "lunch",
+        "afternoon"
+      ]
+    },
+    {
+      "id": "onefood_dining_only_repeated_afternoon_keeps_dinner",
+      "city_slug": "onefoodville",
+      "selected_categories": [
+        "dining"
+      ],
+      "day_key": "weekday",
+      "prioritized_ids": [],
+      "origin_lat": 51.513,
+      "origin_lng": -0.132,
+      "day_parts": [
+        "lunch",
+        "afternoon",
+        "afternoon",
+        "dinner"
+      ],
+      "target_stops": 4,
+      "expected_ids": [
+        "onefood-koya"
+      ],
+      "expected_roles": [
+        "dinner"
+      ]
+    },
+    {
+      "id": "walkable_radius_excludes_far_east_venue_when_nearby_open_exist",
+      "city_slug": "walkville",
+      "selected_categories": [
+        "shops"
+      ],
+      "day_key": "weekday",
+      "prioritized_ids": [],
+      "origin_lat": 51.5152,
+      "origin_lng": -0.1419,
+      "day_parts": [],
+      "expected_ids": [
+        "walk-shop-near-1",
+        "walk-shop-near-2"
+      ],
+      "expected_roles": [
+        "late_morning",
+        "afternoon"
+      ]
+    },
+    {
+      "id": "outer_origin_clusters_around_nearest_hub_excluding_far_outlier",
+      "city_slug": "walkville",
+      "selected_categories": [
+        "shops"
+      ],
+      "day_key": "weekday",
+      "prioritized_ids": [],
+      "origin_lat": 51.4703,
+      "origin_lng": -0.1845,
+      "day_parts": [],
+      "expected_ids": [
+        "walk-shop-near-1",
+        "walk-shop-near-2"
+      ],
+      "expected_roles": [
+        "late_morning",
+        "afternoon"
+      ]
+    },
+    {
+      "id": "locked_ids_preserve_active_trip_stops_when_expanding_to_four_stops",
+      "city_slug": "testville",
+      "selected_categories": [
+        "coffee_and_bakery",
+        "dining",
+        "shops",
+        "florists"
+      ],
+      "day_key": "weekday",
+      "prioritized_ids": [
+        "pool-cafe-morning",
+        "pool-shop-late-morning",
+        "pool-dining-lunch"
+      ],
+      "locked_ids": [
+        "pool-cafe-morning",
+        "pool-shop-late-morning",
+        "pool-dining-lunch"
+      ],
+      "origin_lat": 53.4824,
+      "origin_lng": -2.2356,
+      "day_parts": [
+        "morning",
+        "late_morning",
+        "lunch",
+        "afternoon"
+      ],
+      "target_stops": 4,
+      "expected_ids": [
+        "pool-cafe-morning",
+        "pool-shop-late-morning",
+        "pool-dining-lunch",
+        "pool-florist-sun-closed"
+      ],
+      "expected_roles": [
+        "morning",
+        "late_morning",
+        "lunch",
+        "afternoon"
+      ]
+    }
+  ]
+}

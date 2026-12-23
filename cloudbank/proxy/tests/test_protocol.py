@@ -126,7 +126,7 @@ def test_every_client_msg_round_trips_and_validates_against_ws_protocol_schema()
 
     cases: list[ClientMsg] = [
         ClientStart(type="start", persona="chloe"),
-        ClientStart(type="start", persona="chloe", clientVersion=2),
+        ClientStart(type="start", persona="chloe", clientVersion=3),
         ClientStart(
             type="start",
             persona="david",
@@ -134,7 +134,7 @@ def test_every_client_msg_round_trips_and_validates_against_ws_protocol_schema()
             demoDate="2026-11-24",
             sessionId="3f1c8a2e-9b47-4d6a-8e21-5c7b0d9f4a13",
             lastUiSeq=4,
-            clientVersion=2,
+            clientVersion=3,
         ),
         ClientStart(
             type="start",
@@ -144,8 +144,8 @@ def test_every_client_msg_round_trips_and_validates_against_ws_protocol_schema()
         ),
         AudioFrame(type="audio", data=even_pcm_b64),
         ClientText(type="text", text="How much did I spend this month?"),
-        ClientLocation(type="location", lat=53.4824, lng=-2.2356),
-        ClientLocation(type="location", lat=53, lng=-2, resetOverride=True, grantId=3),
+        ClientLocation(type="location", lat=53.4824, lng=-2.2356, grantId=1),
+        ClientLocation(type="location", lat=53, lng=-2, grantId=3),
         ClientLocation(type="location", lat=None, lng=None),
         ClientStop(type="stop"),
     ]
@@ -220,7 +220,6 @@ def test_every_server_msg_round_trips_and_validates_against_ws_protocol_schema()
                     "seq": 4,
                     "page": "rewards",
                     "rewards_view": "itinerary",
-                    "rewards_category": "all",
                     "rewards_categories": ["coffee_and_bakery", "shops"],
                     "rewards_city": "Manchester",
                     "rewards_area_label": "Northern Quarter, Manchester",
@@ -284,7 +283,6 @@ def test_every_server_msg_round_trips_and_validates_against_ws_protocol_schema()
                     "seq": 4,
                     "page": "rewards",
                     "rewards_view": "itinerary",
-                    "rewards_category": "all",
                     "rewards_categories": ["coffee_and_bakery", "shops"],
                     "rewards_city": "Manchester",
                     "rewards_area_label": "Northern Quarter, Manchester",
@@ -441,23 +439,24 @@ def test_rejects_malformed_client_location_frames_without_leaking_coordinates() 
     bad_frames = [
         '{"type":"location"}',
         '{"type":"location","lat":53.482491}',
+        '{"type":"location","lat":53.482491,"lng":-2.235619}',
         '{"type":"location","lat":53.482491,"lng":null}',
         '{"type":"location","lat":null,"lng":-2.235619}',
-        '{"type":"location","lat":true,"lng":0}',
-        '{"type":"location","lat":53.482491,"lng":false}',
-        '{"type":"location","lat":"53.482491","lng":-2.235619}',
-        '{"type":"location","lat":90.001,"lng":-2.235619}',
-        '{"type":"location","lat":-90.001,"lng":-2.235619}',
-        '{"type":"location","lat":53.482491,"lng":180.001}',
-        '{"type":"location","lat":53.482491,"lng":-180.001}',
-        f'{{"type":"location","lat":{huge_int},"lng":-2.235619}}',
-        f'{{"type":"location","lat":53.482491,"lng":-{huge_int}}}',
-        '{"type":"location","lat":53.482491,"lng":-2.235619,"resetOverride":"yes"}',
+        '{"type":"location","lat":true,"lng":0,"grantId":1}',
+        '{"type":"location","lat":53.482491,"lng":false,"grantId":1}',
+        '{"type":"location","lat":"53.482491","lng":-2.235619,"grantId":1}',
+        '{"type":"location","lat":90.001,"lng":-2.235619,"grantId":1}',
+        '{"type":"location","lat":-90.001,"lng":-2.235619,"grantId":1}',
+        '{"type":"location","lat":53.482491,"lng":180.001,"grantId":1}',
+        '{"type":"location","lat":53.482491,"lng":-180.001,"grantId":1}',
+        f'{{"type":"location","lat":{huge_int},"lng":-2.235619,"grantId":1}}',
+        f'{{"type":"location","lat":53.482491,"lng":-{huge_int},"grantId":1}}',
+        '{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":1,"resetOverride":true}',
         '{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":0}',
         '{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":null}',
         '{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":true}',
         '{"type":"location","lat":null,"lng":null,"grantId":2}',
-        '{"type":"location","lat":53.482491,"lng":-2.235619,"extra":1}',
+        '{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":1,"extra":1}',
         '{"type":"location","lat":53.482491,"lng":-2.235619',  # malformed JSON with coords
     ]
     for raw in bad_frames:
@@ -471,11 +470,33 @@ def test_rejects_malformed_client_location_frames_without_leaking_coordinates() 
             assert sensitive not in str(exc)
             assert sensitive not in formatted
 
+    # Model-level ClientLocation errors (missing grantId, mixed null/numeric, unknown key,
+    # including extra keys named after other union branches like `text` or `persona`) must
+    # classify to field="location" while leaf errors preserve their specific field.
+    field_expectations = [
+        ('{"type":"location","lat":53.482491,"lng":-2.235619}', "location"),
+        ('{"type":"location","lat":53.482491,"lng":null}', "location"),
+        ('{"type":"location","lat":null,"lng":-2.235619}', "location"),
+        ('{"type":"location","lat":null,"lng":null,"grantId":2}', "location"),
+        ('{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":1,"resetOverride":true}', "location"),
+        ('{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":1,"extra":1}', "location"),
+        ('{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":1,"text":"oops"}', "location"),
+        ('{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":1,"persona":"chloe"}', "location"),
+        ('{"type":"location","lat":90.001,"lng":-2.235619,"grantId":1}', "lat"),
+        ('{"type":"location","lat":53.482491,"lng":180.001,"grantId":1}', "lng"),
+        ('{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":0}', "grantId"),
+        ('{"type":"start","persona":"chloe","clientVersion":3,"lat":1}', None),
+    ]
+    for raw_frame, expected_field in field_expectations:
+        with pytest.raises(ClientProtocolError) as field_exc:
+            parse_client_msg(raw_frame)
+        assert field_exc.value.field == expected_field, raw_frame
+
     with pytest.raises(ValueError):
-        ClientLocation(type="location", lat=float("nan"), lng=0.0)
+        ClientLocation(type="location", lat=float("nan"), lng=0.0, grantId=1)
     with pytest.raises(ValueError):
-        ClientLocation(type="location", lat=0.0, lng=float("inf"))
+        ClientLocation(type="location", lat=0.0, lng=float("inf"), grantId=1)
     with pytest.raises(ValueError):
-        ClientLocation(type="location", lat=huge_int, lng=0)
+        ClientLocation(type="location", lat=huge_int, lng=0, grantId=1)
     with pytest.raises(ValueError):
-        ClientLocation(type="location", lat=0, lng=-huge_int)
+        ClientLocation(type="location", lat=0, lng=-huge_int, grantId=1)

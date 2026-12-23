@@ -4088,11 +4088,18 @@ def _resolve_origin(
 ) -> tuple[dict[str, Any] | None, list[dict[str, str]], str]:
     """Resolve active origin: consume reset -> spoken override -> browser -> persona."""
     cust_loc = dict(context.state.get("customer_location") or {})
-    # Step 1: Consume any new browser reset token BEFORE applying current turn's spoken override.
-    clear_id = str(cust_loc.get("clear_override_id") or "").strip()
-    if clear_id and clear_id != str(rewards_st.get("last_cleared_override_id") or ""):
+    # Step 1: Consume any strictly newer monotonic browser grant_id BEFORE applying current turn's
+    # spoken override. Explicit browser grants increment grant_id (clearing prior spoken overrides);
+    # passive reconnect replays keep the same grant_id and older IDs are ignored (preserving any
+    # spoken override set after that grant).
+    browser_grant_id = _coerce_grant_id(cust_loc.get("grant_id"))
+    last_browser_grant_id = _coerce_grant_id(rewards_st.get("last_browser_grant_id"))
+    if browser_grant_id is not None and (
+        last_browser_grant_id is None or browser_grant_id > last_browser_grant_id
+    ):
         rewards_st["override_location"] = {}
-        rewards_st["last_cleared_override_id"] = clear_id
+        rewards_st["last_browser_grant_id"] = browser_grant_id
+        last_browser_grant_id = browser_grant_id
         context.state["rewards_state"] = rewards_st
 
     # Step 2: Spoken location override on this turn.
@@ -4125,14 +4132,15 @@ def _resolve_origin(
                 "",
             )
 
-    # Step 4: Opt-in browser geolocation from customer_location.
+    # Step 4: Opt-in browser geolocation from customer_location (ignoring stale grant IDs older
+    # than the stored high-water mark even when no spoken override is saved).
     browser_lat = _as_finite_coord(cust_loc.get("lat"), -90.0, 90.0)
     browser_lng = _as_finite_coord(cust_loc.get("lng"), -180.0, 180.0)
-    browser_grant_id = _coerce_grant_id(cust_loc.get("grant_id"))
     if (
         browser_lat is not None
         and browser_lng is not None
         and browser_grant_id is not None
+        and (last_browser_grant_id is None or browser_grant_id >= last_browser_grant_id)
     ):
         nearest_slug, nearest_dist = _nearest_city(browser_lat, browser_lng)
         city_name = str(_REWARDS_CITIES[nearest_slug]["display_name"])
@@ -4193,11 +4201,9 @@ def _build_rewards_ui_payload(
 ) -> dict[str, Any]:
     """Assemble schema-compliant v2 Rewards ui_view_state payload with strict privacy invariants."""
     clean_cats = [c for c in _CANONICAL_CATEGORIES if c in set(categories)]
-    legacy_cat = clean_cats[0] if len(clean_cats) == 1 else "all"
     payload: dict[str, Any] = {
         "page": "rewards",
         "rewards_view": view,
-        "rewards_category": legacy_cat,
         "rewards_categories": clean_cats,
         "rewards_city": _safe_ui_text(city_display, 60),
         "rewards_area_label": _safe_ui_text(area_label, 120),

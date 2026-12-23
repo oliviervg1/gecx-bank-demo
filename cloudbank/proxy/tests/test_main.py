@@ -52,7 +52,7 @@ from iap_helpers import (
     sign_es256_jwt as _sign_es256_jwt,
 )
 from proxy import __main__ as cli_entry
-from proxy import iap, main, maps_static_url
+from proxy import config, iap, main, maps_static_url, middleware
 from proxy.main import app, build_session_variables, validate_persona_snapshot
 from proxy.protocol import MAX_CLIENT_FRAME_BYTES, ClientStart
 
@@ -72,8 +72,10 @@ def _set_valid_gcp_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CLOUDBANK_APP_ID", "11111111-2222-4333-8444-555555555555")
 
 
-def test_health_route_registered_and_openapi_docs_disabled() -> None:
-    assert not issubclass(main._ProxyTrustedHostMiddleware, TrustedHostMiddleware)
+def test_health_route_registered_and_openapi_docs_disabled(
+    allow_test_hosts: None,
+) -> None:
+    assert not issubclass(middleware.ProxyTrustedHostMiddleware, TrustedHostMiddleware)
     resp = client.get("/health")
     assert resp.status_code == 200
     assert resp.json() == {"status": "ok"}
@@ -92,6 +94,7 @@ def test_trusted_host_middleware_accepts_local_ipv6_and_rejects_untrusted_hosts(
     monkeypatch.delenv("WEB_HOST", raising=False)
     monkeypatch.delenv("CODESPACE_NAME", raising=False)
 
+    # Default policy (PROXY_ALLOW_TEST_HOSTS unset) allows real loopback hosts and rejects testserver/testclient
     for valid_host in (
         "localhost",
         "localhost:8765",
@@ -99,10 +102,13 @@ def test_trusted_host_middleware_accepts_local_ipv6_and_rejects_untrusted_hosts(
         "127.0.0.1:8080",
         "[::1]",
         "[::1]:8765",
-        "testserver",
     ):
         resp = client.get("/health", headers={"host": valid_host})
         assert resp.status_code == 200, valid_host
+
+    assert "testserver" not in config.allowed_hosts()
+    assert config.is_loopback_host("testclient") is False
+    assert client.get("/health", headers={"host": "testserver"}).status_code == 400
 
     for bad_host in (
         "evil.example",
@@ -120,16 +126,11 @@ def test_trusted_host_middleware_accepts_local_ipv6_and_rejects_untrusted_hosts(
             ):
                 pass
 
-    # Outside pytest / explicit test-host mode, "testserver" and "testclient" are rejected
-    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    monkeypatch.delenv("PROXY_ALLOW_TEST_HOSTS", raising=False)
-    assert "testserver" not in main._allowed_hosts()
-    assert main._is_loopback_host("testclient") is False
-    assert client.get("/health", headers={"host": "testserver"}).status_code == 400
-
+    # Explicit opt-in enables Starlette TestClient hosts (`testserver` / `testclient`)
     monkeypatch.setenv("PROXY_ALLOW_TEST_HOSTS", "1")
-    assert "testserver" in main._allowed_hosts()
-    assert main._is_loopback_host("testclient") is True
+    assert "testserver" in config.allowed_hosts()
+    assert config.is_loopback_host("testclient") is True
+    assert client.get("/health", headers={"host": "testserver"}).status_code == 200
 
     # Explicit PROXY_ALLOWED_HOSTS override replaces defaults cleanly
     monkeypatch.setenv("PROXY_ALLOWED_HOSTS", "custom.internal.example")
@@ -206,12 +207,12 @@ async def test_loopback_peer_enforcement_and_fail_closed_remote_auth(
         "[::1]",
         "::ffff:127.0.0.1",
         "localhost",
-        "testclient",
     ):
-        assert main._is_loopback_host(loopback) is True
+        assert config.is_loopback_host(loopback) is True
+    assert config.is_loopback_host("testclient") is False
 
     for remote in ("192.168.1.25", "10.0.0.8", "203.0.113.5", "0.0.0.0", "", "not-an-ip"):  # noqa: S104
-        assert main._is_loopback_host(remote) is False
+        assert config.is_loopback_host(remote) is False
 
     async def _run_raw_ws_handshake(
         peer: tuple[str, int] | None,
@@ -282,6 +283,7 @@ async def test_loopback_peer_enforcement_and_fail_closed_remote_auth(
 
 def test_optional_proxy_auth_token_header_enforcement(
     monkeypatch: pytest.MonkeyPatch,
+    allow_test_hosts: None,
 ) -> None:
     monkeypatch.setenv("PROXY_AUTH_TOKEN", "s3cr3t-local-token")
 
@@ -357,8 +359,8 @@ def test_rejects_disallowed_and_wildcard_suffix_origins(
     monkeypatch.delenv("PROXY_ALLOWED_ORIGINS", raising=False)
     monkeypatch.delenv("WEB_HOST", raising=False)
     monkeypatch.delenv("CODESPACE_NAME", raising=False)
-    assert not main._origin_allowed(bad_origin)
-    assert not main._origin_allowed("http://localhost:5173\n")
+    assert not config.origin_allowed(bad_origin)
+    assert not config.origin_allowed("http://localhost:5173\n")
     with pytest.raises(WebSocketDisconnect):
         with client.websocket_connect(
             "/ws/agent", headers={"origin": bad_origin}
@@ -369,6 +371,7 @@ def test_rejects_disallowed_and_wildcard_suffix_origins(
 
 def test_proxy_allowed_origins_override_has_zero_fallthrough(
     monkeypatch: pytest.MonkeyPatch,
+    allow_test_hosts: None,
 ) -> None:
     monkeypatch.setenv("PROXY_ALLOWED_ORIGINS", "https://workbench.internal.example")
     monkeypatch.setenv("CODESPACE_NAME", "my-space")
@@ -396,6 +399,7 @@ def test_proxy_allowed_origins_override_has_zero_fallthrough(
 
 def test_single_workspace_codespace_and_web_host_origins_work_over_loopback(
     monkeypatch: pytest.MonkeyPatch,
+    allow_test_hosts: None,
 ) -> None:
     monkeypatch.delenv("PROXY_ALLOWED_ORIGINS", raising=False)
     monkeypatch.setenv("CODESPACE_NAME", "team-demo-abc")
@@ -461,6 +465,7 @@ def test_server_owned_personas_derive_first_name_and_deep_copy(
 )
 def test_rejects_invalid_demo_date_without_leaking_schema_internals(
     bad_date: str,
+    allow_test_hosts: None,
 ) -> None:
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
         ws.send_text(
@@ -469,7 +474,7 @@ def test_rejects_invalid_demo_date_without_leaking_schema_internals(
                     "type": "start",
                     "persona": "chloe",
                     "demoDate": bad_date,
-                    "clientVersion": 2,
+                    "clientVersion": 3,
                 }
             )
         )
@@ -518,7 +523,7 @@ def test_validate_persona_snapshot_rejects_adversarial_mutations(
             ],
         )
     )
-    assert main._snapshot_validator().is_valid(schema_valid_oversize)
+    assert config.snapshot_validator().is_valid(schema_valid_oversize)
     adversarial_cases.append(schema_valid_oversize)
 
     for bad_snap in adversarial_cases:
@@ -533,6 +538,7 @@ def test_validate_persona_snapshot_rejects_adversarial_mutations(
 def test_session_binding_resume_and_persona_swap_rejection(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    allow_test_hosts: None,
 ) -> None:
     _set_valid_gcp_env(monkeypatch)
     captured_upstream_frames: list[dict[str, Any]] = []
@@ -562,7 +568,7 @@ def test_session_binding_resume_and_persona_swap_rejection(
     async def ok_token() -> str:
         return "tok-eu"
 
-    monkeypatch.setattr(main._tokens, "get_token", ok_token)
+    monkeypatch.setattr(main.app.state.token_provider, "get_token", ok_token)
     monkeypatch.setattr(main.websockets, "connect", lambda *_a, **_kw: CapturingUpstream())
 
     # 1. Malformed sessionId values are rejected before opening upstream
@@ -581,7 +587,7 @@ def test_session_binding_resume_and_persona_swap_rejection(
                         "type": "start",
                         "persona": "chloe",
                         "sessionId": hostile,
-                        "clientVersion": 2,
+                        "clientVersion": 3,
                     }
                 )
             )
@@ -596,7 +602,7 @@ def test_session_binding_resume_and_persona_swap_rejection(
     # 2. Fresh session seeds server-owned variables, binds sessionId -> chloe, and omits project ID in INFO logs
     with caplog.at_level(logging.INFO, logger="proxy"):
         with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
-            ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
+            ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 3}))
             ready = json.loads(ws.receive_text())
     assert "cloudbank-demo-01" not in caplog.text
     sid = ready["sessionId"]
@@ -607,13 +613,13 @@ def test_session_binding_resume_and_persona_swap_rejection(
         captured_upstream_frames[1]["realtimeInput"]["variables"]["first_name"]
         == "Chloe"
     )
-    assert main._session_personas[sid] == ("chloe", None)
+    assert main.app.state.sessions.session_personas[sid] == ("chloe", None)
 
     # 3. Resuming the bound sessionId with a DIFFERENT persona is rejected cleanly
     captured_upstream_frames.clear()
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
         ws.send_text(
-            json.dumps({"type": "start", "persona": "david", "sessionId": sid, "clientVersion": 2})
+            json.dumps({"type": "start", "persona": "david", "sessionId": sid, "clientVersion": 3})
         )
         swap_err = _recv_error_payload(ws)
     assert swap_err == {
@@ -662,7 +668,7 @@ def test_session_binding_resume_and_persona_swap_rejection(
                     "persona": "chloe",
                     "sessionId": sid.upper(),
                     "lastUiSeq": 3,
-                    "clientVersion": 2,
+                    "clientVersion": 3,
                 }
             )
         )
@@ -683,8 +689,8 @@ def test_session_binding_resume_and_persona_swap_rejection(
 
     # 5. Post-restart / unknown sessionId mints a fresh server UUID, sets is_resume=False,
     #    seeds customer_snapshot, and resets lastUiSeq so seq=1 is emitted!
-    main._session_personas.clear()
-    main._session_persona_timestamps.clear()
+    main.app.state.sessions.session_personas.clear()
+    main.app.state.sessions.session_persona_timestamps.clear()
     captured_upstream_frames.clear()
     injected_upstream_frames.append(
         json.dumps({"sessionOutput": {"payload": {"seq": 1, "page": "savings"}}})
@@ -698,7 +704,7 @@ def test_session_binding_resume_and_persona_swap_rejection(
                     "persona": "chloe",
                     "sessionId": stale_browser_sid,
                     "lastUiSeq": 9,
-                    "clientVersion": 2,
+                    "clientVersion": 3,
                 }
             )
         )
@@ -722,26 +728,27 @@ def test_session_binding_resume_and_persona_swap_rejection(
 
 def test_session_persona_lru_cap_bounds_memory_and_protects_active_sessions(
     monkeypatch: pytest.MonkeyPatch,
+    allow_test_hosts: None,
 ) -> None:
     base_time = 1000.0
     active_victim_sid = str(uuid.uuid4())
     inactive_sid = str(uuid.uuid4())
 
-    main._record_session_binding(active_victim_sid, "chloe", now=base_time)
-    main._mark_session_active(active_victim_sid)
-    main._record_session_binding(inactive_sid, "chloe", now=base_time + 0.5)
+    main.app.state.sessions.record_session_binding(active_victim_sid, "chloe", now=base_time)
+    main.app.state.sessions.mark_session_active(active_victim_sid)
+    main.app.state.sessions.record_session_binding(inactive_sid, "chloe", now=base_time + 0.5)
 
     for _ in range(main.MAX_TRACKED_SESSIONS):
-        main._record_session_binding(str(uuid.uuid4()), "david", now=base_time + 1.0)
+        main.app.state.sessions.record_session_binding(str(uuid.uuid4()), "david", now=base_time + 1.0)
 
     # Inactive oldest entry is evicted to cap memory, while active session stays protected
-    assert len(main._session_personas) == main.MAX_TRACKED_SESSIONS
-    assert inactive_sid not in main._session_personas
-    assert active_victim_sid in main._session_personas
+    assert len(main.app.state.sessions.session_personas) == main.MAX_TRACKED_SESSIONS
+    assert inactive_sid not in main.app.state.sessions.session_personas
+    assert active_victim_sid in main.app.state.sessions.session_personas
 
     # Attacker attempting to hijack active Chloe session as Tom is rejected even after TTL
     with pytest.raises(main.VariableValidationError) as hijack_exc:
-        main._validate_session_id_and_persona(
+        main.app.state.sessions.validate_session_id_and_persona(
             active_victim_sid,
             "tom",
             now=base_time + main.SESSION_BINDING_TTL_SECONDS + 50.0,
@@ -749,8 +756,8 @@ def test_session_persona_lru_cap_bounds_memory_and_protects_active_sessions(
     assert hijack_exc.value.client_message == "sessionId bound to a different persona"
 
     # Evicted or expired inactive UUID never resumes or rebinds: mints fresh UUID with is_resume=False
-    main._mark_session_inactive(active_victim_sid)
-    resolved_evicted, is_resume_evicted = main._validate_session_id_and_persona(
+    main.app.state.sessions.mark_session_inactive(active_victim_sid)
+    resolved_evicted, is_resume_evicted = main.app.state.sessions.validate_session_id_and_persona(
         inactive_sid,
         "tom",
         now=base_time + 2.0,
@@ -759,8 +766,8 @@ def test_session_persona_lru_cap_bounds_memory_and_protects_active_sessions(
     assert is_resume_evicted is False
 
     expiring_sid = str(uuid.uuid4())
-    main._record_session_binding(expiring_sid, "chloe", now=2000.0)
-    resolved_expired, is_resume_expired = main._validate_session_id_and_persona(
+    main.app.state.sessions.record_session_binding(expiring_sid, "chloe", now=2000.0)
+    resolved_expired, is_resume_expired = main.app.state.sessions.validate_session_id_and_persona(
         expiring_sid,
         "tom",
         now=2000.0 + main.SESSION_BINDING_TTL_SECONDS + 1.0,
@@ -770,17 +777,17 @@ def test_session_persona_lru_cap_bounds_memory_and_protects_active_sessions(
 
     # Failed upstream connect must NOT record a binding into _session_personas
     _set_valid_gcp_env(monkeypatch)
-    monkeypatch.setattr(main._tokens, "get_token", _async_return("tok-1"))
+    monkeypatch.setattr(main.app.state.token_provider, "get_token", _async_return("tok-1"))
     monkeypatch.setattr(
         main.websockets,
         "connect",
         lambda *_a, **_kw: (_ for _ in ()).throw(OSError("upstream unreachable")),
     )
-    main._session_personas.clear()
+    main.app.state.sessions.session_personas.clear()
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
-        ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
+        ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 3}))
         assert _recv_error_payload(ws)["message"] == "could not reach upstream"
-    assert len(main._session_personas) == 0
+    assert len(main.app.state.sessions.session_personas) == 0
 
 
 # -- Binary Frames (1003), UTF-8 Byte Cap & Concurrent Semaphore Cap ----------
@@ -788,6 +795,7 @@ def test_session_persona_lru_cap_bounds_memory_and_protects_active_sessions(
 
 def test_binary_frames_close_with_1003_and_oversized_utf8_rejected(
     monkeypatch: pytest.MonkeyPatch,
+    allow_test_hosts: None,
 ) -> None:
     # 1. Binary frame sent before start handshake closes cleanly with 1003 (zero KeyError)
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
@@ -825,11 +833,11 @@ def test_binary_frames_close_with_1003_and_oversized_utf8_rejected(
     async def ok_token() -> str:
         return "tok-1"
 
-    monkeypatch.setattr(main._tokens, "get_token", ok_token)
+    monkeypatch.setattr(main.app.state.token_provider, "get_token", ok_token)
     monkeypatch.setattr(main.websockets, "connect", lambda *_a, **_kw: HoldingUpstream())
 
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
-        ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
+        ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 3}))
         assert json.loads(ws.receive_text())["type"] == "ready"
         ws.send_bytes(b"\xff\xfe\xfd\xfc")
         mid_err = _recv_error_payload(ws)
@@ -857,11 +865,11 @@ async def test_concurrent_websocket_upgrades_enforce_semaphore_cap_without_race(
     # Invalid PROXY_MAX_SESSIONS values fall back safely without crashing
     for invalid_val in ("invalid", "0", "-5"):
         monkeypatch.setenv("PROXY_MAX_SESSIONS", invalid_val)
-        assert main._max_concurrent_sessions() == main.DEFAULT_MAX_SESSIONS
+        assert config.max_concurrent_sessions() == main.DEFAULT_MAX_SESSIONS
 
     monkeypatch.setenv("PROXY_MAX_SESSIONS", "2")
     monkeypatch.setenv("PROXY_START_TIMEOUT_SECONDS", "5.0")
-    main._get_session_semaphore()
+    main.app.state.sessions.get_semaphore()
 
     release_holders = asyncio.Event()
     active_inside_run = 0
@@ -929,26 +937,27 @@ async def test_concurrent_websocket_upgrades_enforce_semaphore_cap_without_race(
         )
     )
     assert busy_count == 4
-    assert main._active_session_count == 0
-    assert not main._get_session_semaphore().locked()
+    assert main.app.state.sessions.active_session_count == 0
+    assert not main.app.state.sessions.get_semaphore().locked()
 
 
 def test_start_frame_timeout_releases_session_slot(
     monkeypatch: pytest.MonkeyPatch,
+    allow_test_hosts: None,
 ) -> None:
     monkeypatch.delenv("PROXY_START_TIMEOUT_SECONDS", raising=False)
     assert main.DEFAULT_START_TIMEOUT_SECONDS == 10.0
-    assert main._start_timeout_seconds() == 10.0
+    assert config.start_timeout_seconds() == 10.0
     assert main.DEFAULT_MAX_SESSION_SECONDS == 3600.0
-    assert main._max_session_seconds() == 3600.0
+    assert config.max_session_seconds() == 3600.0
 
     for bad_float in ("not-a-float", "nan", "inf", "-2.5", "0"):
         monkeypatch.setenv("PROXY_MAX_IDLE_SECONDS", bad_float)
-        assert main._max_idle_seconds() == main.DEFAULT_MAX_IDLE_SECONDS
+        assert config.max_idle_seconds() == main.DEFAULT_MAX_IDLE_SECONDS
         monkeypatch.setenv("PROXY_MAX_SESSION_SECONDS", bad_float)
-        assert main._max_session_seconds() == main.DEFAULT_MAX_SESSION_SECONDS
+        assert config.max_session_seconds() == main.DEFAULT_MAX_SESSION_SECONDS
         monkeypatch.setenv("PROXY_KEEPALIVE_SECONDS", bad_float)
-        assert main._keepalive_seconds() == main.DEFAULT_KEEPALIVE_SECONDS
+        assert config.keepalive_seconds() == main.DEFAULT_KEEPALIVE_SECONDS
 
     monkeypatch.setenv("PROXY_START_TIMEOUT_SECONDS", "0.05")
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
@@ -957,8 +966,8 @@ def test_start_frame_timeout_releases_session_slot(
             ws.receive_text()
         assert close_exc.value.code == 1008
     assert "timed out waiting for start frame" in err["message"]
-    assert main._active_session_count == 0
-    assert not main._get_session_semaphore().locked()
+    assert main.app.state.sessions.active_session_count == 0
+    assert not main.app.state.sessions.get_semaphore().locked()
 
 
 # -- GCP Resource Regex Validation, Env Overrides & Real Loopback WS ----------
@@ -974,7 +983,7 @@ def test_gcp_resource_env_overrides_and_regex_validation(
     monkeypatch.setenv("CLOUDBANK_GCP_PROJECT_ID", "example.com:my-bank-proj-01")
     monkeypatch.delenv("CLOUDBANK_LOCATION", raising=False)
     monkeypatch.setenv("CLOUDBANK_APP_ID", "app_abc-123")
-    resource, loc = main._load_app_resource()
+    resource, loc = config.load_app_resource()
     assert loc == "eu"
     assert resource == "projects/example.com:my-bank-proj-01/locations/eu/apps/app_abc-123"
 
@@ -993,7 +1002,7 @@ def test_gcp_resource_env_overrides_and_regex_validation(
     monkeypatch.setenv("GECX_CONFIG", str(cfg_file))
     monkeypatch.delenv("CLOUDBANK_GCP_PROJECT_ID", raising=False)
     monkeypatch.delenv("CLOUDBANK_APP_ID", raising=False)
-    assert main._load_app_resource() == (
+    assert config.load_app_resource() == (
         "projects/cfg-project-01/locations/us-central1/apps/cfg-app-99",
         "us-central1",
     )
@@ -1011,14 +1020,15 @@ def test_gcp_resource_env_overrides_and_regex_validation(
     for bad in bad_configs:
         cfg_file.write_text(json.dumps(bad), encoding="utf-8")
         with pytest.raises(ValueError):
-            main._load_app_resource()
+            config.load_app_resource()
 
 
 def test_real_loopback_websockets_server_handshake_and_sanitized_errors(
     monkeypatch: pytest.MonkeyPatch,
+    allow_test_hosts: None,
 ) -> None:
     _set_valid_gcp_env(monkeypatch)
-    monkeypatch.setattr(main._tokens, "get_token", _async_return("tok-live"))
+    monkeypatch.setattr(main.app.state.token_provider, "get_token", _async_return("tok-live"))
 
     real_connect = websockets.connect
 
@@ -1099,7 +1109,7 @@ def test_real_loopback_websockets_server_handshake_and_sanitized_errors(
         with client.websocket_connect(
             "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
         ) as ws:
-            ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
+            ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 3}))
             assert json.loads(ws.receive_text())["type"] == "ready"
             ws.send_text(json.dumps({"type": "text", "text": "Check balance"}))
             reply_text = json.loads(ws.receive_text())
@@ -1131,7 +1141,7 @@ def test_real_loopback_websockets_server_handshake_and_sanitized_errors(
         with client.websocket_connect(
             "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
         ) as ws:
-            ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
+            ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 3}))
             err_403 = _recv_error_payload(ws)
             with pytest.raises(WebSocketDisconnect) as close_exc:
                 ws.receive_text()
@@ -1162,7 +1172,7 @@ def test_real_loopback_websockets_server_handshake_and_sanitized_errors(
         with client.websocket_connect(
             "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
         ) as ws:
-            ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
+            ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 3}))
             ready_first = json.loads(ws.receive_text())
             assert ready_first["type"] == "ready"
             err_closed = _recv_error_payload(ws)
@@ -1189,13 +1199,14 @@ def _async_return(value: str) -> Any:
 
 def test_config_auth_network_and_farewell_drop_errors_reported_safely(
     monkeypatch: pytest.MonkeyPatch,
+    allow_test_hosts: None,
 ) -> None:
-    valid_start = json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2})
+    valid_start = json.dumps({"type": "start", "persona": "chloe", "clientVersion": 3})
 
     def missing_cfg() -> tuple[str, str]:
         raise FileNotFoundError("/home/secret/gecx-config.json")
 
-    monkeypatch.setattr(main, "_load_app_resource", missing_cfg)
+    monkeypatch.setattr(main, "load_app_resource", missing_cfg)
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
         ws.send_text(valid_start)
         msg = _recv_error_payload(ws)["message"]
@@ -1207,14 +1218,14 @@ def test_config_auth_network_and_farewell_drop_errors_reported_safely(
 
     monkeypatch.setattr(
         main,
-        "_load_app_resource",
+        "load_app_resource",
         lambda: ("projects/cloudbank-demo-01/locations/eu/apps/app-1", "eu"),
     )
 
     async def bad_token() -> str:
         raise RuntimeError("ADC broken")
 
-    monkeypatch.setattr(main._tokens, "get_token", bad_token)
+    monkeypatch.setattr(main.app.state.token_provider, "get_token", bad_token)
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws:
         ws.send_text(valid_start)
         assert _recv_error_payload(ws)["message"] == "server authentication error"
@@ -1222,7 +1233,7 @@ def test_config_auth_network_and_farewell_drop_errors_reported_safely(
             ws.receive_text()
         assert close_exc.value.code == 1011
 
-    monkeypatch.setattr(main._tokens, "get_token", _async_return("tok-1"))
+    monkeypatch.setattr(main.app.state.token_provider, "get_token", _async_return("tok-1"))
     monkeypatch.setattr(
         main.websockets,
         "connect",
@@ -1374,7 +1385,6 @@ def _set_valid_iap_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PROXY_ALLOWED_HOSTS", _TEST_IAP_HOST)
     monkeypatch.setenv("PROXY_ALLOWED_ORIGINS", _TEST_IAP_ORIGIN)
     monkeypatch.setenv("PROXY_ALLOW_REMOTE", "1")
-    monkeypatch.delenv("PROXY_ALLOW_TEST_HOSTS", raising=False)
     monkeypatch.delenv("PROXY_AUTH_TOKEN", raising=False)
 
 
@@ -1397,7 +1407,7 @@ async def test_iap_jwt_es256_alg_pinning_header_caps_claims_and_no_ws_accept_on_
         return {"kid-1": pem_ec, "kid-rsa": pem_rsa}
 
     verifier = iap.IapVerifier(cert_fetcher=fake_certs)
-    monkeypatch.setattr(main, "_iap_verifier", verifier)
+    monkeypatch.setitem(main.app.state._state, "iap_verifier", verifier)
     _set_valid_iap_env(monkeypatch)
     main.validate_runtime_security_config()
 
@@ -1585,7 +1595,7 @@ async def test_iap_cert_cache_single_flight_unknown_kid_rotation_and_503_on_no_k
         max_stale_seconds=86400.0,
         monotonic_clock=lambda: fake_now[0],
     )
-    monkeypatch.setattr(main, "_iap_verifier", verifier)
+    monkeypatch.setitem(main.app.state._state, "iap_verifier", verifier)
     _set_valid_iap_env(monkeypatch)
 
     tok_k1 = _sign_es256_jwt(priv_1, kid="kid-1")
@@ -1708,7 +1718,7 @@ async def test_iap_middleware_order_health_exact_exemption_and_dual_token_iap(
     async def ok_certs() -> dict[str, str]:
         return {"kid-1": pem_ec}
 
-    monkeypatch.setattr(main, "_iap_verifier", iap.IapVerifier(cert_fetcher=ok_certs))
+    monkeypatch.setitem(main.app.state._state, "iap_verifier", iap.IapVerifier(cert_fetcher=ok_certs))
     _set_valid_iap_env(monkeypatch)
     valid_tok = _sign_es256_jwt(priv_ec)
 
@@ -1899,10 +1909,10 @@ async def test_iap_session_sub_binding_per_user_cap_and_log_privacy(
     async def ok_certs() -> dict[str, str]:
         return {"kid-1": pem_ec}
 
-    monkeypatch.setattr(main, "_iap_verifier", iap.IapVerifier(cert_fetcher=ok_certs))
+    monkeypatch.setitem(main.app.state._state, "iap_verifier", iap.IapVerifier(cert_fetcher=ok_certs))
     _set_valid_iap_env(monkeypatch)
     _set_valid_gcp_env(monkeypatch)
-    monkeypatch.setattr(main._tokens, "get_token", _async_return("tok-iap"))
+    monkeypatch.setattr(main.app.state.token_provider, "get_token", _async_return("tok-iap"))
 
     captured_frames: list[dict[str, Any]] = []
 
@@ -1944,10 +1954,10 @@ async def test_iap_session_sub_binding_per_user_cap_and_log_privacy(
                 "x-goog-iap-jwt-assertion": alice_tok,
             },
         ) as ws:
-            ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
+            ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 3}))
             alice_ready = json.loads(ws.receive_text())
     alice_sid = alice_ready["sessionId"]
-    assert main._session_personas[alice_sid] == ("chloe", "accounts.google.com:alice-111")
+    assert main.app.state.sessions.session_personas[alice_sid] == ("chloe", "accounts.google.com:alice-111")
     assert "accounts.google.com:alice-111" in caplog.text
     assert "alice.secret@example.com" not in caplog.text
     assert alice_tok not in caplog.text
@@ -1964,14 +1974,14 @@ async def test_iap_session_sub_binding_per_user_cap_and_log_privacy(
         },
     ) as ws:
         ws.send_text(
-            json.dumps({"type": "start", "persona": "david", "sessionId": alice_sid, "clientVersion": 2})
+            json.dumps({"type": "start", "persona": "david", "sessionId": alice_sid, "clientVersion": 3})
         )
         bob_ready = json.loads(ws.receive_text())
     bob_sid = bob_ready["sessionId"]
     assert bob_sid != alice_sid
     assert len(captured_frames) == 2  # config + seeded variables (is_resume=False)
-    assert main._session_personas[alice_sid] == ("chloe", "accounts.google.com:alice-111")
-    assert main._session_personas[bob_sid] == ("david", "accounts.google.com:bob-222")
+    assert main.app.state.sessions.session_personas[alice_sid] == ("chloe", "accounts.google.com:alice-111")
+    assert main.app.state.sessions.session_personas[bob_sid] == ("david", "accounts.google.com:bob-222")
 
     # 3. Alice resuming her own sessionId succeeds with is_resume=True (config only)
     captured_frames.clear()
@@ -1984,7 +1994,7 @@ async def test_iap_session_sub_binding_per_user_cap_and_log_privacy(
         },
     ) as ws:
         ws.send_text(
-            json.dumps({"type": "start", "persona": "chloe", "sessionId": alice_sid, "clientVersion": 2})
+            json.dumps({"type": "start", "persona": "chloe", "sessionId": alice_sid, "clientVersion": 3})
         )
         alice_resumed = json.loads(ws.receive_text())
     assert alice_resumed == {"type": "ready", "sessionId": alice_sid}
@@ -1993,7 +2003,7 @@ async def test_iap_session_sub_binding_per_user_cap_and_log_privacy(
     # 4. Per-iap_sub concurrent session cap (PROXY_MAX_SESSIONS_PER_USER=2, PROXY_MAX_SESSIONS=6)
     monkeypatch.setenv("PROXY_MAX_SESSIONS", "6")
     monkeypatch.setenv("PROXY_MAX_SESSIONS_PER_USER", "2")
-    main._get_session_semaphore()
+    main.app.state.sessions.get_semaphore()
 
     release = asyncio.Event()
     alice_two_open = asyncio.Event()
@@ -2066,12 +2076,13 @@ async def test_iap_session_sub_binding_per_user_cap_and_log_privacy(
     )
     assert alice_busy == 2
     assert bob_result == [{"type": "websocket.accept", "subprotocol": None, "headers": []}]
-    assert main._active_user_sessions == {}
+    assert main.app.state.sessions.active_user_sessions == {}
 
 
 def test_static_spa_serving_methods_mime_traversal_and_csp_startup_guards(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    allow_test_hosts: None,
 ) -> None:
     dist_dir = tmp_path / "dist"
     assets_dir = dist_dir / "assets"
@@ -2298,6 +2309,7 @@ def _install_isolated_maps_catalog(
 
 def test_maps_static_url_active_catalogue_contract(
     monkeypatch: pytest.MonkeyPatch,
+    allow_test_hosts: None,
 ) -> None:
     """Catalogue-independent check against the live shared/rewards_merchants.json."""
     monkeypatch.delenv("PROXY_MAPS_STATIC_SIGNING_SECRET", raising=False)
@@ -2333,6 +2345,7 @@ def test_maps_static_url_active_catalogue_contract(
 def test_maps_static_url_unconfigured_and_coordinate_building(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    allow_test_hosts: None,
 ) -> None:
     valid_body = _install_isolated_maps_catalog(monkeypatch, tmp_path)
 
@@ -2389,6 +2402,7 @@ def test_maps_static_url_unconfigured_and_coordinate_building(
 def test_maps_static_url_itinerary_polylines_and_length_cap(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    allow_test_hosts: None,
 ) -> None:
     _install_isolated_maps_catalog(monkeypatch, tmp_path)
     test_api_key = "AIzaSyTestPolyMapsKey123456"
@@ -2433,6 +2447,7 @@ def test_maps_static_url_itinerary_polylines_and_length_cap(
 def test_maps_static_url_hmac_signing_and_config_guards(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    allow_test_hosts: None,
 ) -> None:
     valid_body = _install_isolated_maps_catalog(monkeypatch, tmp_path)
     test_api_key = "AIzaSyTestSignMapsKey123456"
@@ -2484,6 +2499,7 @@ def test_maps_static_url_hmac_signing_and_config_guards(
 async def test_maps_static_url_http_security_gates_and_streaming_body_cap(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    allow_test_hosts: None,
 ) -> None:
     valid_body = _install_isolated_maps_catalog(monkeypatch, tmp_path)
     monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", "AIzaSyTestGateMapsKey123456")
@@ -2653,7 +2669,7 @@ def test_maps_static_url_iap_enforcement(
     async def ok_certs() -> dict[str, str]:
         return {"kid-1": pem_ec}
 
-    monkeypatch.setattr(main, "_iap_verifier", iap.IapVerifier(cert_fetcher=ok_certs))
+    monkeypatch.setitem(main.app.state._state, "iap_verifier", iap.IapVerifier(cert_fetcher=ok_certs))
     _set_valid_iap_env(monkeypatch)
     monkeypatch.setenv("PROXY_ALLOW_REMOTE", "1")
     iap_tok = _sign_es256_jwt(priv_ec)
@@ -2703,6 +2719,7 @@ def test_maps_static_url_zero_secret_and_coordinate_logging(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
+    allow_test_hosts: None,
 ) -> None:
     valid_body = _install_isolated_maps_catalog(monkeypatch, tmp_path)
     test_api_key = "AIzaSyZeroLeakKey987654321"
@@ -2760,164 +2777,164 @@ def test_maps_static_url_zero_secret_and_coordinate_logging(
         assert sensitive not in full_logs
 
 
-def test_session_binding_retains_clear_override_id_across_resume_and_clears_on_revoke_and_eviction(
+def test_session_resume_skips_persona_rebuild_forwards_grant_id_and_isolates_two_apps(
     monkeypatch: pytest.MonkeyPatch,
+    allow_test_hosts: None,
 ) -> None:
-    """Verified resume retains opaque clear_override_id without reseeding customer_snapshot; revoke/eviction/new session clears it."""
+    """Verified resume skips persona JSON rebuild, forwards monotonic grant_id directly, avoids ADC via injected token_provider, and isolates two create_app() instances."""
     _set_valid_gcp_env(monkeypatch)
-    monkeypatch.setattr(main._tokens, "get_token", _async_return("tok-resume-clear"))
+    monkeypatch.setenv("PROXY_WARM_CREDENTIALS", "1")
 
-    received_by_conn: list[list[dict[str, Any]]] = []
+    token_calls = 0
 
-    class _FakeUpstreamCtx:
-        def __init__(self, frames: list[dict[str, Any]]) -> None:
-            self._frames = frames
+    class _OfflineTokenProvider:
+        async def get_token(self) -> str:
+            nonlocal token_calls
+            token_calls += 1
+            return f"offline-tok-{token_calls}"
 
-        async def __aenter__(self) -> _FakeUpstreamCtx:
-            return self
+    with patch("proxy.auth.google.auth.default", side_effect=AssertionError("ADC must not be called")):
+        app_a = main.create_app(token_provider=_OfflineTokenProvider())  # type: ignore[arg-type]
+        app_b = main.create_app(token_provider=_OfflineTokenProvider())  # type: ignore[arg-type]
 
-        async def __aexit__(self, *_exc: Any) -> None:
-            pass
+        received_by_conn: list[list[dict[str, Any]]] = []
 
-        async def send(self, raw: str) -> None:
-            self._frames.append(json.loads(raw))
+        class _FakeUpstreamCtx:
+            def __init__(self, frames: list[dict[str, Any]]) -> None:
+                self._frames = frames
 
-        def __aiter__(self) -> _FakeUpstreamCtx:
-            return self
+            async def __aenter__(self) -> _FakeUpstreamCtx:
+                return self
 
-        async def __anext__(self) -> str:
-            await asyncio.sleep(30.0)
-            raise StopAsyncIteration
+            async def __aexit__(self, *_exc: Any) -> None:
+                pass
 
-        async def close(self) -> None:
-            pass
+            async def send(self, raw: str) -> None:
+                self._frames.append(json.loads(raw))
 
-    def _fake_connect(*_args: Any, **_kwargs: Any) -> _FakeUpstreamCtx:
-        frames: list[dict[str, Any]] = []
-        received_by_conn.append(frames)
-        return _FakeUpstreamCtx(frames)
+            def __aiter__(self) -> _FakeUpstreamCtx:
+                return self
 
-    monkeypatch.setattr(main.websockets, "connect", _fake_connect)
+            async def __anext__(self) -> str:
+                await asyncio.sleep(30.0)
+                raise StopAsyncIteration
 
-    # 1. Session 1: passive replay followed immediately by deliberate click (throttled) then immediate
-    #    disconnect BEFORE flush still persists the freshly minted opaque clear_override_id!
-    with client.websocket_connect(
-        "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
-    ) as ws1:
-        ws1.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
-        ready1 = json.loads(ws1.receive_text())
-        assert ready1["type"] == "ready"
-        sid = ready1["sessionId"]
-        ws1.send_text(
-            json.dumps(
-                {
-                    "type": "location",
-                    "lat": 53.4824,
-                    "lng": -2.2356,
-                    "resetOverride": False,
-                }
+            async def close(self) -> None:
+                pass
+
+        def _fake_connect(*_args: Any, **_kwargs: Any) -> _FakeUpstreamCtx:
+            frames: list[dict[str, Any]] = []
+            received_by_conn.append(frames)
+            return _FakeUpstreamCtx(frames)
+
+        monkeypatch.setattr(main.websockets, "connect", _fake_connect)
+
+        build_calls = 0
+        real_build = main.build_session_variables
+
+        def _counting_build(start_msg: ClientStart) -> dict[str, Any]:
+            nonlocal build_calls
+            build_calls += 1
+            return real_build(start_msg)
+
+        monkeypatch.setattr(main, "build_session_variables", _counting_build)
+
+        with TestClient(app_a) as client_a, TestClient(app_b) as client_b:
+            # Startup warmed both offline providers with zero ADC calls
+            assert token_calls == 2
+
+            # 1. Fresh v3 session on app_a builds persona once and sends grant_id=1 directly
+            with client_a.websocket_connect(
+                "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
+            ) as ws1:
+                ws1.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 3}))
+                ready1 = json.loads(ws1.receive_text())
+                assert ready1["type"] == "ready"
+                sid_a = ready1["sessionId"]
+                ws1.send_text(
+                    json.dumps({"type": "location", "lat": 53.4824, "lng": -2.2356, "grantId": 1})
+                )
+                ws1.send_text(json.dumps({"type": "stop"}))
+
+            assert build_calls == 1
+            assert sid_a in app_a.state.sessions.session_personas
+            assert sid_a not in app_b.state.sessions.session_personas
+
+            # 2. Verified resume on app_a skips build_session_variables AND skips customer_snapshot reseed
+            with client_a.websocket_connect(
+                "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
+            ) as ws2:
+                ws2.send_text(
+                    json.dumps(
+                        {"type": "start", "persona": "chloe", "sessionId": sid_a, "clientVersion": 3}
+                    )
+                )
+                ready2 = json.loads(ws2.receive_text())
+                assert ready2["sessionId"] == sid_a
+                ws2.send_text(
+                    json.dumps({"type": "location", "lat": 53.4824, "lng": -2.2356, "grantId": 1})
+                )
+                ws2.send_text(json.dumps({"type": "stop"}))
+
+            assert build_calls == 1
+            assert not any(
+                "customer_snapshot" in f.get("realtimeInput", {}).get("variables", {})
+                for f in received_by_conn[1]
             )
-        )
-        ws1.send_text(
-            json.dumps(
-                {
-                    "type": "location",
-                    "lat": 53.4900,
-                    "lng": -2.2400,
-                    "resetOverride": True,
-                }
-            )
-        )
-        ws1.send_text(json.dumps({"type": "stop"}))
+            conn2_locs = [
+                f["realtimeInput"]["variables"]["customer_location"]
+                for f in received_by_conn[1]
+                if "realtimeInput" in f
+                and "customer_location" in f["realtimeInput"].get("variables", {})
+            ]
+            assert conn2_locs == [
+                {"lat": 53.482, "lng": -2.236, "source": "browser", "grant_id": 1}
+            ]
 
-    # Even though the second click disconnected before its 2s flush, the reset UUID is persisted!
-    assert sid in main._session_clear_override_ids
-    minted_id = main._session_clear_override_ids[sid]
-    uuid.UUID(minted_id)
+            # 3. Presenting app_a's sessionId to app_b mints a fresh session (full two-app isolation)
+            with client_b.websocket_connect(
+                "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
+            ) as ws_b:
+                ws_b.send_text(
+                    json.dumps(
+                        {"type": "start", "persona": "chloe", "sessionId": sid_a, "clientVersion": 3}
+                    )
+                )
+                ready_b = json.loads(ws_b.receive_text())
+                assert ready_b["sessionId"] != sid_a
+                ws_b.send_text(json.dumps({"type": "stop"}))
 
-    # 2. Verified resume BEFORE next Rewards turn -> skips customer_snapshot reseed AND replays same clear_override_id!
-    with client.websocket_connect(
-        "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
-    ) as ws2:
-        ws2.send_text(
-            json.dumps({"type": "start", "persona": "chloe", "sessionId": sid, "clientVersion": 2})
-        )
-        ready2 = json.loads(ws2.receive_text())
-        assert ready2["sessionId"] == sid
-        ws2.send_text(
-            json.dumps(
-                {
-                    "type": "location",
-                    "lat": 53.4824,
-                    "lng": -2.2356,
-                    "resetOverride": False,
-                }
-            )
-        )
-        ws2.send_text(json.dumps({"type": "stop"}))
+            assert build_calls == 2
+            assert app_a.state.sessions.active_session_count == 0
+            assert app_b.state.sessions.active_session_count == 0
+            assert app_a.state.sessions.session_attachments == {}
+            assert app_b.state.sessions.session_attachments == {}
 
-    assert not any(
-        "customer_snapshot" in f.get("realtimeInput", {}).get("variables", {})
-        for f in received_by_conn[1]
-    )
-    conn2_locs = [
-        f["realtimeInput"]["variables"]["customer_location"]
-        for f in received_by_conn[1]
-        if "realtimeInput" in f and "customer_location" in f["realtimeInput"].get("variables", {})
-    ]
-    assert conn2_locs[0]["clear_override_id"] == minted_id
-
-    # 3. Revocation clears the stored clear_override_id cleanly
-    with client.websocket_connect(
-        "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
-    ) as ws3:
-        ws3.send_text(
-            json.dumps({"type": "start", "persona": "chloe", "sessionId": sid, "clientVersion": 2})
-        )
-        assert json.loads(ws3.receive_text())["sessionId"] == sid
-        ws3.send_text(json.dumps({"type": "location", "lat": None, "lng": None}))
-        ws3.send_text(json.dumps({"type": "stop"}))
-    assert sid not in main._session_clear_override_ids
-
-    # 4. Fresh new session (no sessionId) starts clean with no inherited clear_override_id
-    with client.websocket_connect(
-        "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
-    ) as ws_new:
-        ws_new.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
-        ready_new = json.loads(ws_new.receive_text())
-        assert ready_new["sessionId"] != sid
-        ws_new.send_text(
-            json.dumps(
-                {
-                    "type": "location",
-                    "lat": 53.4824,
-                    "lng": -2.2356,
-                    "resetOverride": False,
-                }
-            )
-        )
-        ws_new.send_text(json.dumps({"type": "stop"}))
-    new_locs = [
-        f["realtimeInput"]["variables"]["customer_location"]
-        for f in received_by_conn[3]
-        if "realtimeInput" in f and "customer_location" in f["realtimeInput"].get("variables", {})
-    ]
-    assert "clear_override_id" not in new_locs[0]
-
-    # 5. Eviction / TTL expiry also removes stored clear_override_id
-    main._session_clear_override_ids[sid] = minted_id
-    main._prune_expired_session_bindings(
-        main._session_persona_timestamps[sid] + main.SESSION_BINDING_TTL_SECONDS + 1.0
-    )
-    assert sid not in main._session_clear_override_ids
+    # 4. Overlapping attachment cleanup in SessionRegistry leaves newer leg intact even if older leg detaches after error
+    reg = main.SessionRegistry()
+    tok1, _ = reg.attach_leg("sid-overlap", "chloe", iap_sub=None, is_resume=False)
+    reg.update_sanitizer_state("sid-overlap", tok1, {"d": 1})
+    tok2, resumed_state = reg.attach_leg("sid-overlap", "chloe", iap_sub=None, is_resume=True)
+    assert resumed_state == {"d": 1}
+    reg.update_sanitizer_state("sid-overlap", tok2, {"d": 2})
+    # Stale leg 1 detaching with terminal_close=True must NOT clobber leg 2's state or attachment
+    reg.detach_leg("sid-overlap", tok1, terminal_close=True)
+    assert reg.session_attachments.get("sid-overlap") is tok2
+    assert reg.session_sanitizer_states.get("sid-overlap") == {"d": 2}
+    # Leg 2 terminal detach cleans everything cleanly
+    reg.detach_leg("sid-overlap", tok2, terminal_close=True)
+    assert "sid-overlap" not in reg.session_attachments
+    assert "sid-overlap" not in reg.session_sanitizer_states
+    assert "sid-overlap" not in reg.active_session_ids
 
 
 def test_abnormal_upstream_close_omits_untrusted_reason_from_logs(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    allow_test_hosts: None,
 ) -> None:
     _set_valid_gcp_env(monkeypatch)
-    monkeypatch.setattr(main._tokens, "get_token", _async_return("tok-close-hygiene"))
+    monkeypatch.setattr(main.app.state.token_provider, "get_token", _async_return("tok-close-hygiene"))
 
     class _AbruptUpstreamCtx:
         async def __aenter__(self) -> _AbruptUpstreamCtx:
@@ -2949,7 +2966,7 @@ def test_abnormal_upstream_close_omits_untrusted_reason_from_logs(
     with client.websocket_connect(
         "/ws/agent", headers={"origin": DEFAULT_ORIGIN}
     ) as ws:
-        ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
+        ws.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 3}))
         assert json.loads(ws.receive_text())["type"] == "ready"
         err = _recv_error_payload(ws)
         assert err["message"] == "upstream connection closed unexpectedly"
@@ -2960,27 +2977,29 @@ def test_abnormal_upstream_close_omits_untrusted_reason_from_logs(
     assert "AIzaSySecretReason" not in full_logs
 
 
-def test_ws_start_rejects_stale_v1_clients_fresh_and_resumed_before_upstream(
+def test_ws_start_rejects_stale_v1_and_v2_clients_fresh_and_resumed_before_upstream(
     monkeypatch: pytest.MonkeyPatch,
+    allow_test_hosts: None,
 ) -> None:
-    """Stale v1 tabs (clientVersion omitted or < 2) get immediate ServerSessionExpired without opening upstream."""
+    """Stale v1/v2 tabs (clientVersion omitted or < 3) get immediate ServerSessionExpired without opening upstream."""
     _set_valid_gcp_env(monkeypatch)
-    monkeypatch.setattr(main._tokens, "get_token", _async_return("tok-v1-gate"))
+    monkeypatch.setattr(main.app.state.token_provider, "get_token", _async_return("tok-v1-gate"))
     connect_calls = 0
 
     def _fail_connect(*_args: Any, **_kwargs: Any) -> Any:
         nonlocal connect_calls
         connect_calls += 1
-        raise AssertionError("upstream must never open for outdated v1 clients")
+        raise AssertionError("upstream must never open for outdated v1/v2 clients")
 
     monkeypatch.setattr(main.websockets, "connect", _fail_connect)
 
     stale_sid = str(uuid.uuid4())
-    main._record_session_binding(stale_sid, "chloe")
+    main.app.state.sessions.record_session_binding(stale_sid, "chloe")
 
     for start_payload in (
         {"type": "start", "persona": "chloe"},
         {"type": "start", "persona": "chloe", "clientVersion": 1},
+        {"type": "start", "persona": "chloe", "clientVersion": 2},
         {
             "type": "start",
             "persona": "chloe",
@@ -2993,6 +3012,13 @@ def test_ws_start_rejects_stale_v1_clients_fresh_and_resumed_before_upstream(
             "sessionId": stale_sid,
             "lastUiSeq": 2,
             "clientVersion": 1,
+        },
+        {
+            "type": "start",
+            "persona": "chloe",
+            "sessionId": stale_sid,
+            "lastUiSeq": 2,
+            "clientVersion": 2,
         },
     ):
         with client.websocket_connect(
@@ -3013,10 +3039,11 @@ def test_ws_start_rejects_stale_v1_clients_fresh_and_resumed_before_upstream(
 
 def test_main_persists_sanitizer_state_across_go_away_clears_on_stop_and_guards_overlapping_legs(
     monkeypatch: pytest.MonkeyPatch,
+    allow_test_hosts: None,
 ) -> None:
     """F15: main.py preserves sanitizer state on GoAway resume, clears on ClientStop, and rejects stale overlapping writes."""
     _set_valid_gcp_env(monkeypatch)
-    monkeypatch.setattr(main._tokens, "get_token", _async_return("tok-san-resume"))
+    monkeypatch.setattr(main.app.state.token_provider, "get_token", _async_return("tok-san-resume"))
 
     leg_scripts: list[list[dict[str, Any]]] = [
         [
@@ -3088,7 +3115,7 @@ def test_main_persists_sanitizer_state_across_go_away_clears_on_stop_and_guards_
 
     # Part A: GoAway preserves sanitizer state across resume; terminal stop clears it (zero sleep)
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws1:
-        ws1.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
+        ws1.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 3}))
         ready1 = json.loads(ws1.receive_text())
         sid = ready1["sessionId"]
         msg1 = json.loads(ws1.receive_text())
@@ -3096,11 +3123,11 @@ def test_main_persists_sanitizer_state_across_go_away_clears_on_stop_and_guards_
         go_away = json.loads(ws1.receive_text())
         assert go_away["type"] == "go_away"
 
-    assert main._session_sanitizer_states.get(sid) == {"b": "untrusted_web_snippet"}
+    assert main.app.state.sessions.session_sanitizer_states.get(sid) == {"b": "untrusted_web_snippet"}
 
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws2:
         ws2.send_text(
-            json.dumps({"type": "start", "persona": "chloe", "sessionId": sid, "clientVersion": 2})
+            json.dumps({"type": "start", "persona": "chloe", "sessionId": sid, "clientVersion": 3})
         )
         ready2 = json.loads(ws2.receive_text())
         assert ready2["sessionId"] == sid
@@ -3113,13 +3140,13 @@ def test_main_persists_sanitizer_state_across_go_away_clears_on_stop_and_guards_
         assert ping == {"type": "text", "text": "Ping", "partial": True}
         ws2.send_text(json.dumps({"type": "stop"}))
 
-    assert sid not in main._session_sanitizer_states
-    assert sid not in main._session_attachments
+    assert sid not in main.app.state.sessions.session_sanitizer_states
+    assert sid not in main.app.state.sessions.session_attachments
 
     # Part B (F8): True overlapping legs — ws_old stays open while ws_new attaches, updates state,
     # and while ws_old emits a stale state transition + terminal stop; ws_new's snapshot MUST survive!
     with client.websocket_connect("/ws/agent", headers={"origin": DEFAULT_ORIGIN}) as ws_old:
-        ws_old.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 2}))
+        ws_old.send_text(json.dumps({"type": "start", "persona": "chloe", "clientVersion": 3}))
         ready_old = json.loads(ws_old.receive_text())
         sid_overlap = ready_old["sessionId"]
         old_msg = json.loads(ws_old.receive_text())
@@ -3133,7 +3160,7 @@ def test_main_persists_sanitizer_state_across_go_away_clears_on_stop_and_guards_
                         "type": "start",
                         "persona": "chloe",
                         "sessionId": sid_overlap,
-                        "clientVersion": 2,
+                        "clientVersion": 3,
                     }
                 )
             )
@@ -3143,7 +3170,7 @@ def test_main_persists_sanitizer_state_across_go_away_clears_on_stop_and_guards_
             assert new_msg == {"type": "text", "text": "NewLeg", "partial": True}
             new_ga = json.loads(ws_new.receive_text())
             assert new_ga["type"] == "go_away"
-            assert main._session_sanitizer_states.get(sid_overlap) == {"d": 1}
+            assert main.app.state.sessions.session_sanitizer_states.get(sid_overlap) == {"d": 1}
 
             # Trigger an older-leg state update while BOTH ws_old and ws_new are simultaneously open!
             old_upstream.inject_threadsafe(
@@ -3156,10 +3183,131 @@ def test_main_persists_sanitizer_state_across_go_away_clears_on_stop_and_guards_
             )
             old_ping = json.loads(ws_old.receive_text())
             assert old_ping == {"type": "text", "text": "OldPing", "partial": True}
-            assert main._session_sanitizer_states.get(sid_overlap) == {"d": 1}
+            assert main.app.state.sessions.session_sanitizer_states.get(sid_overlap) == {"d": 1}
 
-        assert main._session_sanitizer_states.get(sid_overlap) == {"d": 1}
+        assert main.app.state.sessions.session_sanitizer_states.get(sid_overlap) == {"d": 1}
         # Closing ws_old with terminal stop after ws_new exited MUST NOT clear ws_new's saved snapshot!
         ws_old.send_text(json.dumps({"type": "stop"}))
 
-    assert main._session_sanitizer_states.get(sid_overlap) == {"d": 1}
+    assert main.app.state.sessions.session_sanitizer_states.get(sid_overlap) == {"d": 1}
+
+
+def test_explicit_route_auth_policies_origin_vs_ping_all_modes_and_host_before_iap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GET/HEAD /api/auth/ping allows no Origin while POST /api/maps/static-url and WS /ws/agent require exact Origin across all 4 auth modes."""
+    priv_ec, pub_pem = _generate_p256_keypair()
+
+    async def _certs() -> dict[str, str]:
+        return {"kid-route-auth": pub_pem}
+
+    local_app = main.create_app(iap_verifier=iap.IapVerifier(cert_fetcher=_certs))
+    tc = TestClient(local_app)
+
+    # 1. Local mode: /api/auth/ping works without Origin; POST /api/maps/static-url and WS require Origin
+    monkeypatch.setenv("PROXY_ALLOW_TEST_HOSTS", "1")
+    r_local_ping = tc.get("/api/auth/ping")
+    assert r_local_ping.status_code == 200
+    assert r_local_ping.headers["cache-control"] == "no-store"
+    assert r_local_ping.json() == {"authenticated": True, "auth_mode": "local"}
+
+    r_local_post_no_origin = tc.post(
+        "/api/maps/static-url",
+        content=b"{}",
+        headers={"content-type": "application/json"},
+    )
+    assert r_local_post_no_origin.status_code == 403
+    assert r_local_post_no_origin.headers["cache-control"] == "no-store"
+
+    with pytest.raises(WebSocketDisconnect) as ws_no_origin:
+        with tc.websocket_connect("/ws/agent"):
+            pass
+    assert ws_no_origin.value.code == 1008
+
+    # 2. Token mode: /api/auth/ping without Origin succeeds with Bearer token and 401s without
+    monkeypatch.setenv("PROXY_AUTH_TOKEN", "secret-route-tok")
+    assert tc.get("/api/auth/ping").status_code == 401
+    r_tok_ping = tc.get(
+        "/api/auth/ping", headers={"authorization": "Bearer secret-route-tok"}
+    )
+    assert r_tok_ping.status_code == 200
+    assert r_tok_ping.headers["cache-control"] == "no-store"
+    assert r_tok_ping.json() == {"authenticated": True, "auth_mode": "token"}
+    assert (
+        tc.post(
+            "/api/maps/static-url",
+            content=b"{}",
+            headers={
+                "content-type": "application/json",
+                "authorization": "Bearer secret-route-tok",
+            },
+        ).status_code
+        == 403
+    )
+    monkeypatch.delenv("PROXY_AUTH_TOKEN", raising=False)
+
+    # 3. IAM mode: Host runs BEFORE IAP (bad host -> 400 even without JWT); /api/auth/ping needs no Origin; POST requires Origin
+    monkeypatch.delenv("PROXY_ALLOW_TEST_HOSTS", raising=False)
+    monkeypatch.setenv("PROXY_IAP_AUDIENCE", _TEST_IAP_AUDIENCE)
+    monkeypatch.setenv("PROXY_IAP_AUTH_MODE", "iam")
+    monkeypatch.setenv("PROXY_ALLOWED_HOSTS", _TEST_IAP_HOST)
+    monkeypatch.setenv("PROXY_ALLOWED_ORIGINS", _TEST_IAP_ORIGIN)
+    monkeypatch.setenv("PROXY_ALLOW_REMOTE", "1")
+    tok_iam = _sign_es256_jwt(priv_ec, kid="kid-route-auth")
+
+    r_bad_host = tc.get("/api/auth/ping", headers={"host": "evil.example.com"})
+    assert r_bad_host.status_code == 400
+    assert r_bad_host.headers["cache-control"] == "no-store"
+
+    r_iam_ping = tc.get(
+        "/api/auth/ping",
+        headers={"host": _TEST_IAP_HOST, "x-goog-iap-jwt-assertion": tok_iam},
+    )
+    assert r_iam_ping.status_code == 200
+    assert r_iam_ping.headers["cache-control"] == "no-store"
+    assert r_iam_ping.json() == {"authenticated": True, "auth_mode": "iam"}
+
+    r_iam_post_no_origin = tc.post(
+        "/api/maps/static-url",
+        content=b"{}",
+        headers={
+            "host": _TEST_IAP_HOST,
+            "content-type": "application/json",
+            "x-goog-iap-jwt-assertion": tok_iam,
+        },
+    )
+    assert r_iam_post_no_origin.status_code == 403
+    assert r_iam_post_no_origin.headers["cache-control"] == "no-store"
+
+    # 4. GCIP mode: /api/auth/ping without Origin returns auth_mode="gcip"
+    monkeypatch.setenv("PROXY_IAP_AUTH_MODE", "gcip")
+    monkeypatch.setenv("PROXY_IAP_GCIP_PROJECT_ID", "demo-proj")
+    monkeypatch.setenv("PROXY_IAP_GCIP_TENANT_ID", "tenant-abc")
+    monkeypatch.setenv("PROXY_IAP_ALLOWED_EMAILS", "alice@partner.example")
+    gcip_prefix = "securetoken.google.com/demo-proj/tenant-abc:"
+    tok_gcip = _sign_es256_jwt(
+        priv_ec,
+        kid="kid-route-auth",
+        iss="https://cloud.google.com/iap",
+        sub=f"{gcip_prefix}uid-1",
+        email=f"{gcip_prefix}alice@partner.example",
+        extra_claims={
+            "identity_source": "GCIP",
+            "gcip": {
+                "sub": "uid-1",
+                "email": "alice@partner.example",
+                "email_verified": True,
+                "firebase": {
+                    "tenant": "tenant-abc",
+                    "sign_in_provider": "password",
+                },
+            },
+        },
+    )
+    r_gcip_ping = tc.get(
+        "/api/auth/ping",
+        headers={"host": _TEST_IAP_HOST, "x-goog-iap-jwt-assertion": tok_gcip},
+    )
+    assert r_gcip_ping.status_code == 200
+    assert r_gcip_ping.headers["cache-control"] == "no-store"
+    assert r_gcip_ping.json() == {"authenticated": True, "auth_mode": "gcip"}
