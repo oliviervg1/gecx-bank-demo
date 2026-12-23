@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from 'react'
-import { RefreshCw } from 'lucide-react'
 import type {
   RewardsArrivalLegState,
   RewardsItineraryLegState,
@@ -24,7 +23,6 @@ interface RewardsMapProps {
   showOriginPin: boolean
   areaLabel: string
   hasLiveRoutes: boolean
-  onRetryWalkingRoute?: () => void
 }
 
 const MAX_MAP_MERCHANTS = 6
@@ -228,7 +226,6 @@ export function RewardsMap({
   showOriginPin,
   areaLabel,
   hasLiveRoutes,
-  onRetryWalkingRoute,
 }: RewardsMapProps) {
   const [mapFetchState, setMapFetchState] = useState<{ key: string; url: string | null }>({
     key: '',
@@ -462,27 +459,14 @@ export function RewardsMap({
       {/* Captions and beta cautions strictly below the map frame (never covering Google attribution). */}
       <div className="mt-2 space-y-1.5 text-[0.75rem] text-brand-muted leading-snug">
         {geometry.hasPartialMissingGeometry && (
-          <div
+          <p
             role="status"
             data-testid="rewards-incomplete-route-caption"
-            className="flex flex-wrap items-center justify-between gap-2 text-brand-text"
+            className="text-brand-text"
           >
-            <span>
-              Part of the street walking path could not be loaded. Open the route links below or
-              retry.
-            </span>
-            {onRetryWalkingRoute && (
-              <button
-                type="button"
-                data-testid="retry-walking-route-btn"
-                onClick={onRetryWalkingRoute}
-                className="min-h-11 inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-brand-border-strong bg-white text-[0.75rem] font-semibold text-brand-green hover:border-brand-green transition-colors shrink-0"
-              >
-                <RefreshCw size={13} aria-hidden="true" />
-                <span>Retry walking route</span>
-              </button>
-            )}
-          </div>
+            Part of the street walking path could not be loaded. Open the route links below for
+            directions.
+          </p>
         )}
         {showManualStopOrderCaption && (
           <p data-testid="rewards-illustrative-caption">

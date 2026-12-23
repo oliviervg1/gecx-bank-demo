@@ -19,9 +19,6 @@ _MAX_MAPS_SOURCES = 16
 _MAX_POLYLINE_CHARS = 1800
 
 
-_MAX_POLYLINE_TARGET_CHARS = 500
-
-
 _MAX_ROUTE_DISTANCE_METERS = 500_000
 
 
@@ -67,9 +64,6 @@ _NON_FOOD_CATEGORIES = frozenset({"shops", "florists", "wellness", "activities"}
 _HEAVY_FOOD_CATEGORIES = frozenset({"dining", "food_markets"})
 
 
-_MAX_SLOT_CANDIDATES = 6
-
-
 _CANONICAL_CATEGORIES: tuple[str, ...] = (
     "coffee_and_bakery",
     "dining",
@@ -101,112 +95,6 @@ _CATEGORY_SPOKEN_NAMES: dict[str, str] = {
     "wellness": "wellness and fitness",
     "activities": "arts and activities",
 }
-
-
-_GENERIC_VENUE_TOKENS = frozenset(
-    {
-        "the",
-        "and",
-        "of",
-        "at",
-        "in",
-        "on",
-        "uk",
-        "ltd",
-        "bar",
-        "cafe",
-        "coffee",
-        "shop",
-        "books",
-        "flowers",
-        "london",
-        "manchester",
-        "leeds",
-        "bristol",
-    }
-)
-
-
-_GENERIC_STREET_TOKENS = frozenset(
-    {
-        "street",
-        "road",
-        "lane",
-        "avenue",
-        "square",
-        "place",
-        "court",
-        "close",
-        "drive",
-        "way",
-        "row",
-        "hill",
-        "terrace",
-        "gardens",
-        "arcade",
-        "village",
-        "centre",
-        "center",
-        "north",
-        "south",
-        "east",
-        "west",
-        "uk",
-    }
-)
-
-
-_NON_UK_GEO_TOKENS = frozenset(
-    {
-        "ireland",
-        "dublin",
-        "cork",
-        "galway",
-        "limerick",
-        "france",
-        "paris",
-        "calais",
-        "lille",
-        "normandy",
-        "brittany",
-        "belgium",
-        "brussels",
-        "netherlands",
-        "amsterdam",
-        "guernsey",
-        "jersey",
-        "spain",
-        "germany",
-    }
-)
-
-
-_UK_GEO_CORROBORATORS = frozenset(
-    {
-        "uk",
-        "england",
-        "scotland",
-        "wales",
-        "edinburgh",
-        "cardiff",
-        "glasgow",
-        "birmingham",
-        "liverpool",
-        "sheffield",
-        "newcastle",
-        "belfast",
-        "oxford",
-        "cambridge",
-        "bath",
-        "york",
-        "brighton",
-        "nottingham",
-        "manchester",
-        "leeds",
-        "bristol",
-        "london",
-    }
-)
 
 
 def assist_rewards(
@@ -250,16 +138,17 @@ def assist_rewards(
         query_type: Rewards request type ("nearby_offers", "weekend_itinerary",
             "add_itinerary_stop", "merchant_details", or "source_info"). Use
             "add_itinerary_stop" to add a nearby, named, meal, or between-meal
-            stop onto an active walking itinerary while keeping existing stops
-            intact, or "weekend_itinerary" to start or replace an itinerary.
+            stop onto an active walking itinerary (keeping existing stops when
+            under the 4-stop cap, or prioritising existing stops while making
+            room for an explicitly requested day-part at the 4-stop cap), or
+            "weekend_itinerary" to start or replace an itinerary.
         categories: Comma-separated category slugs ("coffee_and_bakery", "dining",
             "food_markets", "shops", "florists", "wellness", "activities") or
             "all" / "mix".
         location_override: Spoken UK city, neighbourhood, street address, or
             postcode overriding browser or default location.
         location_confirmed: Explicit confirmation ("yes" or "no") when asked to
-            confirm the suggested local area, or when accepting (without naming
-            a category) or declining an itinerary-extension suggestion.
+            confirm the suggested local area or proposed nearest city.
         travel_mode: Requested travel mode ("walking" or "driving").
         day_preference: Target day spoken by the caller ("today", "saturday",
             "sunday", or "weekend"); defaults to today when omitted.

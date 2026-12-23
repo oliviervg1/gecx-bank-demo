@@ -3,7 +3,6 @@ from collections.abc import Callable
 from datetime import date
 from typing import Any
 
-# BEGIN GROUP: dates_iso
 _PLATFORM_CURRENT_DATE_KEY = "current_date"
 
 
@@ -29,9 +28,8 @@ def _parse_iso_date_strict(
         return date(year, month, day)
     except ValueError:
         return None
-# END GROUP: dates_iso
 
-# BEGIN GROUP: dates
+
 _DEFAULT_DEMO_DATE = "2026-11-24"
 _DEFAULT_DEMO_YMD = (2026, 11, 24)
 _MONTH_NAMES = (
@@ -61,9 +59,8 @@ def _parse_demo_date() -> tuple[int, int, int]:
     if parsed is not None:
         return parsed.year, parsed.month, parsed.day
     return _DEFAULT_DEMO_YMD
-# END GROUP: dates
 
-# BEGIN GROUP: core
+
 def _emit_ui_view(payload: dict[str, Any]) -> None:
     """Increment ui_view_state.seq monotonically and attach per-vendor anomaly state on spending views."""
     current = dict(context.state.get("ui_view_state") or {})
@@ -143,9 +140,8 @@ def _unclear_reset_home_response() -> dict[str, str]:
     return {
         "agent_action": f"I've opened your Home summary on screen. {_capabilities_message()}"
     }
-# END GROUP: core
 
-# BEGIN GROUP: spoke_pivot
+
 _DEFAULT_SPOKE_PASS_LIMIT = 4
 
 
@@ -170,9 +166,8 @@ def _stage_spoke_transfer(
         context.state["handoff_context"] = {}
     context.state["target_agent"] = target_agent
     return {"agent_action": action or f"Customer wants to explore {label}."}
-# END GROUP: spoke_pivot
 
-# BEGIN GROUP: money_gbp
+
 def _format_gbp(amount_pence: int) -> str:
     """Format integer pence as £X,XXX when whole pounds else £X,XXX.XX."""
     sign = "-" if amount_pence < 0 else ""
@@ -180,22 +175,19 @@ def _format_gbp(amount_pence: int) -> str:
     if pence == 0:
         return f"{sign}£{pounds:,}"
     return f"{sign}£{pounds:,}.{pence:02d}"
-# END GROUP: money_gbp
 
-# BEGIN GROUP: money_bps
+
 def _format_bps(rate_bps: int) -> str:
     """Format integer basis points as X.XX%."""
     whole, frac = divmod(abs(rate_bps), 100)
     return f"{whole}.{frac:02d}%"
-# END GROUP: money_bps
 
-# BEGIN GROUP: money_half_up
+
 def _half_up(n: int, d: int) -> int:
     """Exact integer half-up division for n >= 0 and d > 0."""
     return (n * 2 + d) // (2 * d)
-# END GROUP: money_half_up
 
-# BEGIN GROUP: money_math
+
 def _to_pence(raw: float | int) -> int:
     """Clamp model-supplied pound float to [0, £10M] and convert to integer pence."""
     fx = float(raw or 0.0)
@@ -203,4 +195,3 @@ def _to_pence(raw: float | int) -> int:
         return 0
     clamped = max(0.0, min(fx, 10_000_000.0))
     return int(math.floor(clamped * 100.0 + 0.5))
-# END GROUP: money_math

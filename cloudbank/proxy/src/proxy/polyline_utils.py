@@ -14,8 +14,7 @@
 
 """Canonical pure-Python Google Encoded Polyline codec, iterative RDP simplifier, and 3dp quantizer.
 
-Imported directly by ``proxy.maps_static_url`` and bundled into
-``assist_rewards/python_function/python_code.py`` by ``cloudbank/scripts/sync_shared.py``.
+Imported directly by ``proxy.maps_static_url`` as the sole polyline RDP compaction layer.
 """
 
 from decimal import ROUND_HALF_UP, Decimal
@@ -201,25 +200,3 @@ def _rdp_simplify_e5(
             ranges.append((start_idx, max_idx))
             ranges.append((max_idx, end_idx))
     return [points_e5[idx] for idx in range(n) if keep[idx]]
-
-
-def _simplify_encoded_polyline(
-    encoded: str,
-    max_chars: int = 500,
-    max_raw_chars: int = _MAX_RAW_POLYLINE_CHARS,
-) -> str:
-    """Validate, decode, and progressively RDP-simplify an encoded polyline within bounded geometric error."""
-    if max_chars < _MIN_POLYLINE_CHARS:
-        return ""
-    pts_e5 = _decode_polyline_e5(encoded, max_raw_chars)
-    if len(pts_e5) < 2:
-        return ""
-    if len(encoded) <= max_chars:
-        return encoded
-    for tol_e5 in _RDP_TOLERANCES_E5:
-        simplified = _rdp_simplify_e5(pts_e5, tol_e5)
-        candidate = _encode_polyline_e5(simplified)
-        if _MIN_POLYLINE_CHARS <= len(candidate) <= max_chars:
-            return candidate
-    # Never fabricate a straight chord when a winding route cannot fit within bounded tolerance.
-    return ""

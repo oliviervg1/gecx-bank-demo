@@ -1,177 +1,24 @@
+import re
 from datetime import date
 from typing import Any
 
-
-def _extract_uk_postcodes(text: str) -> set[str]:
-    """Find normalised UK postcodes ('m1 1by') in text without regex."""
-    tokens = _norm_tokens(text)
-    found: set[str] = set()
-    for idx in range(len(tokens) - 1):
-        outward = tokens[idx]
-        inward = tokens[idx + 1]
-        if (
-            2 <= len(outward) <= 4
-            and outward[0].isalpha()
-            and any(ch.isdigit() for ch in outward)
-            and len(inward) == 3
-            and inward[0].isdigit()
-            and inward[1].isalpha()
-            and inward[2].isalpha()
-        ):
-            found.add(f"{outward} {inward}")
-    return found
-
-
-def _is_corroborated_uk_place(
-    title: str, scoped_summary: str, nearest_dist_m: float
-) -> bool:
-    """Reject non-UK locations inside the lat/lng rectangle and require positive UK corroboration."""
-    if nearest_dist_m <= _OUT_OF_AREA_METERS:
-        return True
-    combined = f"{title} {scoped_summary}"
-    low_combined = combined.lower()
-    has_northern_ireland = "northern ireland" in low_combined
-    # Strip 'northern ireland' before checking 'ireland' so Belfast, Northern Ireland is not falsely rejected.
-    scrubbed_for_non_uk = low_combined.replace("northern ireland", " ")
-    if set(_norm_tokens(scrubbed_for_non_uk)) & _NON_UK_GEO_TOKENS:
-        return False
-    if has_northern_ireland or "united kingdom" in low_combined or "great britain" in low_combined:
-        return True
-    if set(_norm_tokens(combined)) & _UK_GEO_CORROBORATORS:
-        return True
-    return bool(_extract_uk_postcodes(combined))
-
-
-def _street_number_tokens(address: str) -> set[str]:
-    """Extract leading building/house number tokens from the first segment of an address."""
-    first_part = address.split(",", 1)[0]
-    tokens = _norm_tokens(first_part)
-    numbers: set[str] = set()
-    for tok in tokens[:2]:
-        if tok and tok[0].isdigit():
-            numbers.add(tok)
-    return numbers
-
-
-def _has_conflicting_street_number(
-    combined_tokens: list[str], street_tokens: list[str], expected_numbers: set[str]
-) -> bool:
-    """Return True when a different street number immediately precedes a matched street token."""
-    if not expected_numbers or not street_tokens:
-        return False
-    street_set = set(street_tokens)
-    for idx, tok in enumerate(combined_tokens):
-        if tok in street_set and idx > 0:
-            prev = combined_tokens[idx - 1]
-            if prev and prev[0].isdigit() and prev not in expected_numbers:
-                return True
-    return False
-
-
-def _significant_venue_tokens(name: str) -> list[str]:
-    """Extract distinguishing lowercase words from a venue name."""
-    tokens = _norm_tokens(name)
-    filtered = [tok for tok in tokens if len(tok) >= 2 and tok not in _GENERIC_VENUE_TOKENS]
-    return filtered if filtered else [tok for tok in tokens if len(tok) >= 2]
-
-
-def _street_core_tokens(address: str, city_name: str) -> list[str]:
-    """Extract distinguishing street tokens from the first segment of a venue address."""
-    first_part = address.split(",", 1)[0]
-    city_tokens = set(_norm_tokens(city_name))
-    tokens = [
-        tok
-        for tok in _norm_tokens(first_part)
-        if len(tok) >= 3
-        and not tok.isdigit()
-        and tok not in _GENERIC_STREET_TOKENS
-        and tok not in city_tokens
-    ]
-    return tokens
-
-
-def _citation_indices_in_text(segment: str) -> set[int]:
-    """Extract all numeric [N] citation indices appearing inside segment."""
-    indices: set[int] = set()
-    pos = 0
-    while True:
-        start = segment.find("[", pos)
-        if start == -1:
-            break
-        end = segment.find("]", start + 1)
-        if end == -1:
-            break
-        inner = segment[start + 1 : end]
-        if inner.isdigit() and 1 <= len(inner) <= 2:
-            indices.add(int(inner))
-        pos = end + 1
-    return indices
-
-
-def _single_citation_segments(summary: str, citation_idx: int) -> list[str]:
-    """Return summary sentences citing ONLY [citation_idx] (rejecting mixed multi-venue citations)."""
-    if not summary or f"[{citation_idx}]" not in summary:
-        return []
-    matched: list[str] = []
-    for line in summary.splitlines():
-        for sentence in line.split(". "):
-            cited = _citation_indices_in_text(sentence)
-            if cited == {citation_idx}:
-                matched.append(sentence)
-    return matched
-
-
-def _strip_citation_brackets(text: str) -> str:
-    """Remove [N] citation tags from a clause without regex."""
-    out: list[str] = []
-    idx = 0
-    n = len(text)
-    while idx < n:
-        if text[idx] == "[":
-            end = text.find("]", idx + 1)
-            if end != -1 and text[idx + 1 : end].isdigit():
-                idx = end + 1
-                continue
-        out.append(text[idx])
-        idx += 1
-    return " ".join("".join(out).split())
-
-
-def _parse_single_clock(token: str) -> str | None:
-    """Parse strict 24h ('09:00') or 12h ('9am', '5:30 pm') clock time; reject invalid clocks."""
-    raw = " ".join(token.strip().lower().split())
-    if not raw:
-        return None
-    ampm = ""
-    if raw.endswith("am") or raw.endswith("pm"):
-        ampm = raw[-2:]
-        raw = raw[:-2].strip()
-    if not raw:
-        return None
-    if ":" in raw:
-        parts = raw.split(":")
-        if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit() or len(parts[1]) != 2:
-            return None
-        hour = int(parts[0])
-        minute = int(parts[1])
-    elif ampm and raw.isdigit():
-        hour = int(raw)
-        minute = 0
-    else:
-        return None
-    if not (0 <= minute <= 59):
-        return None
-    if ampm:
-        if not (1 <= hour <= 12):
-            return None
-        if ampm == "am":
-            hour = 0 if hour == 12 else hour
-        else:
-            hour = 12 if hour == 12 else hour + 12
-    elif not (0 <= hour <= 23):
-        return None
-    return f"{hour:02d}:{minute:02d}"
-
+_UK_POSTCODE_RE = re.compile(
+    r"\b([A-Za-z]{1,2}\d[A-Za-z\d]?)\s+(\d[A-Za-z]{2})\b"
+)
+# Exclude Crown Dependency postcodes (JE Jersey, GY Guernsey, IM Isle of Man) from UK corroboration.
+_UK_ONLY_POSTCODE_RE = re.compile(
+    r"\b(?!(?:JE|GY|IM)\d)([A-Za-z]{1,2}\d[A-Za-z\d]?)\s+(\d[A-Za-z]{2})\b",
+    re.IGNORECASE,
+)
+_UK_CORROBORATOR_RE = re.compile(
+    r"\b(?:united kingdom|great britain|england|scotland|wales|northern ireland|uk)\b",
+    re.IGNORECASE,
+)
+_CITATION_RE = re.compile(r"\[(\d{1,2})\]")
+_CLOCK_RE = re.compile(r"^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$", re.IGNORECASE)
+_SUBDEPT_SPLIT_RE = re.compile(r"\s*/\s*\[")
+_EXCEPTION_SPLIT_RE = re.compile(r"\[exception\]", re.IGNORECASE)
+_CONTACT_URL_RE = re.compile(r"@|https?://", re.IGNORECASE)
 
 _DAY_TOKEN_TO_IDX: dict[str, int] = {
     "monday": 0,
@@ -191,50 +38,107 @@ _DAY_TOKEN_TO_IDX: dict[str, int] = {
 }
 
 
-def _clock_meridiem(token: str) -> str:
-    """Return explicit trailing 'am' or 'pm' meridiem, or empty string if absent."""
-    low = " ".join(token.strip().lower().split())
-    if low.endswith("am") or low.endswith("pm"):
-        return low[-2:]
-    return ""
+def _extract_uk_postcodes(text: str) -> set[str]:
+    """Find normalised UK postcodes ('m1 1by') in text."""
+    return {
+        f"{m.group(1).lower()} {m.group(2).lower()}"
+        for m in _UK_POSTCODE_RE.finditer(text)
+    }
 
 
-def _clock_to_minutes(hhmm: str) -> int:
-    """Convert normalized 'HH:MM' string into minutes since midnight."""
-    h_s, m_s = hhmm.split(":", 1)
-    return int(h_s) * 60 + int(m_s)
+def _is_corroborated_uk_place(
+    title: str, scoped_summary: str, nearest_dist_m: float
+) -> bool:
+    """Accept places within 25 km of a participating UK city or carrying positive UK corroboration."""
+    if nearest_dist_m <= _OUT_OF_AREA_METERS:
+        return True
+    combined = f"{title} {scoped_summary}"
+    return bool(
+        _UK_CORROBORATOR_RE.search(combined) or _UK_ONLY_POSTCODE_RE.search(combined)
+    )
 
 
-def _parse_single_hours_interval(raw_interval: str) -> str | None:
-    """Parse one strict 'HH:MM-HH:MM' / '10AM-5:30PM' / '1:30-6PM' range with zero noise."""
+def _single_citation_segments(summary: str, citation_idx: int) -> list[str]:
+    """Return summary sentences citing ONLY [citation_idx] (rejecting mixed multi-venue citations)."""
+    if not summary or f"[{citation_idx}]" not in summary:
+        return []
+    matched: list[str] = []
+    for line in summary.splitlines():
+        for sentence in line.split(". "):
+            cited = {int(n) for n in _CITATION_RE.findall(sentence)}
+            if cited == {citation_idx}:
+                matched.append(sentence)
+    return matched
+
+
+def _strip_citation_brackets(text: str) -> str:
+    """Remove [N] citation tags from a clause and collapse whitespace."""
+    return " ".join(_CITATION_RE.sub("", text).split())
+
+
+def _parse_clock_minutes(token: str, *, allow_24: bool = False) -> int | None:
+    """Parse strict 24h ('09:00', optional '24:00') or 12h ('9am', '5:30 pm') clock into minutes."""
+    m = _CLOCK_RE.match(" ".join(token.strip().split()))
+    if m is None:
+        return None
+    hour = int(m.group(1))
+    min_str = m.group(2)
+    ampm = (m.group(3) or "").lower()
+    if min_str is None and not ampm:
+        return None
+    minute = int(min_str) if min_str is not None else 0
+    if not (0 <= minute <= 59):
+        return None
+    if ampm:
+        if not (1 <= hour <= 12):
+            return None
+        hour = (0 if hour == 12 else hour) if ampm == "am" else (12 if hour == 12 else hour + 12)
+    elif allow_24 and hour == 24 and minute == 0:
+        return 1440
+    elif not (0 <= hour <= 23):
+        return None
+    return hour * 60 + minute
+
+
+def _minutes_to_hhmm(total_min: int) -> str:
+    """Format 0..1439 minutes since midnight as 'HH:MM'."""
+    return f"{total_min // 60:02d}:{total_min % 60:02d}"
+
+
+def _parse_single_hours_interval(raw_interval: str) -> tuple[int, int] | None:
+    """Parse one strict 'HH:MM-HH:MM' / '10AM-5:30PM' / '1:30-6PM' range into (start_min, end_min)."""
     normalized = raw_interval.strip().replace("\u2013", "-").replace(" to ", "-")
     parts = [p.strip() for p in normalized.split("-")]
     if len(parts) != 2:
         return None
 
-    left_mer = _clock_meridiem(parts[0])
-    right_mer = _clock_meridiem(parts[1])
+    left_m = _CLOCK_RE.match(" ".join(parts[0].split()))
+    right_m = _CLOCK_RE.match(" ".join(parts[1].split()))
+    if left_m is None or right_m is None:
+        return None
+    left_mer = (left_m.group(3) or "").lower()
+    right_mer = (right_m.group(3) or "").lower()
     # Reject mixed half-marked ranges where only the left endpoint has AM/PM (e.g. '9AM-5:30').
     if left_mer and not right_mer:
         return None
 
-    end_norm = _parse_single_clock(parts[1])
-    if end_norm is None:
+    end_min = _parse_clock_minutes(parts[1])
+    if end_min is None:
         return None
-
     if not left_mer and right_mer:
-        # Resolve unmarked left endpoint strictly in the right endpoint's meridiem first.
-        start_norm = _parse_single_clock(f"{parts[0]}{right_mer}")
-        if start_norm is None:
-            return None
-        if _clock_to_minutes(start_norm) >= _clock_to_minutes(end_norm):
+        start_min = _parse_clock_minutes(f"{parts[0]}{right_mer}")
+        if start_min is None or start_min >= end_min:
             return None
     else:
-        start_norm = _parse_single_clock(parts[0])
-        if start_norm is None or start_norm == end_norm:
+        start_min = _parse_clock_minutes(parts[0])
+        if start_min is None or start_min == end_min:
             return None
+    return start_min, end_min
 
-    return f"{start_norm}-{end_norm}"
+
+def _format_interval_pair(pair: tuple[int, int]) -> str:
+    """Format a (start_min, end_min) pair as 'HH:MM-HH:MM'."""
+    return f"{_minutes_to_hhmm(pair[0])}-{_minutes_to_hhmm(pair[1])}"
 
 
 def _parse_strict_hours_value(raw_val: str) -> tuple[str, str] | None:
@@ -246,25 +150,21 @@ def _parse_strict_hours_value(raw_val: str) -> tuple[str, str] | None:
         return "Closed", "closed"
 
     segments = [seg.strip() for seg in cleaned.split(",")]
-    if len(segments) == 1:
-        parsed = _parse_single_hours_interval(segments[0])
-        return (parsed, "verified") if parsed is not None else None
-    if len(segments) == 2:
-        first = _parse_single_hours_interval(segments[0])
-        second = _parse_single_hours_interval(segments[1])
-        if first is None or second is None:
+    if len(segments) not in (1, 2):
+        return None
+    parsed: list[tuple[int, int]] = []
+    for seg in segments:
+        pair = _parse_single_hours_interval(seg)
+        if pair is None:
             return None
-        s1, e1 = first.split("-", 1)
-        s2, e2 = second.split("-", 1)
-        if not (
-            _clock_to_minutes(s1)
-            < _clock_to_minutes(e1)
-            < _clock_to_minutes(s2)
-            < _clock_to_minutes(e2)
-        ):
-            return None
-        return f"{first}, {second}", "verified"
-    return None
+        parsed.append(pair)
+    if len(parsed) == 1:
+        return _format_interval_pair(parsed[0]), "verified"
+
+    (m1, m2), (m3, m4) = parsed[0], parsed[1]
+    if not (m1 < m2 < m3 < m4):
+        return None
+    return f"{_format_interval_pair(parsed[0])}, {_format_interval_pair(parsed[1])}", "verified"
 
 
 def _format_12h_time(hhmm: str) -> str | None:
@@ -272,19 +172,12 @@ def _format_12h_time(hhmm: str) -> str | None:
     text = hhmm.strip()
     if len(text) != 5 or text[2] != ":":
         return None
-    h_s, m_s = text[:2], text[3:]
-    if not (h_s.isdigit() and m_s.isdigit()):
+    total = _parse_clock_minutes(text, allow_24=True)
+    if total is None:
         return None
-    hour = int(h_s)
-    minute = int(m_s)
-    if not (0 <= minute <= 59):
-        return None
-    if hour == 24 and minute == 0:
+    if total in (0, 1440):
         return "midnight"
-    if not (0 <= hour <= 23):
-        return None
-    if hour == 0 and minute == 0:
-        return "midnight"
+    hour, minute = divmod(total, 60)
     if hour == 0:
         return f"12:{minute:02d}am"
     if hour < 12:
@@ -305,8 +198,7 @@ def _format_spoken_hours(hours_text: str) -> str:
 
     spoken_parts: list[str] = []
     for raw_seg in cleaned.split(","):
-        seg = raw_seg.strip().replace("\u2013", "-")
-        bounds = [b.strip() for b in seg.split("-")]
+        bounds = [b.strip() for b in raw_seg.strip().replace("\u2013", "-").split("-")]
         if len(bounds) != 2:
             return cleaned
         start_spoken = _format_12h_time(bounds[0])
@@ -314,19 +206,12 @@ def _format_spoken_hours(hours_text: str) -> str:
         if start_spoken is None or end_spoken is None:
             return cleaned
         spoken_parts.append(f"{start_spoken} to {end_spoken}")
-    if not spoken_parts:
-        return cleaned
-    return " and ".join(spoken_parts)
+    return " and ".join(spoken_parts) if spoken_parts else cleaned
 
 
 def _expand_day_spec(spec: str) -> tuple[set[int], bool] | None:
     """Expand a strict weekday selector ('Mon-Sat', 'Mon-Wed, Fri-Sat', 'Saturday', 'Weekday')."""
-    cleaned = spec.strip()
-    if cleaned.startswith("["):
-        bracket_end = cleaned.find("]")
-        if bracket_end == -1:
-            return None
-        cleaned = cleaned[bracket_end + 1 :].strip()
+    cleaned = re.sub(r"^\[[^\]]+\]\s*", "", spec.strip())
     if cleaned.lower().startswith("hours"):
         cleaned = cleaned[5:].lstrip(" :-")
     if not cleaned:
@@ -350,62 +235,29 @@ def _expand_day_spec(spec: str) -> tuple[set[int], bool] | None:
                 or bounds[1] not in _DAY_TOKEN_TO_IDX
             ):
                 return None
-            cur = _DAY_TOKEN_TO_IDX[bounds[0]]
-            end = _DAY_TOKEN_TO_IDX[bounds[1]]
+            cur, end = _DAY_TOKEN_TO_IDX[bounds[0]], _DAY_TOKEN_TO_IDX[bounds[1]]
             while True:
                 days.add(cur)
                 if cur == end:
                     break
                 cur = (cur + 1) % 7
-            continue
-        if part in _DAY_TOKEN_TO_IDX:
+        elif part in _DAY_TOKEN_TO_IDX:
             days.add(_DAY_TOKEN_TO_IDX[part])
-            continue
-        return None
+        else:
+            return None
     return (days, is_generic_weekday) if days else None
-
-
-def _is_contact_text(text: str) -> bool:
-    """Return True if text contains URL or email markers that must never be parsed as hours."""
-    low = text.lower()
-    return "@" in low or "http://" in low or "https://" in low
-
-
-def _split_exception_blocks(text: str) -> tuple[str, list[str]]:
-    """Split text on '[Exception]' (case-insensitive) into (before_text, exception_blocks)."""
-    marker = "[exception]"
-    low = text.lower()
-    idx = low.find(marker)
-    if idx == -1:
-        return text.strip(), []
-    before = text[:idx].strip()
-    blocks: list[str] = []
-    pos = idx + len(marker)
-    while True:
-        nxt = low.find(marker, pos)
-        if nxt == -1:
-            tail = text[pos:].strip()
-            if tail:
-                blocks.append(tail)
-            break
-        part = text[pos:nxt].strip()
-        if part:
-            blocks.append(part)
-        pos = nxt + len(marker)
-    return before, blocks
 
 
 def _split_primary_and_exceptions(chunk: str) -> tuple[str, list[str]]:
     """Separate primary venue regular hours from [Exception] blocks, skipping sub-departments."""
-    normalized = chunk.replace("/[", " / [").replace("/ [", " / [")
-    sections = normalized.split(" / [")
-    primary_regular, exc_blocks = _split_exception_blocks(sections[0])
+    sections = _SUBDEPT_SPLIT_RE.split(chunk)
+    primary_parts = _EXCEPTION_SPLIT_RE.split(sections[0])
+    primary_regular = primary_parts[0].strip()
+    exc_blocks = [p.strip() for p in primary_parts[1:] if p.strip()]
     for sec in sections[1:]:
         if sec.lower().startswith("exception]"):
-            first_exc, extra_excs = _split_exception_blocks(sec[len("exception]") :])
-            if first_exc:
-                exc_blocks.append(first_exc)
-            exc_blocks.extend(extra_excs)
+            tail_parts = _EXCEPTION_SPLIT_RE.split(sec[len("exception]") :])
+            exc_blocks.extend(p.strip() for p in tail_parts if p.strip())
     return primary_regular, exc_blocks
 
 
@@ -424,23 +276,20 @@ def _extract_exception_hours(
                 if target_iso in clause:
                     return "uncertain", None
                 continue
-            date_part, val_part = clause.split(":", 1)
-            date_part = date_part.strip()
+            date_part, val_part = (s.strip() for s in clause.split(":", 1))
             matched_date = False
             if " to " in date_part:
-                bounds = date_part.split(" to ", 1)
-                start_d = _parse_iso_date_strict(bounds[0])
-                end_d = _parse_iso_date_strict(bounds[1])
+                start_raw, end_raw = date_part.split(" to ", 1)
+                start_d = _parse_iso_date_strict(start_raw)
+                end_d = _parse_iso_date_strict(end_raw)
                 if start_d is not None and end_d is not None:
-                    if start_d <= target_date <= end_d:
-                        matched_date = True
+                    matched_date = start_d <= target_date <= end_d
                 elif target_iso in date_part:
                     return "uncertain", None
             else:
                 single_d = _parse_iso_date_strict(date_part)
                 if single_d is not None:
-                    if single_d == target_date:
-                        matched_date = True
+                    matched_date = single_d == target_date
                 elif target_iso in date_part:
                     return "uncertain", None
             if matched_date:
@@ -450,9 +299,7 @@ def _extract_exception_hours(
                 matched_values.add(parsed)
     if not matched_values:
         return "absent", None
-    if len(matched_values) > 1:
-        return "uncertain", None
-    return "matched", next(iter(matched_values))
+    return ("matched", next(iter(matched_values))) if len(matched_values) == 1 else ("uncertain", None)
 
 
 def _trim_parenthetical_tail(chunk: str) -> str:
@@ -473,27 +320,24 @@ def _parse_regular_hours_clause(
 ) -> tuple[int, tuple[str, str]] | None:
     """Parse one regular-hours clause and return (specificity_rank, (hours, status)) or None."""
     clause = raw_clause.strip()
-    if not clause or _is_contact_text(clause):
+    if not clause or _CONTACT_URL_RE.search(clause):
         return None
-    day_spec_text = ""
-    val_text = ""
     colon_idx = clause.find(":")
     if colon_idx > 0 and not clause[colon_idx - 1].isdigit():
-        left = clause[:colon_idx]
-        right = clause[colon_idx + 1 :]
+        left, right = clause[:colon_idx], clause[colon_idx + 1 :]
         if left.strip().lower() == "hours":
             parts_sp = right.strip().split(None, 1)
-            if len(parts_sp) == 2:
-                day_spec_text, val_text = parts_sp[0], parts_sp[1]
+            if len(parts_sp) != 2:
+                return None
+            day_spec_text, val_text = parts_sp
         else:
             day_spec_text, val_text = left, right
     else:
         parts_sp = clause.split(None, 1)
-        if len(parts_sp) == 2:
-            day_spec_text, val_text = parts_sp[0], parts_sp[1]
+        if len(parts_sp) != 2:
+            return None
+        day_spec_text, val_text = parts_sp
 
-    if not day_spec_text or not val_text:
-        return None
     expanded = _expand_day_spec(day_spec_text)
     if expanded is None:
         return None
@@ -530,7 +374,7 @@ def _extract_day_hours(
     for seg in segments:
         for raw_chunk in seg.split("\u00b7"):
             chunk = _trim_parenthetical_tail(raw_chunk)
-            if not chunk or _is_contact_text(chunk):
+            if not chunk or _CONTACT_URL_RE.search(chunk):
                 continue
             regular_part, exc_blocks = _split_primary_and_exceptions(chunk)
             if regular_part:
@@ -548,10 +392,8 @@ def _extract_day_hours(
     for section in regular_sections:
         for clause in section.split(";"):
             candidate = _parse_regular_hours_clause(clause, target_wd)
-            if candidate is None:
-                continue
-            priority, parsed = candidate
-            matches_by_priority.setdefault(priority, set()).add(parsed)
+            if candidate is not None:
+                matches_by_priority.setdefault(candidate[0], set()).add(candidate[1])
 
     if matches_by_priority:
         best_values = matches_by_priority[min(matches_by_priority)]
@@ -560,13 +402,64 @@ def _extract_day_hours(
     return fallback_clean, fallback_status
 
 
+def _contains_token_seq(haystack: list[str], needle: list[str]) -> bool:
+    """Return True when needle appears as a contiguous whole-token sequence inside haystack."""
+    if not needle or len(needle) > len(haystack):
+        return False
+    return any(
+        haystack[i : i + len(needle)] == needle
+        for i in range(len(haystack) - len(needle) + 1)
+    )
+
+
+def _matches_unpinned_place(
+    merchant: dict[str, Any],
+    lat: float,
+    lng: float,
+    attr_title: str,
+    scoped_text: str,
+) -> bool:
+    """Verify unpinned place match: <=250m, whole-token name, non-conflicting street number, and address/postcode."""
+    if (
+        _haversine_meters(float(merchant["lat"]), float(merchant["lng"]), lat, lng)
+        > _PLACE_MATCH_MAX_METERS
+    ):
+        return False
+    combined = f"{attr_title} {scoped_text}"
+    combined_tokens = _norm_tokens(combined)
+    name_tokens = _norm_tokens(str(merchant["name"]))
+    if not _contains_token_seq(combined_tokens, name_tokens):
+        return False
+
+    expected_postcode = " ".join(_norm_tokens(str(merchant["postcode"])))
+    found_postcodes = _extract_uk_postcodes(combined)
+    if found_postcodes and expected_postcode not in found_postcodes:
+        return False
+
+    first_line_tokens = _norm_tokens(str(merchant["address"]).split(",", 1)[0])
+    # Always reject a conflicting building number on the same street before accepting address or postcode.
+    if len(first_line_tokens) >= 2 and first_line_tokens[0][0].isdigit():
+        expected_num = first_line_tokens[0]
+        street_tail = first_line_tokens[1:]
+        tail_len = len(street_tail)
+        for idx in range(1, len(combined_tokens) - tail_len + 1):
+            if combined_tokens[idx : idx + tail_len] == street_tail:
+                prev_tok = combined_tokens[idx - 1]
+                if prev_tok[0].isdigit() and prev_tok != expected_num:
+                    return False
+
+    return _contains_token_seq(combined_tokens, first_line_tokens) or (
+        expected_postcode in found_postcodes
+    )
+
+
 def _verify_place_match(
     merchant: dict[str, Any],
     body: dict[str, Any] | None,
     target_date: date,
     day_key: str,
 ) -> dict[str, Any]:
-    """Verify PlaceView strictly: pinned place_id if set, else <=250m + name + street/postcode."""
+    """Verify PlaceView strictly: pinned place_id if set, else <=250m + name + postcode/address."""
     fallback_hours = _safe_ui_text(str(merchant["fallback_hours_by_day"][day_key]), 40)
     fallback_status = "closed" if fallback_hours.lower() == "closed" else "unverified"
     fallback_result = {
@@ -580,13 +473,8 @@ def _verify_place_match(
 
     summary = str(body.get("summary") or "")
     merchant_pid = str(merchant.get("place_id") or "").strip()
-    sig_tokens = _significant_venue_tokens(str(merchant["name"]))
-    city_name = str(_REWARDS_CITIES[str(merchant["city"])]["display_name"])
-    street_tokens = _street_core_tokens(str(merchant["address"]), city_name)
-    street_numbers = _street_number_tokens(str(merchant["address"]))
-    expected_postcode = " ".join(_norm_tokens(str(merchant["postcode"])))
-
     matched_candidates: list[dict[str, Any]] = []
+
     for idx, place in enumerate(body.get("places") or []):
         if not isinstance(place, dict):
             continue
@@ -598,39 +486,16 @@ def _verify_place_match(
         if lat is None or lng is None:
             continue
 
-        # When catalogue pins place_id, require exact match (never accept a conflicting branch ID).
         if merchant_pid:
             if str(place.get("id") or "").strip() != merchant_pid:
                 continue
         else:
-            dist = _haversine_meters(
-                float(merchant["lat"]), float(merchant["lng"]), lat, lng
-            )
-            if dist > _PLACE_MATCH_MAX_METERS:
-                continue
             attr_raw = place.get("attribution")
-            attr_title = (
-                str(attr_raw.get("title") or "") if isinstance(attr_raw, dict) else ""
-            )
+            attr_title = str(attr_raw.get("title") or "") if isinstance(attr_raw, dict) else ""
             scoped_text = " ".join(_single_citation_segments(summary, idx))
-            combined = f"{attr_title} {scoped_text}"
-            combined_tokens = _norm_tokens(combined)
-            haystack = set(combined_tokens)
-            if sig_tokens and not all(tok in haystack for tok in sig_tokens):
-                continue
-            found_postcodes = _extract_uk_postcodes(combined)
-            if found_postcodes and expected_postcode not in found_postcodes:
-                continue
-            if _has_conflicting_street_number(combined_tokens, street_tokens, street_numbers):
-                continue
-            has_postcode = expected_postcode in found_postcodes
-            has_street = bool(street_tokens) and any(
-                st in haystack for st in street_tokens
-            )
-            if not (has_postcode or has_street):
+            if not _matches_unpinned_place(merchant, lat, lng, attr_title, scoped_text):
                 continue
 
-        # Require valid Google Maps attribution before surfacing live hours or links.
         valid_source = _extract_valid_attribution(place.get("attribution"), "place")
         if valid_source is None:
             continue
@@ -657,10 +522,7 @@ def _verify_place_match(
             return candidate_entry
         matched_candidates.append(candidate_entry)
 
-    # For unpinned matches, require a single unambiguous branch; multiple indistinguishable branches fall back.
-    if len(matched_candidates) == 1:
-        return matched_candidates[0]
-    return fallback_result
+    return matched_candidates[0] if len(matched_candidates) == 1 else fallback_result
 
 
 def _parse_strict_duration_minutes(duration_str: Any) -> int | None:
@@ -704,14 +566,8 @@ def _parse_route_result(
                     poly = ""
                     if want_polyline:
                         raw_poly = route.get("encodedPolyline")
-                        if isinstance(raw_poly, str):
-                            simplified = _simplify_encoded_polyline(
-                                raw_poly,
-                                max_chars=_MAX_POLYLINE_TARGET_CHARS,
-                                max_raw_chars=_MAX_RAW_POLYLINE_CHARS,
-                            )
-                            if simplified and _is_valid_polyline(simplified):
-                                poly = simplified
+                        if _is_valid_polyline(raw_poly):
+                            poly = raw_poly
                     raw_title = valid_source["title"]
                     if route_label and (
                         raw_title.startswith("(")
@@ -762,11 +618,9 @@ def _parse_weather_result(
         str(desc_obj.get("text") or "") if isinstance(desc_obj, dict) else "", 80
     )
     if isinstance(weather.get("temperature"), dict):
-        temp_obj = weather["temperature"]
-        is_daily_high = False
+        temp_obj, is_daily_high = weather["temperature"], False
     elif isinstance(weather.get("maxTemperature"), dict):
-        temp_obj = weather["maxTemperature"]
-        is_daily_high = True
+        temp_obj, is_daily_high = weather["maxTemperature"], True
     else:
         return None, None
     if temp_obj.get("unit") != "CELSIUS":
@@ -786,9 +640,7 @@ def _parse_weather_result(
     if isinstance(raw_rain, bool) or not isinstance(raw_rain, (int, float)):
         return None, None
     frain = float(raw_rain)
-    if not math.isfinite(frain) or not (0.0 <= frain <= 100.0):
-        return None, None
-    if not summary:
+    if not math.isfinite(frain) or not (0.0 <= frain <= 100.0) or not summary:
         return None, None
 
     raw_ptype = str(prob_obj.get("type") or "").strip().upper()

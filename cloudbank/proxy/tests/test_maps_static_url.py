@@ -20,11 +20,12 @@ from proxy.maps_static_url import (
     build_static_map_url,
 )
 from proxy.polyline_utils import (
+    _RDP_TOLERANCES_E5,
     _decode_polyline_e5,
     _encode_polyline_e5,
     _format_coord_3dp,
     _quantize_coord_3dp,
-    _simplify_encoded_polyline,
+    _rdp_simplify_e5,
 )
 
 
@@ -158,6 +159,7 @@ def test_polyline_codec_round_trip_and_malformed_rejection() -> None:
     for bad in (
         "",
         "?",
+        "~~",
         "bad space!",
         "_p~iF~ps|U\n",
         "|" * 60,  # truncated continuation bits
@@ -165,7 +167,6 @@ def test_polyline_codec_round_trip_and_malformed_rejection() -> None:
         _encode_polyline([(90.0, 0.0), (90.0, 0.0)]) + "?",  # trailing odd value
     ):
         assert _decode_polyline(bad) == [], bad
-        assert _simplify_encoded_polyline(bad, max_chars=200) == "", bad
 
     assert _encode_polyline_e5([(9_100_000, 0), (5_000_000, 0)]) == ""
     assert _encode_polyline_e5([(5_348_000, -223_000)]) == ""
@@ -180,7 +181,13 @@ def test_rdp_simplification_preserves_right_angle_bend_and_never_fabricates_stra
     raw_encoded = _encode_polyline(dense)
     assert len(raw_encoded) > 1800  # larger than schema wire limit, within 20k raw limit
 
-    simplified = _simplify_encoded_polyline(raw_encoded, max_chars=450)
+    pts_e5 = _decode_polyline_e5(raw_encoded)
+    simplified = ""
+    for tol in _RDP_TOLERANCES_E5:
+        cand = _encode_polyline_e5(_rdp_simplify_e5(pts_e5, tol))
+        if 2 <= len(cand) <= 450:
+            simplified = cand
+            break
     assert 2 <= len(simplified) <= 450
     decoded = _decode_polyline(simplified)
     assert len(decoded) >= 3
@@ -190,13 +197,11 @@ def test_rdp_simplification_preserves_right_angle_bend_and_never_fabricates_stra
     assert _min_distance_deg(decoded, corner) <= 0.00025
 
     # A real ~156 m street dogleg (141 E5 off the chord) MUST NOT silently collapse to its
-    # endpoints-only chord when the budget matches len(endpoints_only).
+    # endpoints-only chord at any bounded RDP tolerance.
     block_dogleg = [(53.0, -2.0), (53.002, -2.0), (53.002, -1.998)]
-    block_enc = _encode_polyline(block_dogleg)
-    chord_enc = _encode_polyline([block_dogleg[0], block_dogleg[-1]])
-    assert len(block_enc) > len(chord_enc)
-    assert _simplify_encoded_polyline(block_enc, max_chars=len(chord_enc)) == ""
-    assert _simplify_encoded_polyline(block_enc, max_chars=len(block_enc)) == block_enc
+    block_e5 = _decode_polyline_e5(_encode_polyline(block_dogleg))
+    for tol in _RDP_TOLERANCES_E5:
+        assert len(_rdp_simplify_e5(block_e5, tol)) == 3
 
 
 def test_static_map_request_allows_six_polylines_and_compacts_signed_urls_under_8192(
@@ -273,7 +278,18 @@ def test_static_map_request_allows_six_polylines_and_compacts_signed_urls_under_
         zigzag_pts.append((z_lat, z_lng))
     zigzag_enc = _encode_polyline(zigzag_pts)
     assert 700 < len(zigzag_enc) <= 1800
-    assert _simplify_encoded_polyline(zigzag_enc, max_chars=600) == ""
+    zigzag_e5 = _decode_polyline_e5(zigzag_enc)
+    assert all(len(_encode_polyline_e5(_rdp_simplify_e5(zigzag_e5, tol))) > 600 for tol in _RDP_TOLERANCES_E5)
+
+    # Truncated varint ("~~") falls back to markers-only even when raw URL fits under 8,192 chars.
+    bad_poly_req = StaticMapUrlRequest(
+        merchantIds=["pilot-stop-1", "pilot-stop-2"],
+        mode="itinerary",
+        encodedPolylines=["~~"],
+    )
+    bad_poly_url = build_static_map_url(bad_poly_req)
+    assert bad_poly_url is not None
+    assert "path" not in urllib.parse.parse_qs(urllib.parse.urlsplit(bad_poly_url).query)
 
     mixed_polys = [zigzag_enc, *dense_polys[:5]]
     mixed_req = StaticMapUrlRequest(

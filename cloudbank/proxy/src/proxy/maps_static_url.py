@@ -14,8 +14,8 @@ ToS & security invariants:
   HMAC-SHA1 URL signing is enabled): when itinerary polylines exceed the cap,
   progressively compacts them across bounded-error Ramer-Douglas-Peucker
   tolerances (up to 22 E5, ~24 m) so all routes keep their street bends, and
-  falls back to markers-only (never fabricating straight chords) if over-budget
-  polylines cannot decode or still exceed the cap at the maximum tolerance.
+  falls back to markers-only (never fabricating straight chords) if any
+  polyline cannot decode or polylines still exceed the cap at the maximum tolerance.
 - Never logs request payloads, coordinates, API keys, signing secrets, or
   generated URLs.
 """
@@ -317,22 +317,22 @@ def build_static_map_url(req: StaticMapUrlRequest) -> str | None:
         )
 
     if req.mode == "itinerary" and req.encodedPolylines:
-        path_params = [
-            ("path", f"{_STATIC_MAP_PATH_STYLE}|enc:{poly}")
-            for poly in req.encodedPolylines
-        ]
-        url_with_paths = _assemble_url(
-            [*base_params, *path_params, ("key", api_key)],
-            signing_secret,
-        )
-        if len(url_with_paths) <= MAX_STATIC_MAP_URL_LEN:
-            return url_with_paths
-
         decoded_legs = [
             _decode_polyline_e5(poly, _MAX_WIRE_POLYLINE_CHARS)
             for poly in req.encodedPolylines
         ]
         if all(len(pts) >= 2 for pts in decoded_legs):
+            path_params = [
+                ("path", f"{_STATIC_MAP_PATH_STYLE}|enc:{poly}")
+                for poly in req.encodedPolylines
+            ]
+            url_with_paths = _assemble_url(
+                [*base_params, *path_params, ("key", api_key)],
+                signing_secret,
+            )
+            if len(url_with_paths) <= MAX_STATIC_MAP_URL_LEN:
+                return url_with_paths
+
             for tol_e5 in _RDP_TOLERANCES_E5:
                 compacted: list[str] = []
                 for orig_poly, pts_e5 in zip(
@@ -354,6 +354,6 @@ def build_static_map_url(req: StaticMapUrlRequest) -> str | None:
                 if len(candidate_url) <= MAX_STATIC_MAP_URL_LEN:
                     return candidate_url
 
-    # Markers-only fallback when polylines are absent, un-decodable when over budget,
+    # Markers-only fallback when polylines are absent, un-decodable,
     # or still exceed MAX_STATIC_MAP_URL_LEN at the maximum bounded RDP tolerance.
     return _assemble_url([*base_params, ("key", api_key)], signing_secret)

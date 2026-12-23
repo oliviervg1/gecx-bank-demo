@@ -23,7 +23,7 @@ flowchart LR
 
 ### Micro-Agent Anatomy
 
-Every agent pairs a concise slot-extraction `instruction.txt` with a single exposed Python controller (receiving only its declared helper groups from `cxas_shared/controller_common.py`, with `assist_rewards` assembled deterministically from `cxas_shared/rewards/*.py`) and two byte-identical model callbacks (`10` synced callback files across the `5` agents):
+Every agent pairs a concise slot-extraction `instruction.txt` with a single exposed Python controller (receiving the shared helper body from `cxas_shared/controller_common.py`, with `assist_rewards` assembled deterministically from `cxas_shared/rewards/*.py`) and two byte-identical model callbacks (`10` synced callback files across the `5` agents):
 
 ```mermaid
 flowchart TD
@@ -105,7 +105,7 @@ All `OBJECT` variables declare `{"type": "OBJECT", "required": []}` with no `pro
 | `unclear_count` | `STRING` | All 5 controllers | All 5 controllers | Shared 2-strike counter (`"0"` / `"1"`, resets to `"0"` and clears pending flags on Strike 2 without hanging up). |
 | `everyday_state` | `OBJECT` | `assist_everyday_banking` | `assist_everyday_banking` | Tracks `pending_anomaly_vendor`, `anomaly_by_vendor`, `pending_redirect_offer` (`{vendor, monthly_pence}` or `{}`), `last_discussed_subscription`. |
 | `mortgage_state` | `OBJECT` | `assist_mortgages` | `assist_mortgages` | Tracks `pending_savings_pivot` for renter deposit-timeline follow-up turns. |
-| `rewards_state` | `OBJECT` | `assist_rewards` | `assist_rewards` | Tracks the 4-stage conversational discovery state (`stage`, `confirmed_origin_key`, `selected_categories`, `last_overview_ids`, pending intent/day/mode/categories/extend/retry slots, sticky `override_location`, and `last_browser_grant_id`). |
+| `rewards_state` | `OBJECT` | `assist_rewards` | `assist_rewards` | Tracks the 8-key conversational discovery state (`stage`, `confirmed_origin_key`, `last_browser_grant_id`, sticky `override_location`, `selected_categories`, `overview`, `pending`, and `itinerary`). |
 | `pass_turn_id` / `pass_count` | `STRING` | `before_model_guard` | `before_model_guard`, Controllers | Per-invocation loop guard (`_MAX_PASSES = 8`). |
 | `call_complete` | `STRING` | All 5 controllers, callbacks | `before_model_guard`, `after_model_guard` | `""` -> `"true"` (farewell staged) -> `"released"` (`end_session` emitted). |
 | `escalation_reason` | `STRING` | Controllers, callbacks | `before_model_guard`, `after_model_guard` | Reason attached to `Part.from_end_session` (e.g. `CALL_COMPLETED`). |
@@ -129,8 +129,7 @@ flowchart LR
     Rewards["shared/rewards_merchants.json"] --> SyncShared
     Rewards --> ProxyMaps["proxy/src/proxy/maps_static_url.py"]
     Rewards --> WebRewards["web/src/data/rewardsCatalog.ts"]
-    PolyUtils["proxy/src/proxy/polyline_utils.py"] --> SyncShared
-    PolyUtils --> ProxyMaps
+    PolyUtils["proxy/src/proxy/polyline_utils.py"] --> ProxyMaps
     Tags["shared/composite_v2_tags.json"] --> PyTest
     Tags --> ProxyRelay
     Parity["shared/parity_vectors.json"] --> PyParity["tests/test_parity_vectors.py"]
@@ -150,7 +149,7 @@ flowchart LR
 ### DO / DO NOT Cheatsheet
 
 - **DO** store all money in integer `*_pence` and rates in integer `*_bps`, using integer `half_up(n, d)` and integer bisection.
-- **DO** stage agent transfers exclusively via `context.state["target_agent"]`, edit shared callbacks in `cxas_shared/callbacks/`, modular rewards helpers in `cxas_shared/rewards/`, static rewards prompt examples in `cxas_shared/prompts/`, shared controller helpers in `cxas_shared/controller_common.py`, canonical polyline helpers in `proxy/src/proxy/polyline_utils.py`, official help hosts in `shared/official_help_hosts.json`, and personas in `shared/personas/*.json`, then run `uv run --locked python scripts/sync_shared.py --write`.
+- **DO** stage agent transfers exclusively via `context.state["target_agent"]`, edit shared callbacks in `cxas_shared/callbacks/`, modular rewards helpers in `cxas_shared/rewards/`, static rewards prompt examples in `cxas_shared/prompts/`, shared controller helpers in `cxas_shared/controller_common.py`, official help hosts in `shared/official_help_hosts.json`, and personas in `shared/personas/*.json`, then run `uv run --locked python scripts/sync_shared.py --write`.
 - **DO** deploy via `./push.sh --yes` (local gates including golden and simulation preflights + `OVERWRITE` import via `scripts/manage_app.py` + orphan tool check + `run_golden_evals.py sync`) using gitignored `gecx-config.json` (copied from `gecx-config.example.json`) or `CLOUDBANK_*` environment variables.
 - **DO NOT** reference `{customer_snapshot}` or `{ui_view_state}` in any prompt, use `{@AGENT: ...}` tokens, or expose `transfer_to_agent`, `end_session`, or `search_help` to the model.
 - **DO NOT** run `cxas push-eval` (it mis-orders multi-agent transfer steps) or bind `cloudbank/proxy` to `0.0.0.0` outside single-origin Cloud Run Direct IAP (`scripts/deploy_cloud_run.sh` with `PROXY_IAP_AUDIENCE` and a dedicated least-privilege `--service-account`).
