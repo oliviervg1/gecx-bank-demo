@@ -1318,12 +1318,11 @@ def test_distinct_same_city_postcodes_browser_revocation_and_non_uk_rejection(
     assert m3_dist > m1_dist
     assert m3_ids != m1_ids
 
-    # Reset override via browser GPS (integral Struct float grant_id=1.0), then simultaneous reset + spoken override ("Leeds") + replay same token!
+    # Reset override via browser GPS (integral Struct float grant_id=1.0), then simultaneous new grant + spoken override ("Leeds") + replay same grant_id!
     state["customer_location"] = {
         "lat": 51.5128,
         "lng": -0.1322,
         "source": "browser",
-        "clear_override_id": "reset-rev-1",
         "grant_id": 1.0,
     }
     ns["assist_rewards"](query_type="nearby_offers", categories="all", day_preference="saturday")
@@ -1331,12 +1330,11 @@ def test_distinct_same_city_postcodes_browser_revocation_and_non_uk_rejection(
     assert state["ui_view_state"]["rewards_location_grant_id"] == 1
     assert state["ui_view_state"]["rewards_city"] == "London"
 
-    # New reset token arrives WITH simultaneous spoken "Leeds": reset-rev-2 consumed FIRST, so Leeds wins & persists!
+    # New monotonic grant_id arrives WITH simultaneous spoken "Leeds": grant_id=2 consumed FIRST, so Leeds wins & persists!
     state["customer_location"] = {
         "lat": 51.5128,
         "lng": -0.1322,
         "source": "browser",
-        "clear_override_id": "reset-rev-2",
         "grant_id": 2,
     }
     ns["assist_rewards"](
@@ -1348,24 +1346,54 @@ def test_distinct_same_city_postcodes_browser_revocation_and_non_uk_rejection(
     assert state["ui_view_state"]["rewards_city"] == "Leeds"
     assert state["ui_view_state"]["rewards_location_source"] == "spoken"
     assert "rewards_location_grant_id" not in state["ui_view_state"]
-    assert state["rewards_state"]["last_cleared_override_id"] == "reset-rev-2"
+    assert state["rewards_state"]["last_browser_grant_id"] == 2
 
-    # Replaying the same clear_override_id across reconnect/resume does NOT wipe Leeds!
+    # Replaying the same grant_id OR an older grant_id does NOT wipe Leeds or regress last_browser_grant_id!
     ns["assist_rewards"](query_type="weekend_itinerary", categories="all", day_preference="saturday")
     assert state["ui_view_state"]["rewards_city"] == "Leeds"
     assert state["ui_view_state"]["rewards_location_source"] == "spoken"
 
-    # Clear override via fresh reset-rev-3, then revoke browser GPS -> falls back to persona Manchester and asks Stage 1!
     state["customer_location"] = {
         "lat": 51.5128,
         "lng": -0.1322,
         "source": "browser",
-        "clear_override_id": "reset-rev-3",
+        "grant_id": 1,
+    }
+    ns["assist_rewards"](query_type="nearby_offers", categories="all", day_preference="saturday")
+    assert state["ui_view_state"]["rewards_city"] == "Leeds"
+    assert state["ui_view_state"]["rewards_location_source"] == "spoken"
+    assert state["rewards_state"]["last_browser_grant_id"] == 2
+
+    # Revoking browser GPS preserves spoken Leeds and keeps last_browser_grant_id=2 intact
+    state["customer_location"] = {}
+    ns["assist_rewards"](query_type="nearby_offers", categories="all", day_preference="saturday")
+    assert state["ui_view_state"]["rewards_city"] == "Leeds"
+    assert state["ui_view_state"]["rewards_location_source"] == "spoken"
+    assert state["rewards_state"]["last_browser_grant_id"] == 2
+
+    # Clear override via fresh grant_id=3, then verify stale older grant_id=2 with no saved override
+    # is ignored in Step 4 and falls back to persona Manchester instead of using older coordinates!
+    state["customer_location"] = {
+        "lat": 51.5128,
+        "lng": -0.1322,
+        "source": "browser",
         "grant_id": 3,
     }
     ns["assist_rewards"](query_type="nearby_offers", categories="all", day_preference="saturday")
     assert state["ui_view_state"]["rewards_city"] == "London"
     assert state["ui_view_state"]["rewards_location_grant_id"] == 3
+
+    state["customer_location"] = {
+        "lat": 51.5128,
+        "lng": -0.1322,
+        "source": "browser",
+        "grant_id": 2,
+    }
+    ns["assist_rewards"](query_type="nearby_offers", categories="all", day_preference="saturday")
+    assert state["ui_view_state"]["rewards_city"] == "Manchester"
+    assert state["ui_view_state"]["rewards_location_source"] == "persona"
+    assert "rewards_location_grant_id" not in state["ui_view_state"]
+    assert state["rewards_state"]["last_browser_grant_id"] == 3
 
     # Non-integral or boolean grant_id fails closed to persona instead of emitting schema-invalid browser ui_state
     for bad_grant_id in (True, 2.5, 0):
@@ -5137,3 +5165,69 @@ def test_mcp_error_diagnostics_and_top_level_exception_are_pii_safe(
     assert "RuntimeError" in caplog.text
     assert "secret-address-42-oxford-street-51.515" not in caplog.text
     assert ":" in caplog.text
+
+
+def test_rewards_merchant_saving_pence_and_coord_3dp_vectors(
+    struct_fixtures: dict[str, dict[str, Any]],
+) -> None:
+    """Verify exact merchant savings rounding and 3dp half-up quantization in assist_rewards."""
+    state = make_seeded_state("chloe", struct_fixtures, current_date="2026-12-21")
+    ns = load_controller_namespace("assist_rewards", state)
+
+    saving_cases = [
+        (
+            "percentage_off_whole_penny",
+            {"reward_type": "percentage_off", "discount_pct": 15, "typical_spend_pence": 2400},
+            360,
+        ),
+        (
+            "percentage_off_half_penny_rounds_up",
+            {"reward_type": "percentage_off", "discount_pct": 15, "typical_spend_pence": 1350},
+            203,
+        ),
+        (
+            "percentage_off_omitted_type_defaults",
+            {"discount_pct": 10, "typical_spend_pence": 1275},
+            128,
+        ),
+        (
+            "cashback_half_penny_rounds_up",
+            {"reward_type": "cashback", "discount_pct": 15, "typical_spend_pence": 2150},
+            323,
+        ),
+        (
+            "fixed_off_with_min_spend",
+            {"reward_type": "fixed_off", "discount_pence": 500, "min_spend_pence": 2500, "typical_spend_pence": 2800},
+            500,
+        ),
+        (
+            "fixed_off_without_min_spend",
+            {"reward_type": "fixed_off", "discount_pence": 350, "typical_spend_pence": 1800},
+            350,
+        ),
+        (
+            "free_perk_saving_and_badge",
+            {"reward_type": "free_perk", "reward_badge": "Free doughnut", "estimated_saving_pence": 420, "typical_spend_pence": 1200},
+            420,
+        ),
+        (
+            "two_for_one_saving_and_badge",
+            {"reward_type": "two_for_one", "estimated_saving_pence": 1200, "typical_spend_pence": 2400},
+            1200,
+        ),
+    ]
+    for case_id, merchant, expected_pence in saving_cases:
+        assert ns["_merchant_saving_pence"](merchant) == expected_pence, case_id
+
+    coord_cases = [
+        ("positive_even_half_tie", 53.4805, 53.481, "53.481"),
+        ("positive_odd_half_tie", 53.4815, 53.482, "53.482"),
+        ("negative_odd_half_tie", -2.0035, -2.004, "-2.004"),
+        ("negative_even_half_tie", -2.0025, -2.003, "-2.003"),
+        ("raw_below_half_no_double_round", 53.48049, 53.48, "53.480"),
+        ("negative_near_zero_no_minus_zero", -0.0004, 0.0, "0.000"),
+        ("negative_half_near_zero", -0.0005, -0.001, "-0.001"),
+    ]
+    for case_id, raw_val, expected_float, expected_str in coord_cases:
+        assert ns["_quantize_coord_3dp"](raw_val) == expected_float, case_id
+        assert ns["_format_coord_3dp"](raw_val) == expected_str, case_id

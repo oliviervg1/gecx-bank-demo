@@ -4,15 +4,14 @@ Responsibilities:
 1. Send initial `BidiSessionClientMessage.config` and server-owned seed
    `realtimeInput.variables` on new sessions (skipping variable re-seeding on
    verified resumed sessions), then emit `ServerReady(sessionId=...)`.
-2. Relay browser `audio`, `text`, and opt-in `location` frames to `BidiRunSession`
-   `realtimeInput`: `location` updates quantize coordinates directly to 3 decimals (~110 m, exact Decimal half-up),
-   enforce a strict throttle interval across active updates with a TaskGroup-managed
-   coalesced flush loop that preserves consistent FIFO ordering for both `audio`
-   and `text`, persist opaque `clear_override_id` reset tokens immediately on
-   receipt for verified resume, bypass throttling immediately on location
-   revocation (`lat=null, lng=null`), emit non-closing `ServerError` frames on
-   invalid client payloads, and disconnect with `1008` once malformed strikes
-   reach `5`.
+2. Relay browser `audio`, `text`, and opt-in `location` frames directly to
+   `BidiRunSession` `realtimeInput`: `location` updates quantize coordinates
+   directly to 3 decimals (~110 m, exact Decimal half-up) and carry monotonic
+   `grant_id` tokens; explicit revocations (`lat=null, lng=null`) always bypass
+   rate limiting and propagate idempotently; rejected location frames clear
+   upstream `customer_location` before emitting `ServerError` so stale
+   coordinates never linger; malformed frames disconnect with `1008` once
+   strikes reach `5`.
 3. Stream a 10-second `16 kHz` `LINEAR16` silence keepalive so upstream does not
    drop quiet turns, while enforcing speech/transcript/output-only
    `max_idle_seconds` (default `900` seconds) and `max_session_seconds`
@@ -40,7 +39,6 @@ import math
 import re
 import time
 import urllib.parse
-import uuid
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -83,7 +81,7 @@ SILENCE_100MS_16KHZ_BYTES = b"\x00" * 3200
 SILENCE_100MS_16KHZ_B64 = base64.b64encode(SILENCE_100MS_16KHZ_BYTES).decode("ascii")
 
 MAX_MALFORMED_CLIENT_FRAMES = 5
-MIN_CLIENT_VERSION = 2
+MIN_CLIENT_VERSION = 3
 OUTDATED_CLIENT_MESSAGE = (
     "A newer version of Cloudbank is available. Reload the page to continue."
 )
@@ -93,259 +91,9 @@ _UI_VIEW_SCHEMA_PATH = _SHARED_DIR / "ui_view_state.schema.json"
 _OFFICIAL_HELP_HOSTS_PATH = _SHARED_DIR / "official_help_hosts.json"
 _COMPOSITE_TAGS_PATH = _SHARED_DIR / "composite_v2_tags.json"
 
-_UI_INT_FIELDS = frozenset(
-    {
-        "seq",
-        "extra_monthly_pence",
-        "custom_target_pence",
-        "monthly_overpayment_pence",
-        "lump_sum_overpayment_pence",
-        "rewards_location_grant_id",
-    }
-)
-_CANONICAL_REWARDS_CATEGORIES = frozenset(
-    {
-        "coffee_and_bakery",
-        "dining",
-        "food_markets",
-        "shops",
-        "florists",
-        "wellness",
-        "activities",
-    }
-)
-_CANONICAL_ITINERARY_ROLES = frozenset(
-    {
-        "morning",
-        "late_morning",
-        "lunch",
-        "afternoon",
-        "dinner",
-    }
-)
-
-# Standalone built-in fallback matching `cloudbank/shared/official_help_hosts.json`.
-_FALLBACK_OFFICIAL_HELP_HOSTS: frozenset[str] = frozenset(
-    {
-        "aviva.co.uk",
-        "ee.co.uk",
-        "help.audible.co.uk",
-        "help.audible.com",
-        "help.disneyplus.com",
-        "help.giffgaff.com",
-        "help.netflix.com",
-        "help.nytimes.com",
-        "help.ovoenergy.com",
-        "helpx.adobe.com",
-        "nationaltrust.org.uk",
-        "octopus.energy",
-        "puregym.com",
-        "support.apple.com",
-        "support.onepeloton.co.uk",
-        "support.onepeloton.com",
-        "support.spotify.com",
-        "www.amazon.co.uk",
-        "www.aviva.co.uk",
-        "www.britishgas.co.uk",
-        "www.bt.com",
-        "www.nationaltrust.org.uk",
-        "www.puregym.com",
-        "www.sky.com",
-    }
-)
-
-_AMAZON_HELP_PATH_PREFIXES: tuple[str, ...] = ("/gp/help", "/hz/contact-us")
-_DEFAULT_RESTRICTED_HOST_PATHS: dict[str, tuple[str, ...]] = {
-    "www.amazon.co.uk": _AMAZON_HELP_PATH_PREFIXES,
-}
-
-# Standalone built-in fallback matching `cloudbank/shared/composite_v2_tags.json` 1:1.
-_FALLBACK_COMPOSITE_TAG_WORDS: frozenset[str] = frozenset(
-    {
-        "admiration",
-        "adoration",
-        "aggression",
-        "agitation",
-        "alarm",
-        "amused",
-        "amusement",
-        "anger",
-        "angry",
-        "annoyance",
-        "anxiety",
-        "anxious",
-        "apologetic",
-        "apologetically",
-        "argh",
-        "audible",
-        "awe",
-        "beat",
-        "bored",
-        "breath",
-        "breathe",
-        "breathes",
-        "breathing",
-        "brief",
-        "bright",
-        "cackle",
-        "cackles",
-        "calm",
-        "calmly",
-        "cautious",
-        "celebratory",
-        "cheerful",
-        "cheerfully",
-        "chuckle",
-        "chuckles",
-        "clear",
-        "clearly",
-        "clears",
-        "concerned",
-        "confident",
-        "confidently",
-        "confused",
-        "confusion",
-        "conversational",
-        "cough",
-        "coughs",
-        "cries",
-        "cry",
-        "crying",
-        "curiosity",
-        "curious",
-        "curiously",
-        "deadpan",
-        "deep",
-        "determination",
-        "disgusted",
-        "earnest",
-        "empathetic",
-        "empathetically",
-        "encouraging",
-        "enthusiasm",
-        "enthusiastic",
-        "excited",
-        "excitedly",
-        "excitement",
-        "exhale",
-        "exhales",
-        "extremely",
-        "fast",
-        "faster",
-        "fearful",
-        "firm",
-        "formal",
-        "friendly",
-        "frustrated",
-        "frustration",
-        "gasp",
-        "gasps",
-        "gentle",
-        "gently",
-        "giggle",
-        "giggles",
-        "grateful",
-        "groan",
-        "groans",
-        "happy",
-        "heavy",
-        "hesitation",
-        "hope",
-        "inhale",
-        "inhales",
-        "interest",
-        "kind",
-        "laugh",
-        "laughing",
-        "laughs",
-        "light",
-        "lightly",
-        "long",
-        "low",
-        "matter-of-fact",
-        "measured",
-        "medium",
-        "natural",
-        "negative",
-        "nervousness",
-        "neutral",
-        "pace",
-        "panic",
-        "pant",
-        "pants",
-        "pause",
-        "pauses",
-        "polite",
-        "politely",
-        "positive",
-        "professional",
-        "quick",
-        "quiet",
-        "quietly",
-        "reassuring",
-        "reassuringly",
-        "relaxed",
-        "relief",
-        "relieved",
-        "robotic",
-        "sad",
-        "sarcasm",
-        "scared",
-        "serious",
-        "seriously",
-        "seriousness",
-        "short",
-        "shouting",
-        "sigh",
-        "sighing",
-        "sighs",
-        "sleepy",
-        "slight",
-        "slow",
-        "slower",
-        "slowly",
-        "smile",
-        "smiling",
-        "sneeze",
-        "sneezes",
-        "snicker",
-        "snickers",
-        "snort",
-        "snorts",
-        "sob",
-        "sobs",
-        "soft",
-        "softly",
-        "speaking",
-        "steady",
-        "supportive",
-        "surprised",
-        "sympathetic",
-        "tension",
-        "thoughtful",
-        "thoughtfully",
-        "throat",
-        "throat-clearing",
-        "tone",
-        "tsk",
-        "uhm",
-        "um",
-        "understanding",
-        "upbeat",
-        "urgent",
-        "voice",
-        "warm",
-        "warmly",
-        "whimper",
-        "whimpers",
-        "whisper",
-        "whispering",
-        "whispers",
-        "yawn",
-        "yawns",
-        "yelling",
-    }
-)
+_LOCATION_ERROR_FIELDS = frozenset({"location", "lat", "lng", "grantId"})
+DEFAULT_LOCATION_RATE_LIMIT_MAX = 10
+DEFAULT_LOCATION_RATE_LIMIT_WINDOW_SECONDS = 2.0
 
 _BLOCK_TAG_NAMES = ("untrusted_web_snippet", "state_update", "context", "event")
 _UNTRUSTED_SNIPPET_STRAY_CLOSE_RE = re.compile(
@@ -382,9 +130,6 @@ _MAX_DIAGNOSIS_DEPTH = 1_000_000
 _URL_CONTROL_OR_SPACE_RE = re.compile(r"[\x00-\x20\x7f]")
 _MAPS_URI_FORBIDDEN_RE = re.compile(r"(?:\.\.|%2[eE]|\\|[<>\s\x00-\x1f\x7f])")
 
-DEFAULT_LOCATION_THROTTLE_SECONDS = 2.0
-_MAX_PENDING_TURN_FRAMES = 64
-
 
 def _location_monotonic() -> float:
     return time.monotonic()
@@ -420,8 +165,16 @@ def _unwrap_exception_group(eg: BaseExceptionGroup[Exception]) -> Exception:
 
 
 @functools.lru_cache(maxsize=1)
+def _ui_view_schema() -> dict[str, Any]:
+    loaded = json.loads(_UI_VIEW_SCHEMA_PATH.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        raise RuntimeError("ui_view_state.schema.json root must be an object")
+    return loaded
+
+
+@functools.lru_cache(maxsize=1)
 def _ui_view_validator() -> Any:
-    schema = json.loads(_UI_VIEW_SCHEMA_PATH.read_text(encoding="utf-8"))
+    schema = _ui_view_schema()
     validator_cls = validator_for(schema)
     validator_cls.check_schema(schema)
     return validator_cls(schema)
@@ -429,95 +182,74 @@ def _ui_view_validator() -> Any:
 
 @functools.lru_cache(maxsize=1)
 def _official_help_allowlist() -> tuple[frozenset[str], dict[str, tuple[str, ...]]]:
-    """Load official HTTPS help hosts from shared JSON or standalone fallback."""
-    path_rules: dict[str, tuple[str, ...]] = dict(_DEFAULT_RESTRICTED_HOST_PATHS)
-    if not _OFFICIAL_HELP_HOSTS_PATH.is_file():
-        return _FALLBACK_OFFICIAL_HELP_HOSTS, path_rules
+    """Load official HTTPS help hosts strictly from shared/official_help_hosts.json."""
+    loaded = json.loads(_OFFICIAL_HELP_HOSTS_PATH.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        raise RuntimeError("official_help_hosts.json root must be an object")
 
-    try:
-        loaded = json.loads(_OFFICIAL_HELP_HOSTS_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        log.warning("falling back to built-in official help hosts after read error")
-        return _FALLBACK_OFFICIAL_HELP_HOSTS, path_rules
+    vendors = loaded.get("vendors")
+    if not isinstance(vendors, dict):
+        raise RuntimeError("official_help_hosts.json must contain a 'vendors' object")
 
     hosts: set[str] = set()
-    if isinstance(loaded, dict):
-        raw_prefixes = loaded.get("path_prefixes")
-        if isinstance(raw_prefixes, dict):
-            for host_key, prefixes in raw_prefixes.items():
-                if isinstance(host_key, str) and isinstance(prefixes, list):
-                    valid_p = tuple(
-                        p for p in prefixes if isinstance(p, str) and p.startswith("/")
-                    )
-                    if valid_p:
-                        path_rules[host_key.strip().lower()] = valid_p
+    for host_list in vendors.values():
+        if not isinstance(host_list, list):
+            raise RuntimeError("official_help_hosts.json vendor entries must be lists of hostnames")
+        for host in host_list:
+            if not isinstance(host, str) or not host.strip():
+                raise RuntimeError("official_help_hosts.json contains invalid host entry")
+            hosts.add(host.strip().lower())
 
-        vendors = loaded.get("vendors")
-        if isinstance(vendors, dict):
-            for entry in vendors.values():
-                if isinstance(entry, list):
-                    for item in entry:
-                        if isinstance(item, str) and item.strip():
-                            hosts.add(item.strip().lower())
-                        elif isinstance(item, dict):
-                            h = item.get("host")
-                            if isinstance(h, str) and h.strip():
-                                host_lc = h.strip().lower()
-                                hosts.add(host_lc)
-                                item_prefixes = item.get("path_prefixes")
-                                if isinstance(item_prefixes, list):
-                                    valid_p = tuple(
-                                        p
-                                        for p in item_prefixes
-                                        if isinstance(p, str) and p.startswith("/")
-                                    )
-                                    if valid_p:
-                                        path_rules[host_lc] = valid_p
-                elif isinstance(entry, dict):
-                    for h in entry.get("hosts") or []:
-                        if isinstance(h, str) and h.strip():
-                            host_lc = h.strip().lower()
-                            hosts.add(host_lc)
-                            entry_prefixes = entry.get("path_prefixes")
-                            if isinstance(entry_prefixes, list):
-                                valid_p = tuple(
-                                    p
-                                    for p in entry_prefixes
-                                    if isinstance(p, str) and p.startswith("/")
-                                )
-                                if valid_p:
-                                    path_rules[host_lc] = valid_p
+    path_rules: dict[str, tuple[str, ...]] = {}
+    if "path_prefixes" not in loaded:
+        raise RuntimeError("official_help_hosts.json must contain a 'path_prefixes' object")
+    raw_prefixes = loaded["path_prefixes"]
+    if not isinstance(raw_prefixes, dict):
+        raise RuntimeError("official_help_hosts.json 'path_prefixes' must be an object")
+    for host_key, prefixes in raw_prefixes.items():
+        if not isinstance(host_key, str) or not host_key.strip() or not isinstance(prefixes, list):
+            raise RuntimeError("official_help_hosts.json 'path_prefixes' entry is invalid")
+        valid_p = tuple(p for p in prefixes if isinstance(p, str) and p.startswith("/"))
+        if len(valid_p) != len(prefixes) or not valid_p:
+            raise RuntimeError(
+                f"official_help_hosts.json invalid path_prefixes for {host_key!r}"
+            )
+        path_rules[host_key.strip().lower()] = valid_p
 
     if not hosts:
-        return _FALLBACK_OFFICIAL_HELP_HOSTS, path_rules
+        raise RuntimeError("official_help_hosts.json must define at least one official host")
+    if "www.amazon.co.uk" in hosts:
+        amazon_prefixes = path_rules.get("www.amazon.co.uk", ())
+        if set(amazon_prefixes) != {"/gp/help", "/hz/contact-us"}:
+            raise RuntimeError(
+                "official_help_hosts.json must restrict 'www.amazon.co.uk' to exact official help path prefixes"
+            )
     return frozenset(hosts), path_rules
 
 
 @functools.lru_cache(maxsize=1)
 def _composite_tag_words() -> frozenset[str]:
-    """Load Composite v2 vocal/emotion/pause words from shared JSON + fallback."""
-    words: set[str] = set(_FALLBACK_COMPOSITE_TAG_WORDS)
-    if not _COMPOSITE_TAGS_PATH.is_file():
-        return frozenset(words)
+    """Load Composite v2 vocal/emotion/pause words strictly from shared/composite_v2_tags.json."""
+    loaded = json.loads(_COMPOSITE_TAGS_PATH.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict) or not isinstance(loaded.get("words"), list):
+        raise RuntimeError("composite_v2_tags.json must contain a 'words' list")
 
-    try:
-        loaded = json.loads(_COMPOSITE_TAGS_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        log.warning("falling back to built-in Composite v2 tag vocabulary")
-        return frozenset(words)
-
-    raw_items: list[Any] = []
-    if isinstance(loaded, dict) and isinstance(loaded.get("words"), list):
-        raw_items = loaded["words"]
-    elif isinstance(loaded, list):
-        raw_items = loaded
-
-    for item in raw_items:
-        if isinstance(item, str):
-            for token in item.strip().lower().split():
-                if token:
-                    words.add(token)
+    words: set[str] = set()
+    for item in loaded["words"]:
+        if not isinstance(item, str) or not item.strip():
+            raise RuntimeError("composite_v2_tags.json contains invalid word entry")
+        for token in item.strip().lower().split():
+            words.add(token)
+    if not words:
+        raise RuntimeError("composite_v2_tags.json 'words' must not be empty")
     return frozenset(words)
+
+
+def warm_shared_assets() -> None:
+    """Validate and cache shared JSON contracts at proxy startup so packaging errors fail fast."""
+    _ui_view_validator()
+    _official_help_allowlist()
+    _composite_tag_words()
 
 
 def is_allowed_citation_url(raw_url: str) -> bool:
@@ -1293,107 +1025,97 @@ def _coerce_exact_int(val: Any) -> int | None:
     return None
 
 
-def _normalize_rewards_items(raw_items: Any) -> dict[str, dict[str, Any]] | None:
-    if not isinstance(raw_items, dict):
-        return None
-    normalized: dict[str, dict[str, Any]] = {}
-    for mid, raw_entry in raw_items.items():
-        if not isinstance(mid, str) or not isinstance(raw_entry, dict):
-            return None
-        entry: dict[str, Any] = {}
-        for k, v in raw_entry.items():
-            if k in ("distance_meters", "duration_minutes"):
-                coerced = _coerce_exact_int(v)
-                if coerced is None:
-                    return None
-                entry[k] = coerced
-            elif k == "maps_uri":
-                if not isinstance(v, str) or not is_allowed_maps_link_url(v):
-                    return None
-                entry[k] = v
-            elif k == "itinerary_role":
-                if not isinstance(v, str) or v not in _CANONICAL_ITINERARY_ROLES:
-                    return None
-                entry[k] = v
+_COERCE_INVALID = object()
+
+
+def _resolve_schema_node(
+    schema_node: Mapping[str, Any], defs: Mapping[str, Any]
+) -> Mapping[str, Any]:
+    ref = schema_node.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/definitions/"):
+        target = defs.get(ref.removeprefix("#/definitions/"))
+        if isinstance(target, Mapping):
+            return target
+    return schema_node
+
+
+def _coerce_schema_numbers(
+    value: Any, schema_node: Mapping[str, Any], defs: Mapping[str, Any]
+) -> Any:
+    """Coerce protobuf Struct integral floats to int strictly where schema specifies integer."""
+    node = _resolve_schema_node(schema_node, defs)
+    schema_type = node.get("type")
+
+    if schema_type == "integer":
+        coerced = _coerce_exact_int(value)
+        return _COERCE_INVALID if coerced is None else coerced
+
+    if schema_type == "number":
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return _COERCE_INVALID
+        try:
+            fval = float(value)
+        except OverflowError:
+            return _COERCE_INVALID
+        if not math.isfinite(fval):
+            return _COERCE_INVALID
+        return fval
+
+    if schema_type == "object":
+        if not isinstance(value, dict):
+            return _COERCE_INVALID
+        props = node.get("properties")
+        addl = node.get("additionalProperties")
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            if isinstance(props, Mapping) and k in props and isinstance(props[k], Mapping):
+                coerced_v = _coerce_schema_numbers(v, props[k], defs)
+            elif isinstance(addl, Mapping):
+                coerced_v = _coerce_schema_numbers(v, addl, defs)
             else:
-                entry[k] = v
-        normalized[mid] = entry
-    return normalized
+                coerced_v = v
+            if coerced_v is _COERCE_INVALID:
+                return _COERCE_INVALID
+            out[k] = coerced_v
+        return out
+
+    if schema_type == "array":
+        if not isinstance(value, list):
+            return _COERCE_INVALID
+        item_schema = node.get("items")
+        if not isinstance(item_schema, Mapping):
+            return value
+        out_list: list[Any] = []
+        for elem in value:
+            coerced_e = _coerce_schema_numbers(elem, item_schema, defs)
+            if coerced_e is _COERCE_INVALID:
+                return _COERCE_INVALID
+            out_list.append(coerced_e)
+        return out_list
+
+    return value
 
 
-def _normalize_rewards_leg(raw_leg: Any) -> dict[str, Any] | None:
-    if not isinstance(raw_leg, dict):
-        return None
-    leg: dict[str, Any] = {}
-    for k, v in raw_leg.items():
-        if k in ("distance_meters", "duration_minutes"):
-            coerced = _coerce_exact_int(v)
-            if coerced is None:
-                return None
-            leg[k] = coerced
-        else:
-            leg[k] = v
-    return leg
+def _validate_rewards_urls(payload: Mapping[str, Any]) -> bool:
+    """Apply strict URL host/path checks beyond JSON Schema regexes."""
+    items = payload.get("rewards_items")
+    if isinstance(items, Mapping):
+        for entry in items.values():
+            if isinstance(entry, Mapping) and "maps_uri" in entry:
+                uri = entry["maps_uri"]
+                if not isinstance(uri, str) or not is_allowed_maps_link_url(uri):
+                    return False
 
-
-def _normalize_rewards_itinerary_legs(raw_legs: Any) -> list[dict[str, Any]] | None:
-    if not isinstance(raw_legs, list):
-        return None
-    normalized: list[dict[str, Any]] = []
-    for raw_leg in raw_legs:
-        leg = _normalize_rewards_leg(raw_leg)
-        if leg is None:
-            return None
-        normalized.append(leg)
-    return normalized
-
-
-def _normalize_rewards_arrival_leg(raw_leg: Any) -> dict[str, Any] | None:
-    return _normalize_rewards_leg(raw_leg)
-
-
-def _normalize_rewards_origin_coords(raw_coords: Any) -> dict[str, float] | None:
-    if not isinstance(raw_coords, dict) or set(raw_coords.keys()) != {"lat", "lng"}:
-        return None
-    raw_lat = raw_coords.get("lat")
-    raw_lng = raw_coords.get("lng")
-    if isinstance(raw_lat, bool) or isinstance(raw_lng, bool):
-        return None
-    if not isinstance(raw_lat, (int, float)) or not isinstance(raw_lng, (int, float)):
-        return None
-    if isinstance(raw_lat, float) and not math.isfinite(raw_lat):
-        return None
-    if isinstance(raw_lng, float) and not math.isfinite(raw_lng):
-        return None
-    if raw_lat < -90 or raw_lat > 90 or raw_lng < -180 or raw_lng > 180:
-        return None
-    return {"lat": float(raw_lat), "lng": float(raw_lng)}
-
-
-def _normalize_rewards_weather(raw_weather: Any) -> dict[str, Any] | None:
-    if not isinstance(raw_weather, dict):
-        return None
-    weather: dict[str, Any] = {}
-    for k, v in raw_weather.items():
-        if k in ("temp_c", "rain_chance_pct"):
-            coerced = _coerce_exact_int(v)
-            if coerced is None:
-                return None
-            weather[k] = coerced
-        else:
-            weather[k] = v
-    return weather
-
-
-def _validate_maps_sources(raw_sources: Any) -> bool:
-    if not isinstance(raw_sources, list):
-        return False
-    for item in raw_sources:
-        if not isinstance(item, dict):
+    sources = payload.get("maps_sources")
+    if sources is not None:
+        if not isinstance(sources, list):
             return False
-        uri = item.get("uri")
-        if not isinstance(uri, str) or not is_allowed_maps_attribution_url(uri):
-            return False
+        for item in sources:
+            if not isinstance(item, Mapping):
+                return False
+            uri = item.get("uri")
+            if not isinstance(uri, str) or not is_allowed_maps_attribution_url(uri):
+                return False
     return True
 
 
@@ -1407,65 +1129,24 @@ def _normalize_ui_view_state(raw: Any) -> tuple[int, dict[str, Any]] | None:
     if not isinstance(raw, dict):
         return None
 
-    seq_int = _coerce_exact_int(raw.get("seq"))
-    if seq_int is None or seq_int < 1:
+    schema = _ui_view_schema()
+    raw_defs = schema.get("definitions")
+    defs: Mapping[str, Any] = raw_defs if isinstance(raw_defs, Mapping) else {}
+    cleaned = _coerce_schema_numbers(raw, schema, defs)
+    if cleaned is _COERCE_INVALID or not isinstance(cleaned, dict):
         return None
 
-    cleaned: dict[str, Any] = {}
-    for key, val in raw.items():
-        if key in _UI_INT_FIELDS:
-            coerced = _coerce_exact_int(val)
-            if coerced is None:
-                return None
-            cleaned[key] = coerced
-        elif key == "rewards_items":
-            norm_items = _normalize_rewards_items(val)
-            if norm_items is None:
-                return None
-            cleaned[key] = norm_items
-        elif key == "rewards_itinerary_legs":
-            norm_legs = _normalize_rewards_itinerary_legs(val)
-            if norm_legs is None:
-                return None
-            cleaned[key] = norm_legs
-        elif key == "rewards_arrival_leg":
-            norm_arrival = _normalize_rewards_arrival_leg(val)
-            if norm_arrival is None:
-                return None
-            cleaned[key] = norm_arrival
-        elif key == "rewards_origin_coords":
-            norm_origin = _normalize_rewards_origin_coords(val)
-            if norm_origin is None:
-                return None
-            cleaned[key] = norm_origin
-        elif key == "rewards_weather":
-            norm_weather = _normalize_rewards_weather(val)
-            if norm_weather is None:
-                return None
-            cleaned[key] = norm_weather
-        elif key == "maps_sources":
-            if not _validate_maps_sources(val):
-                return None
-            cleaned[key] = val
-        else:
-            cleaned[key] = val
-    cleaned["seq"] = seq_int
+    seq_val = cleaned.get("seq")
+    if not isinstance(seq_val, int) or isinstance(seq_val, bool) or seq_val < 1:
+        return None
 
-    if "rewards_categories" not in cleaned and isinstance(
-        cleaned.get("rewards_category"), str
-    ):
-        legacy_cat = cleaned["rewards_category"]
-        if legacy_cat == "all":
-            cleaned["rewards_categories"] = []
-        elif legacy_cat == "food_and_drink":
-            cleaned["rewards_categories"] = ["coffee_and_bakery", "dining"]
-        elif legacy_cat in _CANONICAL_REWARDS_CATEGORIES:
-            cleaned["rewards_categories"] = [legacy_cat]
+    if not _validate_rewards_urls(cleaned):
+        return None
 
     if not _ui_view_validator().is_valid(cleaned):
         log.warning("dropping schema-invalid ui_view_state payload")
         return None
-    return seq_int, cleaned
+    return seq_val, cleaned
 
 
 class BrowserSocket(Protocol):
@@ -1491,9 +1172,8 @@ class Relay:
     keepalive_interval_seconds: float = 10.0
     max_idle_seconds: float = 900.0
     max_session_seconds: float = 3600.0
-    location_throttle_seconds: float = DEFAULT_LOCATION_THROTTLE_SECONDS
-    initial_clear_override_id: str | None = None
-    on_clear_override_id_change: Callable[[str | None], None] | None = None
+    location_rate_limit_max: int = DEFAULT_LOCATION_RATE_LIMIT_MAX
+    location_rate_limit_window_seconds: float = DEFAULT_LOCATION_RATE_LIMIT_WINDOW_SECONDS
     initial_sanitizer_state: Mapping[str, Any] | None = None
     on_sanitizer_state_change: Callable[[dict[str, Any] | None], None] | None = None
 
@@ -1514,20 +1194,13 @@ class Relay:
     _last_upstream_send_monotonic: float = field(
         default_factory=time.monotonic, init=False
     )
-    _last_location_send_monotonic: float | None = field(default=None, init=False)
-    _last_clear_override_id: str | None = field(default=None, init=False)
-    _pending_location: tuple[float, float, int | None] | None = field(
-        default=None, init=False
-    )
-    _pending_location_event: asyncio.Event = field(default_factory=asyncio.Event, init=False)
-    _pending_turn_frames: collections.deque[dict[str, Any]] = field(
+    _location_grant_timestamps: collections.deque[float] = field(
         default_factory=collections.deque, init=False
     )
-    _location_send_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
+    _location_cleared: bool = field(default=False, init=False)
 
     def _stop_siblings(self) -> None:
         self._closing.set()
-        self._pending_location_event.set()
         current = asyncio.current_task()
         for task in self._tasks:
             if task is not current and not task.done():
@@ -1552,12 +1225,8 @@ class Relay:
         self._session_started_monotonic = now
         self._last_activity_monotonic = now
         self._last_upstream_send_monotonic = now
-        self._last_location_send_monotonic = None
-        self._last_clear_override_id = self.initial_clear_override_id
-        self._pending_location = None
-        self._pending_location_event = asyncio.Event()
-        self._pending_turn_frames = collections.deque()
-        self._location_send_lock = asyncio.Lock()
+        self._location_grant_timestamps = collections.deque()
+        self._location_cleared = False
 
         resuming = (
             self.is_resume
@@ -1605,7 +1274,6 @@ class Relay:
         async with asyncio.TaskGroup() as tg:
             self._tasks.append(tg.create_task(self._pump_upstream_to_browser()))
             self._tasks.append(tg.create_task(self._pump_browser_to_upstream()))
-            self._tasks.append(tg.create_task(self._location_flush_loop()))
             self._tasks.append(tg.create_task(self._keepalive_loop()))
             self._tasks.append(tg.create_task(self._idle_watchdog_loop()))
 
@@ -1718,6 +1386,8 @@ class Relay:
                 try:
                     msg = parse_client_msg(raw)
                 except ClientProtocolError as exc:
+                    if exc.field in _LOCATION_ERROR_FIELDS:
+                        await self._send_location_clear_idempotent()
                     if await self._record_malformed_client_frame(
                         exc.client_message, field=exc.field
                     ):
@@ -1736,181 +1406,71 @@ class Relay:
                     self._notify_sanitizer_state()
                     break
                 if isinstance(msg, AudioFrame):
-                    await self._forward_or_queue_turn_frame(
-                        {"realtimeInput": {"audio": msg.data}}, is_text=False
-                    )
+                    await self._send_upstream({"realtimeInput": {"audio": msg.data}})
                 elif isinstance(msg, ClientText):
                     self._last_activity_monotonic = time.monotonic()
-                    await self._forward_or_queue_turn_frame(
-                        {"realtimeInput": {"text": msg.text}}, is_text=True
-                    )
+                    await self._send_upstream({"realtimeInput": {"text": msg.text}})
                 elif isinstance(msg, ClientLocation):
-                    await self._handle_client_location(msg)
+                    if await self._handle_client_location(msg):
+                        break
                 elif isinstance(msg, ClientStart):
                     pass
         finally:
-            self._pending_location = None
-            self._pending_turn_frames.clear()
             await self.upstream.close()
             self._stop_siblings()
 
-    def _set_clear_override_id(self, clear_id: str | None) -> None:
-        self._last_clear_override_id = clear_id
-        if self.on_clear_override_id_change is not None:
-            self.on_clear_override_id_change(clear_id)
-
-    def _enqueue_pending_turn_frame_locked(
-        self, payload: dict[str, Any], *, is_text: bool
-    ) -> bool:
-        if len(self._pending_turn_frames) >= _MAX_PENDING_TURN_FRAMES:
-            # Prefer evicting the oldest queued audio frame so explicit text is retained.
-            evicted = False
-            for idx, existing in enumerate(self._pending_turn_frames):
-                if "audio" in existing.get("realtimeInput", {}):
-                    del self._pending_turn_frames[idx]
-                    evicted = True
-                    break
-            if not evicted:
-                return False
-        self._pending_turn_frames.append(payload)
-        return True
-
-    async def _forward_or_queue_turn_frame(
-        self, payload: dict[str, Any], *, is_text: bool
-    ) -> None:
-        async with self._location_send_lock:
-            if self._pending_location is not None:
-                queued = self._enqueue_pending_turn_frame_locked(
-                    payload, is_text=is_text
-                )
-                if not queued and is_text:
-                    await self.browser.send_text(
-                        serialize_server_msg(
-                            ServerError(
-                                message="too many queued messages",
-                                field="text",
-                            )
-                        )
-                    )
-                return
-            await self._send_upstream(payload)
-
-    async def _drain_pending_turn_frames_locked(self) -> None:
-        while self._pending_turn_frames and not self._closing.is_set():
-            frame = self._pending_turn_frames.popleft()
-            await self._send_upstream(frame)
-
-    async def _send_rounded_location_locked(
-        self,
-        rounded_lat: float,
-        rounded_lng: float,
-        grant_id: int | None,
-        now: float,
-    ) -> None:
-        loc_payload: dict[str, Any] = {
-            "lat": rounded_lat,
-            "lng": rounded_lng,
-            "source": "browser",
-        }
-        if self._last_clear_override_id is not None:
-            loc_payload["clear_override_id"] = self._last_clear_override_id
-        if grant_id is not None:
-            loc_payload["grant_id"] = grant_id
-
-        self._last_location_send_monotonic = now
+    async def _send_location_clear_idempotent(self) -> None:
+        """Clear upstream customer_location immediately unless already cleared on this leg."""
+        if self._location_cleared:
+            return
+        self._location_cleared = True
         await self._send_upstream(
-            {"realtimeInput": {"variables": {"customer_location": loc_payload}}}
+            {"realtimeInput": {"variables": {"customer_location": {}}}}
         )
-        await self._drain_pending_turn_frames_locked()
 
-    async def _location_flush_loop(self) -> None:
-        """Flush coalesced location updates strictly at throttle expiry inside TaskGroup."""
-        while not self._closing.is_set():
-            await self._pending_location_event.wait()
-            if self._closing.is_set():
-                return
+    async def _handle_client_location(self, msg: ClientLocation) -> bool:
+        """Forward 3dp-quantized browser location or fail-closed/idempotent revocation upstream."""
+        # Revocation ALWAYS runs before any rate-limit check and never increments strikes.
+        if msg.lat is None and msg.lng is None:
+            await self._send_location_clear_idempotent()
+            return False
 
-            async with self._location_send_lock:
-                if (
-                    self._pending_location is None
-                    or self._last_location_send_monotonic is None
-                ):
-                    self._pending_location_event.clear()
-                    continue
-                remaining = self.location_throttle_seconds - (
-                    _location_monotonic() - self._last_location_send_monotonic
-                )
-
-            if remaining > 0:
-                try:
-                    async with asyncio.timeout(remaining):
-                        await self._closing.wait()
-                        return
-                except TimeoutError:
-                    pass
-
-            async with self._location_send_lock:
-                if self._closing.is_set():
-                    return
-                if self._pending_location is None:
-                    self._pending_location_event.clear()
-                    continue
-                now = _location_monotonic()
-                if (
-                    self._last_location_send_monotonic is not None
-                    and (now - self._last_location_send_monotonic)
-                    < self.location_throttle_seconds
-                ):
-                    continue
-                rounded_lat, rounded_lng, grant_id = self._pending_location
-                self._pending_location = None
-                self._pending_location_event.clear()
-                await self._send_rounded_location_locked(
-                    rounded_lat, rounded_lng, grant_id, now
-                )
-
-    async def _handle_client_location(self, msg: ClientLocation) -> None:
-        """Forward privacy-rounded browser geolocation or immediate revocation upstream."""
-        async with self._location_send_lock:
-            # Revocation ALWAYS bypasses throttling, cancels coalesced coords, and drains queued frames.
-            if msg.lat is None and msg.lng is None:
-                self._pending_location = None
-                self._pending_location_event.clear()
-                self._last_location_send_monotonic = None
-                self._set_clear_override_id(None)
-                await self._send_upstream(
-                    {"realtimeInput": {"variables": {"customer_location": {}}}}
-                )
-                await self._drain_pending_turn_frames_locked()
-                return
-
-            if msg.lat is None or msg.lng is None:
-                return
-
-            # Mint and persist opaque reset ID immediately upon explicit user click so even a
-            # disconnect before throttle flush or a passive arrival at expiry preserves the reset.
-            if msg.resetOverride:
-                self._set_clear_override_id(str(uuid.uuid4()))
-
-            grant_id = (
-                _coerce_exact_int(msg.grantId) if msg.grantId is not None else None
+        if msg.lat is None or msg.lng is None or msg.grantId is None:
+            await self._send_location_clear_idempotent()
+            return await self._record_malformed_client_frame(
+                "invalid location", field="location"
             )
-            rounded_lat = _quantize_coord_3dp(float(msg.lat))
-            rounded_lng = _quantize_coord_3dp(float(msg.lng))
 
-            now = _location_monotonic()
-            if self._last_location_send_monotonic is not None:
-                elapsed = now - self._last_location_send_monotonic
-                if elapsed < self.location_throttle_seconds:
-                    self._pending_location = (rounded_lat, rounded_lng, grant_id)
-                    self._pending_location_event.set()
-                    return
+        now = _location_monotonic()
+        cutoff = now - self.location_rate_limit_window_seconds
+        while self._location_grant_timestamps and self._location_grant_timestamps[0] <= cutoff:
+            self._location_grant_timestamps.popleft()
 
-            self._pending_location = None
-            self._pending_location_event.clear()
-            await self._send_rounded_location_locked(
-                rounded_lat, rounded_lng, grant_id, now
+        if len(self._location_grant_timestamps) >= self.location_rate_limit_max:
+            await self._send_location_clear_idempotent()
+            return await self._record_malformed_client_frame(
+                "too many location updates", field="location"
             )
+
+        self._location_grant_timestamps.append(now)
+        self._location_cleared = False
+        rounded_lat = _quantize_coord_3dp(float(msg.lat))
+        rounded_lng = _quantize_coord_3dp(float(msg.lng))
+        await self._send_upstream(
+            {
+                "realtimeInput": {
+                    "variables": {
+                        "customer_location": {
+                            "lat": rounded_lat,
+                            "lng": rounded_lng,
+                            "source": "browser",
+                            "grant_id": int(msg.grantId),
+                        }
+                    }
+                }
+            }
+        )
+        return False
 
     async def _pump_upstream_to_browser(self) -> None:
         try:

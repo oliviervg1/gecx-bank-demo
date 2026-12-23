@@ -6,17 +6,14 @@ import {
   sanitizeAgentProse,
   stripDiagnosisBlocks,
 } from '../agent/streamSanitizer'
-import { getFixture } from '../data/fixture'
 
 describe('streamSanitizer', () => {
-  it('preserves uppercase merchant and account acronyms from active fixtures and UK banking terms', () => {
-    const sarah = getFixture('sarah')
+  it('preserves original casing for acronyms, brand names, and emphasis words without fixture or catalogue lookup', () => {
     const out = sanitizeAgentProse(
-      'Your BT broadband, OVO Energy, TSB, NHS, GWR, NOW, and TFL payments earn 4.50% AER inside FSCS limits.',
-      sarah,
+      'Your BT broadband, OVO Energy, TSB, NHS, GWR, NOW, TFL, UNITOM, and CAIRN payments earn 4.50% AER inside FSCS limits — REALLY clear and ABSOLUTELY transparent.',
     )
     expect(out).toBe(
-      'Your BT broadband, OVO Energy, TSB, NHS, GWR, NOW, and TFL payments earn 4.50% AER inside FSCS limits.',
+      'Your BT broadband, OVO Energy, TSB, NHS, GWR, NOW, TFL, UNITOM, and CAIRN payments earn 4.50% AER inside FSCS limits — REALLY clear and ABSOLUTELY transparent.',
     )
   })
 
@@ -65,7 +62,7 @@ describe('streamSanitizer', () => {
   })
 
   it('strips every inline vocal/emotion tag referenced in global_instruction.txt', () => {
-    const estructuralXmlTags = new Set([
+    const structuralXmlTags = new Set([
       'role',
       'persona',
       'constraints',
@@ -82,7 +79,7 @@ describe('streamSanitizer', () => {
     for (const match of tagMatches) {
       const inner = match[1]?.trim() ?? ''
       const firstWord = inner.split(/\s+/)[0]?.toLowerCase() ?? ''
-      if (!inner || estructuralXmlTags.has(firstWord)) continue
+      if (!inner || structuralXmlTags.has(firstWord)) continue
       expect(
         sanitizeAgentProse(`<${inner}> Clean output.`),
         `Expected <${inner}> from global_instruction.txt to be stripped`,
@@ -111,13 +108,7 @@ describe('streamSanitizer', () => {
     expect(sanitizeAgentProse(raw)).toBe('Your current balance is £4,250.75.')
   })
 
-  it('normalises ALL-CAPS lexical-stress words while respecting sentence-start casing', () => {
-    expect(sanitizeAgentProse('ABSOLUTELY happy to check your REALLY large pot.')).toBe(
-      'Absolutely happy to check your really large pot.',
-    )
-  })
-
-  it('preserves intentional line breaks, bullet lists, and bounded edge newlines independent of merchant names', () => {
+  it('preserves intentional line breaks, bullet lists, and bounded edge newlines', () => {
     const raw =
       '<warm> Here are your local rewards:\n-  Northern Roasters (Old Town):   15% off coffee.\n-  Corner Florist:  10% off bouquets.\n\n\nWould you like an itinerary? '
     expect(sanitizeAgentProse(raw)).toBe(
@@ -125,23 +116,13 @@ describe('streamSanitizer', () => {
     )
 
     expect(
-      sanitizeAgentProse('\n\n\n-  Northern Roasters: 15% off.\n\n\n', undefined, {
+      sanitizeAgentProse('\n\n\n-  Northern Roasters: 15% off.\n\n\n', {
         preserveEdgeNewlines: true,
       }),
     ).toBe('\n\n- Northern Roasters: 15% off.\n\n')
     expect(
-      sanitizeAgentProse('\n\n\n', undefined, { preserveEdgeNewlines: true }),
+      sanitizeAgentProse('\n\n\n', { preserveEdgeNewlines: true }),
     ).toBe('\n\n')
-  })
-
-  it('preserves uppercase venue brands from an injected synthetic rewards catalogue without hardcoding demo venues', () => {
-    const syntheticMerchants = [{ name: 'CAIRN' }, { name: 'KOVA Coffee' }]
-    const out = sanitizeAgentProse(
-      '- CAIRN (Old Town): 15% off books.\n- KOVA Coffee: 10% off espresso.',
-      undefined,
-      { rewardsMerchants: syntheticMerchants },
-    )
-    expect(out).toBe('- CAIRN (Old Town): 15% off books.\n- KOVA Coffee: 10% off espresso.')
   })
 
   it('strips prosody rate shifts and Composite v2 tags across successive streamed frame boundaries', () => {

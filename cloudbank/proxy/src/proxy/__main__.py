@@ -6,7 +6,7 @@ import os
 
 import uvicorn
 
-from .main import DEFAULT_BIND_HOST, validate_runtime_security_config
+from .config import DEFAULT_BIND_HOST, validate_runtime_security_config
 from .protocol import MAX_CLIENT_FRAME_BYTES
 
 DEFAULT_HOST = DEFAULT_BIND_HOST

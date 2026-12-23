@@ -104,7 +104,6 @@ def _set_gcip_env(
     else:
         monkeypatch.delenv("PROXY_IAP_ALLOWED_PROVIDERS", raising=False)
     monkeypatch.delenv("PROXY_AUTH_TOKEN", raising=False)
-    monkeypatch.delenv("PROXY_ALLOW_TEST_HOSTS", raising=False)
 
 
 def _set_iam_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -116,7 +115,6 @@ def _set_iam_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for var_name in iap.GCIP_ENV_VARS:
         monkeypatch.delenv(var_name, raising=False)
     monkeypatch.delenv("PROXY_AUTH_TOKEN", raising=False)
-    monkeypatch.delenv("PROXY_ALLOW_TEST_HOSTS", raising=False)
 
 
 def _make_verifier() -> tuple[ec.EllipticCurvePrivateKey, iap.IapVerifier]:
@@ -524,13 +522,12 @@ async def test_asgi_mutual_isolation_and_html_403_recovery_page(
     tmp_path: Path,
 ) -> None:
     priv_ec, verifier = _make_verifier()
-    monkeypatch.setattr(main, "_iap_verifier", verifier)
 
     static_dir = tmp_path / "dist"
     (static_dir / "assets").mkdir(parents=True)
     (static_dir / "index.html").write_text(PRODUCTION_INDEX_HTML, encoding="utf-8")
     monkeypatch.setenv("PROXY_STATIC_DIR", str(static_dir))
-    local_app = main.create_app(static_dir=str(static_dir))
+    local_app = main.create_app(static_dir=str(static_dir), iap_verifier=verifier)
     client = TestClient(local_app)
 
     tok_iam = sign_es256_jwt(

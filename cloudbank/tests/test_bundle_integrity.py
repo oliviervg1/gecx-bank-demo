@@ -147,28 +147,13 @@ def test_composite_v2_auditor_and_shared_tag_vocabulary_cover_all_prompts() -> N
     assert audit_result["overall_status"] == "PASSED", audit_result
     assert audit_result["total_issues"] == 0
 
-    # Cross-layer parity: audit_agent, relay.py, and streamSanitizer.ts use the exact same vocabulary
+    # Cross-layer parity: audit_agent, relay.py, and streamSanitizer.ts share composite_v2_tags.json directly
     assert audit_agent.load_tag_vocabulary() == word_set
     relay_src = (
         CLOUDBANK_DIR / "proxy" / "src" / "proxy" / "relay.py"
     ).read_text(encoding="utf-8")
-    relay_tree = ast.parse(relay_src, filename="relay.py")
-    relay_fallback_words: set[str] | None = None
-    for node in relay_tree.body:
-        if (
-            isinstance(node, ast.AnnAssign)
-            and isinstance(node.target, ast.Name)
-            and node.target.id == "_FALLBACK_COMPOSITE_TAG_WORDS"
-            and isinstance(node.value, ast.Call)
-            and node.value.args
-            and isinstance(node.value.args[0], ast.Set)
-        ):
-            relay_fallback_words = {
-                elt.value
-                for elt in node.value.args[0].elts
-                if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
-            }
-    assert relay_fallback_words == word_set
+    assert '"composite_v2_tags.json"' in relay_src
+    assert "_FALLBACK_COMPOSITE_TAG_WORDS" not in relay_src
     sanitizer_ts = (
         CLOUDBANK_DIR / "web" / "src" / "agent" / "streamSanitizer.ts"
     ).read_text(encoding="utf-8")
@@ -1790,7 +1775,6 @@ def test_golden_replay_seeds_common_location_and_handles_turn_clear(
         "lat": 57.1497,
         "lng": -2.0943,
         "source": "browser",
-        "clear_override_id": "common-aberdeen-1",
         "grant_id": 1,
     }
     probe_ns = load_controller_namespace("assist_rewards", probe_state)
@@ -1818,7 +1802,6 @@ def test_golden_replay_seeds_common_location_and_handles_turn_clear(
         "    lat: 57.1497\n"
         "    lng: -2.0943\n"
         '    source: "browser"\n'
-        '    clear_override_id: "common-aberdeen-1"\n'
         "    grant_id: 1\n"
         "  customer_snapshot: {}\n"
         "\n"
@@ -1882,7 +1865,7 @@ def test_golden_replay_seeds_common_location_and_handles_turn_clear(
         agent_tools_map,
         "common_location_clear.yaml",
     )
-    assert turn_states[0]["customer_location"]["clear_override_id"] == "common-aberdeen-1"
+    assert turn_states[0]["customer_location"]["grant_id"] == 1
     assert turn_states[0]["ui_view_state"]["rewards_location_source"] == "browser"
     assert turn_states[1]["customer_location"] == {}
     assert turn_states[1]["ui_view_state"]["rewards_location_source"] == "persona"

@@ -3,7 +3,6 @@ import type {
   RewardsArrivalLegState,
   RewardsItemState,
   RewardsItineraryLegState,
-  RewardsItineraryRole,
   RewardsWeatherState,
 } from '../../agent/protocol'
 import {
@@ -22,7 +21,6 @@ import { formatGBPFromPence } from '../../util/currency'
 interface RewardsItineraryViewProps {
   stops: readonly RewardsMerchant[]
   itemsById: Record<string, RewardsItemState>
-  plannedRoles?: Record<string, RewardsItineraryRole>
   manualDayKey?: RewardsDayKey
   arrivalLeg: RewardsArrivalLegState | null
   showArrivalInfo: boolean
@@ -38,7 +36,6 @@ interface RewardsItineraryViewProps {
 export function RewardsItineraryView({
   stops,
   itemsById,
-  plannedRoles,
   manualDayKey,
   arrivalLeg,
   showArrivalInfo,
@@ -167,7 +164,7 @@ export function RewardsItineraryView({
               // Itinerary stops always use walking directions for inter-stop navigation.
               const mapsLink = resolveMerchantMapsLink(stop, live, 'WALK')
               const hoursLine = resolveDisplayedHours(stop, live, manualDayKey)
-              const stopRole = live?.itinerary_role ?? plannedRoles?.[stop.id] ?? stop.itinerary_slot
+              const stopRole = live?.itinerary_role ?? stop.itinerary_slot
 
               return (
                 <li

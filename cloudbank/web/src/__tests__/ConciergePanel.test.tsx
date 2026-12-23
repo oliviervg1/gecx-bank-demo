@@ -251,11 +251,9 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
 
     expect(stream).toHaveAttribute('aria-busy', 'false')
     expect(screen.getByTestId('concierge-turn-announcer')).toHaveTextContent(
-      'Cloudbank Concierge: To cancel Netflix in the UK, open Account settings or freeze your card (4.50% AER, no ERC via BACS or CHAPS).',
+      'Cloudbank Concierge: To cancel Netflix in the UK, open Account settings or FREEZE your card (4.50% AER, no ERC via BACS or CHAPS).',
     )
-    expect(stream.textContent).not.toContain('HIGHER')
-    expect(stream.textContent).not.toContain('FLAGGED')
-    expect(stream.textContent).not.toContain('FREEZE')
+    expect(stream.textContent).toContain('4.50% AER')
     expect(stream.textContent).not.toContain('Diagnosis context')
     expect(stream.textContent).not.toContain('<positive>')
 
@@ -626,7 +624,7 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     ).toHaveAttribute('href', 'https://www.google.com/search?q=weather+Manchester')
   })
 
-  it('bolds every venue consistently in voice nearby-offer lists and renders inline **bold** without raw asterisks', async () => {
+  it('highlights known venues in Wave 2 concise prose, renders explicit bullets and inline **bold** cleanly, and surfaces ServerSessionExpired across empty and populated transcripts', async () => {
     render(<App />)
     const ws = sockets[sockets.length - 1]!
     await act(async () => {
@@ -634,20 +632,54 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
       ws.deliver({ type: 'ready', sessionId: 'sess-voice-bolding' })
     })
 
+    // 1. Empty transcript: ordinary idle pause renders "Session paused" without reload button;
+    //    outdated-client reload notice renders "Update available" with "Reload page" button.
     await act(async () => {
-      ws.deliver({ type: 'transcript', text: 'food', isFinal: true })
-      ws.deliver({
+      ws.deliver({ type: 'session_expired', message: 'Session paused due to inactivity' })
+    })
+    const idleEmpty = screen.getByTestId('concierge-paused-state')
+    expect(idleEmpty).toHaveTextContent('Session paused')
+    expect(idleEmpty).toHaveTextContent(/Session paused due to inactivity/)
+    expect(within(idleEmpty).queryByRole('button', { name: 'Reload page' })).toBeNull()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Hold to talk/i }))
+    })
+    const ws2 = sockets[sockets.length - 1]!
+    await act(async () => {
+      ws2.open()
+      ws2.deliver({
+        type: 'session_expired',
+        message: 'A newer version of Cloudbank is available. Reload the page to continue.',
+      })
+    })
+    const reloadEmpty = screen.getByTestId('concierge-paused-state')
+    expect(reloadEmpty).toHaveTextContent('Update available')
+    expect(reloadEmpty).toHaveTextContent(
+      'A newer version of Cloudbank is available. Reload the page to continue.',
+    )
+    expect(within(reloadEmpty).getByRole('button', { name: 'Reload page' })).toBeInTheDocument()
+
+    // Reconnect fresh to test populated transcript formatting + populated paused banners
+    await act(async () => {
+      const input = screen.getByLabelText('Ask your Cloudbank concierge')
+      fireEvent.change(input, { target: { value: 'food' } })
+      fireEvent.submit(input.closest('form')!)
+    })
+    const ws3 = sockets[sockets.length - 1]!
+    await act(async () => {
+      ws3.open()
+      ws3.deliver({ type: 'ready', sessionId: 'sess-voice-bolding-3' })
+      ws3.deliver({
         type: 'text',
         partial: false,
-        text: "Let me check the latest food offers and opening times for you. Near Northern Quarter, Manchester today: Evelyn's Cafe Bar, open ten till ten, for 15% off brunch and lunch dishes; Foundation Coffee House for 12% cashback on artisan coffee and breakfast bowls, with typical unconfirmed hours half seven till six; Bundobust Manchester for £5 off Indian street food and craft beer when you spend £25 or more; and Siop Shop for a free doughnut with any speciality coffee. This uses Google Maps data, with full hours and source links in the Rewards panel.",
+        text: "Near Northern Quarter, Manchester today: Evelyn's Cafe Bar, open ten till ten, for 15% off brunch and lunch dishes; Foundation Coffee House for 12% cashback on artisan coffee and breakfast bowls; Bundobust Manchester for £5 off Indian street food; and Siop Shop for a free doughnut. This uses Google Maps data, with full hours and source links in the Rewards panel.",
       })
-      ws.deliver({ type: 'turn_complete', turnIndex: 1 })
+      ws3.deliver({ type: 'turn_complete', turnIndex: 1 })
     })
 
     const formatted = screen.getByTestId('assistant-formatted-content')
-    const items = within(formatted).getAllByRole('listitem')
-    expect(items).toHaveLength(4)
-    expect(items.map((li) => li.querySelector('strong')?.textContent)).toEqual([
+    expect(Array.from(formatted.querySelectorAll('strong')).map((el) => el.textContent)).toEqual([
       "Evelyn's Cafe Bar",
       'Foundation Coffee House',
       'Bundobust Manchester',
@@ -655,13 +687,13 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     ])
 
     await act(async () => {
-      ws.deliver({ type: 'transcript', text: 'balance', isFinal: true })
-      ws.deliver({
+      ws3.deliver({ type: 'transcript', text: 'balance', isFinal: true })
+      ws3.deliver({
         type: 'text',
         partial: false,
         text: 'Your balance is **£4,250.75** today.',
       })
-      ws.deliver({ type: 'turn_complete', turnIndex: 2 })
+      ws3.deliver({ type: 'turn_complete', turnIndex: 2 })
     })
 
     let allFormatted = screen.getAllByTestId('assistant-formatted-content')
@@ -672,17 +704,14 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
       'Cloudbank Concierge: Your balance is £4,250.75 today.\u200B',
     )
 
-    // Signed negative amounts and colons inside intact bold spans stay inline without breaking
-    // markers, bold offer lookaheads still bold the venue lead, and Markdown markers inside
-    // Stop N (Role) and flattened no-dash leads normalize cleanly without nested <strong> tags.
     await act(async () => {
-      ws.deliver({ type: 'transcript', text: 'summary', isFinal: true })
-      ws.deliver({
+      ws3.deliver({ type: 'transcript', text: 'summary', isFinal: true })
+      ws3.deliver({
         type: 'text',
         partial: false,
         text: 'Balances:\n- **Current account** -£50.00\n- **Current account: £50** available\n- Unitom for **15% off** books\n- Stop 1 (Morning): **Siop Shop** (Free doughnut)',
       })
-      ws.deliver({ type: 'turn_complete', turnIndex: 3 })
+      ws3.deliver({ type: 'turn_complete', turnIndex: 3 })
     })
 
     allFormatted = screen.getAllByTestId('assistant-formatted-content')
@@ -696,27 +725,131 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     expect(
       Array.from(summaryItems[2]!.querySelectorAll('strong')).map((el) => el.textContent),
     ).toEqual(['Unitom', '15% off'])
-    expect(summaryItems[3]!.querySelector('strong')?.textContent).toBe('Stop 1 (Morning): Siop Shop')
+    expect(
+      Array.from(summaryItems[3]!.querySelectorAll('strong')).map((el) => el.textContent),
+    ).toEqual(['Stop 1 (Morning): Siop Shop'])
     expect(summaryItems[3]!.querySelector('strong strong')).toBeNull()
     expect(latest.textContent).not.toContain('**')
 
+    // 2. Populated transcript: ordinary idle expiry shows paused banner (no reload button),
+    //    and version-upgrade expiry shows reload notice with "Reload page" button.
     await act(async () => {
-      ws.deliver({ type: 'transcript', text: 'flattened', isFinal: true })
-      ws.deliver({
-        type: 'text',
-        partial: false,
-        text: 'Here are your local rewards near Northern Quarter: **UNITOM**: 15% off design books. **Siop Shop**: Free doughnut.',
-      })
-      ws.deliver({ type: 'turn_complete', turnIndex: 4 })
+      ws3.deliver({ type: 'session_expired', message: 'Session paused due to inactivity' })
     })
+    const idlePopulated = screen.getByTestId('concierge-paused-banner')
+    expect(idlePopulated).toHaveTextContent(/Session paused due to inactivity/)
+    expect(within(idlePopulated).queryByRole('button', { name: 'Reload page' })).toBeNull()
 
-    allFormatted = screen.getAllByTestId('assistant-formatted-content')
-    latest = allFormatted[allFormatted.length - 1]!
-    const flatItems = within(latest).getAllByRole('listitem')
-    expect(flatItems.map((li) => li.querySelector('strong')?.textContent)).toEqual([
-      'UNITOM',
-      'Siop Shop',
-    ])
-    expect(latest.textContent).not.toContain('**')
+    await act(async () => {
+      const input = screen.getByLabelText('Ask your Cloudbank concierge')
+      fireEvent.change(input, { target: { value: 'hello again' } })
+      fireEvent.submit(input.closest('form')!)
+    })
+    const ws4 = sockets[sockets.length - 1]!
+    await act(async () => {
+      ws4.open()
+      ws4.deliver({
+        type: 'session_expired',
+        message: 'A newer version of Cloudbank is available. Reload the page to continue.',
+      })
+    })
+    const reloadPopulated = screen.getByTestId('concierge-paused-banner')
+    expect(reloadPopulated).toHaveTextContent(
+      'A newer version of Cloudbank is available. Reload the page to continue.',
+    )
+    expect(within(reloadPopulated).getByRole('button', { name: 'Reload page' })).toBeInTheDocument()
+  })
+
+  it('gives paused expiry and reload notices priority over micDenied in both empty and populated transcripts (F6)', async () => {
+    const origMediaDevices = navigator.mediaDevices
+    const origAudioCtx = globalThis.AudioContext
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockRejectedValue(
+          Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' }),
+        ),
+      },
+    })
+    ;(globalThis as unknown as { AudioContext: unknown }).AudioContext = class {
+      state = 'running'
+      sampleRate = 48000
+      audioWorklet = { addModule: vi.fn().mockResolvedValue(undefined) }
+      resume = vi.fn().mockResolvedValue(undefined)
+      close = vi.fn().mockResolvedValue(undefined)
+      createMediaStreamSource = vi.fn()
+      createBuffer = vi.fn()
+      createBufferSource = vi.fn()
+      destination = {}
+    }
+
+    try {
+      Object.assign(HTMLElement.prototype, {
+        setPointerCapture: vi.fn(),
+        releasePointerCapture: vi.fn(),
+      })
+
+      render(<App />)
+
+      // 1. Empty transcript: micDenied followed by session_expired shows paused reload prompt (not mic-blocked state)
+      const ws1 = sockets[sockets.length - 1]!
+      await act(async () => {
+        ws1.open()
+        ws1.deliver({ type: 'ready', sessionId: 'sess-mic-paused-empty' })
+      })
+      const pill = screen.getByRole('button', { name: /Hold to talk/i })
+      await act(async () => {
+        fireEvent.pointerDown(pill, { pointerId: 1, button: 0 })
+      })
+      expect(screen.getByTestId('concierge-mic-blocked-state')).toBeInTheDocument()
+
+      await act(async () => {
+        ws1.deliver({
+          type: 'session_expired',
+          message: 'A newer version of Cloudbank is available. Reload the page to continue.',
+        })
+      })
+      expect(screen.queryByTestId('concierge-mic-blocked-state')).toBeNull()
+      const emptyPaused = screen.getByTestId('concierge-paused-state')
+      expect(emptyPaused).toHaveTextContent(
+        'A newer version of Cloudbank is available. Reload the page to continue.',
+      )
+      expect(within(emptyPaused).getByRole('button', { name: 'Reload page' })).toBeInTheDocument()
+
+      // 2. Populated transcript: micDenied followed by idle expiry shows paused banner (not mic-blocked banner)
+      const input = screen.getByLabelText('Ask your Cloudbank concierge')
+      await act(async () => {
+        fireEvent.change(input, { target: { value: 'Show my balance' } })
+        fireEvent.submit(input.closest('form')!)
+      })
+      const ws2 = sockets[sockets.length - 1]!
+      await act(async () => {
+        ws2.open()
+        ws2.deliver({ type: 'ready', sessionId: 'sess-mic-paused-populated' })
+        ws2.deliver({ type: 'text', partial: false, text: 'Your balance is £4,250.75.' })
+        ws2.deliver({ type: 'turn_complete', turnIndex: 1 })
+      })
+      await act(async () => {
+        fireEvent.pointerDown(screen.getByRole('button', { name: /Hold to talk/i }), {
+          pointerId: 2,
+          button: 0,
+        })
+      })
+      expect(screen.getByTestId('concierge-mic-blocked-banner')).toBeInTheDocument()
+
+      await act(async () => {
+        ws2.deliver({ type: 'session_expired', message: 'Session paused due to inactivity' })
+      })
+      expect(screen.queryByTestId('concierge-mic-blocked-banner')).toBeNull()
+      expect(screen.getByTestId('concierge-paused-banner')).toHaveTextContent(
+        /Session paused due to inactivity/,
+      )
+    } finally {
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: origMediaDevices,
+      })
+      ;(globalThis as unknown as { AudioContext: unknown }).AudioContext = origAudioCtx
+    }
   })
 })

@@ -122,7 +122,6 @@ class ClientLocation(BaseModel):
     type: Literal["location"]
     lat: StrictFloat | StrictInt | None
     lng: StrictFloat | StrictInt | None
-    resetOverride: StrictBool = False
     grantId: StrictInt | None = Field(default=None, ge=1, le=1_000_000)
 
     @field_validator("lat")
@@ -151,11 +150,7 @@ class ClientLocation(BaseModel):
             raise ValueError("lat and lng must both be numbers or both be null")
         if self.lat is None and self.grantId is not None:
             raise ValueError("grantId must be null or omitted when clearing location")
-        if (
-            self.lat is not None
-            and "grantId" in self.model_fields_set
-            and self.grantId is None
-        ):
+        if self.lat is not None and self.grantId is None:
             raise ValueError(
                 "grantId must be a positive integer when coordinates are provided"
             )
@@ -175,23 +170,22 @@ ClientMsg = Annotated[
 
 _client_adapter: TypeAdapter[ClientMsg] = TypeAdapter(ClientMsg)
 _UNKNOWN_TYPE_CODES = {"union_tag_invalid", "union_tag_not_found"}
-_SAFE_CLIENT_FIELDS = frozenset(
-    {
-        "type",
-        "persona",
-        "timeOfDay",
-        "demoDate",
-        "sessionId",
-        "lastUiSeq",
-        "clientVersion",
-        "data",
-        "text",
-        "lat",
-        "lng",
-        "resetOverride",
-        "grantId",
-    }
-)
+_UNION_SAFE_FIELDS: dict[str, frozenset[str]] = {
+    "start": frozenset(
+        {
+            "persona",
+            "timeOfDay",
+            "demoDate",
+            "sessionId",
+            "lastUiSeq",
+            "clientVersion",
+        }
+    ),
+    "audio": frozenset({"data"}),
+    "text": frozenset({"text"}),
+    "location": frozenset({"lat", "lng", "grantId"}),
+    "stop": frozenset(),
+}
 
 
 def _classify_validation_error(exc: ValidationError) -> tuple[str, str, str | None]:
@@ -207,10 +201,20 @@ def _classify_validation_error(exc: ValidationError) -> tuple[str, str, str | No
         first = errors[0]
         err_type = first["type"]
         loc_strs = [str(part) for part in first.get("loc", ()) if isinstance(part, str)]
-        field = next(
-            (part for part in reversed(loc_strs) if part in _SAFE_CLIENT_FIELDS),
-            None,
-        )
+        # Branch on the discriminated union tag first so extra keys named after another
+        # message type (e.g. `text` or `persona` on a `location` frame) stay scoped to
+        # their own branch instead of leaking across branches.
+        branch = loc_strs[0] if loc_strs and loc_strs[0] in _UNION_SAFE_FIELDS else None
+        if branch is not None:
+            branch_fields = _UNION_SAFE_FIELDS[branch]
+            leaf = next(
+                (part for part in reversed(loc_strs[1:]) if part in branch_fields),
+                None,
+            )
+            field = leaf if leaf is not None else ("location" if branch == "location" else None)
+        else:
+            field = "type" if "type" in loc_strs else None
+
         if err_type == "string_too_long" and field == "text":
             return "text exceeds maximum length", "text exceeds maximum length", "text"
         if err_type == "string_too_long" and field == "data":

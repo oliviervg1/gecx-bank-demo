@@ -225,6 +225,11 @@ async def _noop_bidi_upstream(conn: ServerConnection) -> None:
         return
 
 
+class _OfflineTokenProvider:
+    async def get_token(self) -> str:
+        return "e2e-gcip-loopback-bearer-token"
+
+
 async def _serve() -> None:
     signer, cert_map = _create_ephemeral_ec_signer()
     real_ws_connect = websockets.connect
@@ -232,11 +237,10 @@ async def _serve() -> None:
     async def _fake_fetch_certs() -> dict[str, str]:
         return dict(cert_map)
 
-    async def _fake_get_token() -> str:
-        return "e2e-gcip-loopback-bearer-token"
-
-    proxy_main._iap_verifier = proxy_iap.IapVerifier(cert_fetcher=_fake_fetch_certs)
-    proxy_main._tokens.get_token = _fake_get_token
+    proxy_app = proxy_main.create_app(
+        iap_verifier=proxy_iap.IapVerifier(cert_fetcher=_fake_fetch_certs),
+        token_provider=_OfflineTokenProvider(),  # type: ignore[arg-type]
+    )
 
     async with websockets.serve(
         _noop_bidi_upstream,
@@ -259,7 +263,7 @@ async def _serve() -> None:
         sock.listen(128)
         port = int(sock.getsockname()[1])
 
-        wrapper = _IapEdgeShimApp(proxy_main.app, signer)
+        wrapper = _IapEdgeShimApp(proxy_app, signer)
         config = uvicorn.Config(
             wrapper,
             host="127.0.0.1",

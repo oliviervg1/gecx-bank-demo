@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from proxy import main, maps_static_url, relay
+from proxy import main, maps_static_url, relay, static_spa
 
 SHARED_DIR = Path(__file__).resolve().parents[2] / "shared"
 PERSONAS_DIR = SHARED_DIR / "personas"
@@ -54,33 +54,33 @@ def fake_upstream() -> FakeUpstream:
     return FakeUpstream()
 
 
+@pytest.fixture
+def allow_test_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Explicit opt-in for Starlette TestClient hosts (`testserver`/`testclient`)."""
+    monkeypatch.setenv("PROXY_ALLOW_TEST_HOSTS", "1")
+
+
 @pytest.fixture(autouse=True)
 def _isolated_proxy_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Keep start-frame waits fast and isolate in-memory session state per test."""
     monkeypatch.setenv("PROXY_START_TIMEOUT_SECONDS", "0.08")
-    main._session_personas.clear()
-    main._session_persona_timestamps.clear()
-    main._session_clear_override_ids.clear()
-    main._active_session_ids.clear()
-    main._active_user_sessions.clear()
-    main._active_session_count = 0
-    main._get_session_semaphore()
-    main._iap_verifier.clear_cache()
-    main._load_cached_static_bundle.cache_clear()
+    monkeypatch.setenv("PROXY_WARM_CREDENTIALS", "0")
+    monkeypatch.delenv("PROXY_ALLOW_TEST_HOSTS", raising=False)
+    main.app.state.sessions.reset()
+    main.app.state.iap_verifier.clear_cache()
+    static_spa.load_cached_static_bundle.cache_clear()
     maps_static_url.load_rewards_merchants.cache_clear()
+    relay._ui_view_schema.cache_clear()
+    relay._ui_view_validator.cache_clear()
     relay._official_help_allowlist.cache_clear()
     relay._composite_tag_words.cache_clear()
     yield
-    main._session_personas.clear()
-    main._session_persona_timestamps.clear()
-    main._session_clear_override_ids.clear()
-    main._active_session_ids.clear()
-    main._active_user_sessions.clear()
-    main._active_session_count = 0
-    main._get_session_semaphore()
-    main._iap_verifier.clear_cache()
-    main._load_cached_static_bundle.cache_clear()
+    main.app.state.sessions.reset()
+    main.app.state.iap_verifier.clear_cache()
+    static_spa.load_cached_static_bundle.cache_clear()
     maps_static_url.load_rewards_merchants.cache_clear()
+    relay._ui_view_schema.cache_clear()
+    relay._ui_view_validator.cache_clear()
     relay._official_help_allowlist.cache_clear()
     relay._composite_tag_words.cache_clear()
 

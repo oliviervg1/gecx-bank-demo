@@ -216,20 +216,6 @@
       "type": "string",
       "enum": ["nearby", "itinerary"]
     },
-    "rewards_category": {
-      "type": "string",
-      "enum": [
-        "all",
-        "food_and_drink",
-        "coffee_and_bakery",
-        "dining",
-        "food_markets",
-        "shops",
-        "florists",
-        "wellness",
-        "activities"
-      ]
-    },
     "rewards_categories": {
       "type": "array",
       "maxItems": 7,

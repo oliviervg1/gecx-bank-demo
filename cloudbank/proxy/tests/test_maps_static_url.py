@@ -273,25 +273,27 @@ def test_static_map_request_allows_six_polylines_and_compacts_signed_urls_under_
     assert _decode_polyline(kept_zigzag) == zigzag_pts
 
 
-def test_coord_3dp_half_up_parity_vectors_match_static_map_origin_pin(
+def test_coord_3dp_half_up_vectors_match_static_map_origin_pin(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Verify exact Decimal ROUND_HALF_UP 3dp tie handling matches shared parity_vectors.json."""
+    """Verify exact Decimal ROUND_HALF_UP 3dp tie handling for polyline_utils and static map pins."""
     _install_catalog(monkeypatch, tmp_path)
     monkeypatch.setenv("PROXY_MAPS_STATIC_API_KEY", "AIzaSyTestCoordTieKey123456")
     monkeypatch.delenv("PROXY_MAPS_STATIC_SIGNING_SECRET", raising=False)
 
-    parity_path = Path(__file__).resolve().parents[2] / "shared" / "parity_vectors.json"
-    vectors = maps_static_url.json.loads(parity_path.read_text(encoding="utf-8"))[
-        "rewards_offer_vectors"
-    ]["coord_3dp_vectors"]
-    assert len(vectors) >= 6
-
-    for row in vectors:
-        raw_val = float(row["raw"])
-        assert _quantize_coord_3dp(raw_val) == row["expected_float"], row["id"]
-        assert _format_coord_3dp(raw_val) == row["expected_str"], row["id"]
+    vectors = [
+        ("positive_even_half_tie", 53.4805, 53.481, "53.481"),
+        ("positive_odd_half_tie", 53.4815, 53.482, "53.482"),
+        ("negative_odd_half_tie", -2.0035, -2.004, "-2.004"),
+        ("negative_even_half_tie", -2.0025, -2.003, "-2.003"),
+        ("raw_below_half_no_double_round", 53.48049, 53.48, "53.480"),
+        ("negative_near_zero_no_minus_zero", -0.0004, 0.0, "0.000"),
+        ("negative_half_near_zero", -0.0005, -0.001, "-0.001"),
+    ]
+    for case_id, raw_val, expected_float, expected_str in vectors:
+        assert _quantize_coord_3dp(raw_val) == expected_float, case_id
+        assert _format_coord_3dp(raw_val) == expected_str, case_id
 
     # Boundary tie pin check: (53.4805, -2.0035) MUST emit exact half-up '53.481,-2.004'
     tie_req = StaticMapUrlRequest(

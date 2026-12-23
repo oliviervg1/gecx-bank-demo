@@ -753,7 +753,7 @@ describe('RewardsPage', () => {
     })
   })
 
-  it('renders live and manual Lunch and Dinner role badges from itinerary_role and buildManualItineraryPlan', async () => {
+  it('renders static slot badges in manual itinerary browse and overrides with live itinerary_role (including Dinner)', async () => {
     const diningCatalog: RewardsCatalog = {
       ...SYNTHETIC_CATALOG,
       merchants: [
@@ -771,13 +771,13 @@ describe('RewardsPage', () => {
     renderRewards({}, diningCatalog)
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
 
-    // Manual dining-only itinerary assigns Lunch + Dinner roles via buildManualItineraryPlan
+    // Manual dining-only browse lists open venues ordered by static itinerary_slot
     fireEvent.click(screen.getByRole('button', { name: 'Restaurants & Pubs' }))
     fireEvent.click(screen.getByRole('tab', { name: 'Walking Itinerary' }))
     const manualRoles = screen
       .getAllByTestId('rewards-itinerary-stop-role')
       .map((el) => el.textContent?.trim())
-    expect(manualRoles).toEqual(['Lunch', 'Dinner'])
+    expect(manualRoles).toEqual(['Lunch', 'Lunch'])
 
     // Live agent itinerary_role overrides static itinerary_slot (including Dinner)
     await act(async () => {
