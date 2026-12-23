@@ -182,7 +182,6 @@ class Workspace:
     app_dir: Path
     dev_app_id: str = ""
     dev_app_name: str = ""
-    deployed_channel_id: str = ""
     maps_mcp_service_account: str = ""
     goldens_dir: Path = Path("evals/goldens")
     simulations_dir: Path = Path("evals/simulations")
@@ -287,7 +286,6 @@ def load_workspace(
         app_dir=(root / str(data.get("app_dir") or ".") / app_name).resolve(),
         dev_app_id=str(data.get("dev_deployed_app_id") or ""),
         dev_app_name=str(data.get("dev_app_name") or ""),
-        deployed_channel_id=str(data.get("deployed_channel_id") or ""),
         maps_mcp_service_account=maps_mcp_service_account,
         goldens_dir=resolved_required("goldens_dir", "evals/goldens"),
         simulations_dir=resolved_required("simulations_dir", "evals/simulations"),

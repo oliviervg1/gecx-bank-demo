@@ -30,7 +30,7 @@ import json
 import os
 import signal
 import socket
-import time
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -38,14 +38,13 @@ from urllib.parse import parse_qs
 
 import uvicorn
 import websockets
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from google.auth import crypt as google_crypt
-from google.auth import jwt as google_jwt
 from starlette.types import Receive, Scope, Send
 from websockets.asyncio.server import ServerConnection
 
 _WEB_DIST = Path(__file__).resolve().parents[1] / "dist"
+_PROXY_TESTS_DIR = Path(__file__).resolve().parents[2] / "proxy" / "tests"
+if str(_PROXY_TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_PROXY_TESTS_DIR))
 _SIM_HOST = "cloudbank-gcip-e2e.example"
 _SIM_AUDIENCE = "/projects/123456789012/locations/europe-west1/services/cloudbank"
 _SIM_GCIP_PROJECT = "demo-bank-gcip"
@@ -73,51 +72,34 @@ os.environ["PROXY_ALLOWED_HOSTS"] = _SIM_HOST
 os.environ["PROXY_ALLOWED_ORIGINS"] = f"https://{_SIM_HOST}"
 os.environ["PROXY_WARM_CREDENTIALS"] = "0"
 
+from iap_helpers import generate_p256_keypair, sign_es256_jwt  # noqa: E402
+
 from proxy import iap as proxy_iap  # noqa: E402
 from proxy import main as proxy_main  # noqa: E402
 
 
-def _create_ephemeral_ec_signer() -> tuple[google_crypt.Signer, dict[str, str]]:
-    private_key = ec.generate_private_key(ec.SECP256R1())
-    priv_pem = private_key.private_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PrivateFormat.PKCS8,
-        encryption_algorithm=serialization.NoEncryption(),
-    )
-    pub_pem = private_key.public_key().public_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PublicFormat.SubjectPublicKeyInfo,
-    ).decode("ascii")
-    signer = google_crypt.ES256Signer.from_string(priv_pem, key_id="e2e-kid-1")
-    return signer, {"e2e-kid-1": pub_pem}
-
-
-def _mint_gcip_iap_jwt(signer: google_crypt.Signer, *, email: str, uid: str) -> bytes:
-    now = int(time.time())
+def _mint_gcip_iap_jwt(private_key: Any, *, email: str, uid: str) -> bytes:
     prefix = f"securetoken.google.com/{_SIM_GCIP_PROJECT}/{_SIM_GCIP_TENANT}"
-    payload = {
-        "iss": proxy_iap.IAP_ISSUER,
-        "aud": _SIM_AUDIENCE,
-        "iat": now,
-        "exp": now + 600,
-        "sub": f"{prefix}:{uid}",
-        "email": f"{prefix}:{email}",
-        "identity_source": "GCIP",
-        "gcip": {
-            "sub": uid,
-            "email": email,
-            "email_verified": True,
-            "firebase": {
-                "tenant": _SIM_GCIP_TENANT,
-                "sign_in_provider": "password",
+    return sign_es256_jwt(
+        private_key,
+        kid="e2e-kid-1",
+        aud=_SIM_AUDIENCE,
+        iss=proxy_iap.IAP_ISSUER,
+        sub=f"{prefix}:{uid}",
+        email=f"{prefix}:{email}",
+        extra_claims={
+            "identity_source": "GCIP",
+            "gcip": {
+                "sub": uid,
+                "email": email,
+                "email_verified": True,
+                "firebase": {
+                    "tenant": _SIM_GCIP_TENANT,
+                    "sign_in_provider": "password",
+                },
             },
         },
-    }
-    return google_jwt.encode(
-        signer,
-        payload,
-        header={"alg": "ES256", "kid": "e2e-kid-1", "typ": "JWT"},
-    )
+    ).encode("ascii")
 
 
 def _cookie_value(headers: Sequence[tuple[bytes, bytes]], name: str) -> str | None:
@@ -134,9 +116,9 @@ def _cookie_value(headers: Sequence[tuple[bytes, bytes]], name: str) -> str | No
 class _IapEdgeShimApp:
     """ASGI wrapper simulating Cloud Run Direct IAP in front of the real `proxy.main:app`."""
 
-    def __init__(self, inner_app: Any, signer: google_crypt.Signer) -> None:
+    def __init__(self, inner_app: Any, private_key: Any) -> None:
         self._inner = inner_app
-        self._signer = signer
+        self._private_key = private_key
         self.signout_transitions = 0
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -194,11 +176,11 @@ class _IapEdgeShimApp:
         identity = _cookie_value(orig_headers, "SIM_IAP_IDENTITY")
         if identity == "allowed":
             jwt_bytes = _mint_gcip_iap_jwt(
-                self._signer, email=_ALLOWED_EMAIL, uid="uid-allowed-e2e"
+                self._private_key, email=_ALLOWED_EMAIL, uid="uid-allowed-e2e"
             )
         else:
             jwt_bytes = _mint_gcip_iap_jwt(
-                self._signer, email=_DENIED_EMAIL, uid="uid-denied-e2e"
+                self._private_key, email=_DENIED_EMAIL, uid="uid-denied-e2e"
             )
 
         rewritten_headers: list[tuple[bytes, bytes]] = []
@@ -231,7 +213,8 @@ class _OfflineTokenProvider:
 
 
 async def _serve() -> None:
-    signer, cert_map = _create_ephemeral_ec_signer()
+    private_key, pub_pem = generate_p256_keypair()
+    cert_map = {"e2e-kid-1": pub_pem}
     real_ws_connect = websockets.connect
 
     async def _fake_fetch_certs() -> dict[str, str]:
@@ -263,7 +246,7 @@ async def _serve() -> None:
         sock.listen(128)
         port = int(sock.getsockname()[1])
 
-        wrapper = _IapEdgeShimApp(proxy_app, signer)
+        wrapper = _IapEdgeShimApp(proxy_app, private_key)
         config = uvicorn.Config(
             wrapper,
             host="127.0.0.1",

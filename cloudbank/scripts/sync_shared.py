@@ -55,7 +55,6 @@ REWARDS_SAMPLE_EXAMPLES_PATH = SHARED_PROMPTS_DIR / "rewards_sample_demo_example
 REWARDS_PILOT_EXAMPLES_PATH = SHARED_PROMPTS_DIR / "rewards_pilot_examples.txt"
 PERSONAS_DIR = SHARED_DIR / "personas"
 GOLDENS_DIR = CLOUDBANK_DIR / "evals" / "goldens"
-SIMULATIONS_DIR = CLOUDBANK_DIR / "evals" / "simulations"
 
 AGENT_NAMES = (
     "root_agent",
@@ -405,12 +404,11 @@ def _rewrite_yaml_session_blocks(
     header_key: str,
     personas: dict[str, dict[str, Any]],
 ) -> str:
-    """Replace every header_key block in raw_text while keeping conversations/steps verbatim."""
+    """Replace the golden ``common_session_parameters`` block while keeping conversations verbatim."""
+    if header_key != "common_session_parameters":
+        raise ValueError(f"Unsupported session block header_key: {header_key!r}")
     loaded = yaml.safe_load(raw_text)
-    if header_key == "common_session_parameters":
-        param_blocks = [loaded["common_session_parameters"]]
-    else:
-        param_blocks = [entry["session_parameters"] for entry in loaded["evals"]]
+    param_blocks = [loaded["common_session_parameters"]]
 
     src_lines = raw_text.splitlines()
     out_lines: list[str] = []
@@ -455,25 +453,13 @@ def _rewrite_yaml_session_blocks(
 
     rendered = "\n".join(out_lines) + "\n"
     verified = yaml.safe_load(rendered)
-    if header_key == "common_session_parameters":
-        cp = verified["common_session_parameters"]
-        pid = cp["persona_id"]
-        if (
-            cp["customer_snapshot"] != personas[pid]
-            or cp["first_name"] != personas[pid]["user"]["first_name"]
-        ):
-            raise RuntimeError(f"Post-render YAML verification failed for persona {pid!r}")
-    else:
-        for item in verified["evals"]:
-            sp = item["session_parameters"]
-            pid = sp["persona_id"]
-            if (
-                sp["customer_snapshot"] != personas[pid]
-                or sp["first_name"] != personas[pid]["user"]["first_name"]
-            ):
-                raise RuntimeError(
-                    f"Post-render YAML verification failed for simulation {item['name']!r}"
-                )
+    cp = verified["common_session_parameters"]
+    pid = cp["persona_id"]
+    if (
+        cp["customer_snapshot"] != personas[pid]
+        or cp["first_name"] != personas[pid]["user"]["first_name"]
+    ):
+        raise RuntimeError(f"Post-render YAML verification failed for persona {pid!r}")
     return rendered
 
 
@@ -584,16 +570,6 @@ def sync_all(write: bool) -> list[str]:
             if write:
                 golden_path.write_text(expected, encoding="utf-8")
 
-    for sim_path in sorted(SIMULATIONS_DIR.glob("*.yaml")):
-        original = sim_path.read_text(encoding="utf-8")
-        expected = _rewrite_yaml_session_blocks(
-            original, "session_parameters", personas
-        )
-        if original != expected:
-            drifted.append(str(sim_path.relative_to(CLOUDBANK_DIR)))
-            if write:
-                sim_path.write_text(expected, encoding="utf-8")
-
     return drifted
 
 
@@ -632,12 +608,10 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         num_callbacks = len(CALLBACK_TARGETS) * len(AGENT_NAMES)
         num_controllers = len(CONTROLLER_NAMES)
-        num_evals = len(list(GOLDENS_DIR.glob("*.yaml"))) + len(
-            list(SIMULATIONS_DIR.glob("*.yaml"))
-        )
+        num_goldens = len(list(GOLDENS_DIR.glob("*.yaml")))
         print(
             f"All {num_callbacks} agent callbacks, {num_controllers} controller shared blocks, "
-            f"Google Maps fake + rewards examples, and {num_evals} evaluation files are in sync."
+            f"Google Maps fake + rewards examples, and {num_goldens} golden evaluation files are in sync."
         )
         return 0
 

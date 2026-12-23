@@ -275,104 +275,85 @@ def _load_chloe_figures() -> dict[str, Any]:
 _CHLOE_FIGURES = _load_chloe_figures()
 
 
-def _extract_prompt_categories(lower: str) -> list[str]:
-    """Detect canonical reward category mentions from an E2E test prompt."""
-    found: list[str] = []
-    checks = (
-        ("coffee_and_bakery", ("cafe", "coffee", "bakery", "bakeries")),
-        ("dining", ("dining", "restaurant", "pub")),
-        ("food_markets", ("deli", "grocer", "market")),
-        ("shops", ("shop", "book", "vinyl")),
-        ("florists", ("florist", "flower", "plant")),
-        ("wellness", ("wellness", "fitness", "pilates", "yoga")),
-        ("activities", ("activit", "arts", "cinema", "gallery")),
+# Declarative prompt-to-arguments map for the scripted Playwright E2E Rewards turns.
+_REWARDS_PROMPT_ARGS: dict[str, dict[str, str]] = {
+    "what local rewards are available?": {
+        "query_type": "nearby_offers",
+        "categories": "",
+        "location_override": "",
+        "day_preference": "",
+        "travel_mode": "",
+    },
+    "yes, i am in manchester.": {
+        "query_type": "nearby_offers",
+        "location_confirmed": "yes",
+        "location_override": "",
+        "categories": "",
+    },
+    "independent shops and cafes, please.": {
+        "query_type": "nearby_offers",
+        "categories": "coffee_and_bakery,shops",
+    },
+    "turn them into a walking itinerary.": {
+        "query_type": "weekend_itinerary",
+        "categories": "",
+        "location_override": "",
+        "day_preference": "",
+        "day_parts": "",
+        "travel_mode": "walking",
+    },
+    "what about dinner?": {
+        "query_type": "add_itinerary_stop",
+        "day_parts": "dinner",
+    },
+    "build a walking itinerary for restaurants in london for lunch and dinner.": {
+        "query_type": "weekend_itinerary",
+        "categories": "dining",
+        "location_override": "London",
+        "day_preference": "",
+        "day_parts": "lunch,dinner",
+        "travel_mode": "walking",
+    },
+    "build a walking itinerary for cafes & bakeries and independent shops in bristol.": {
+        "query_type": "weekend_itinerary",
+        "categories": "coffee_and_bakery,shops",
+        "location_override": "Bristol",
+        "day_preference": "",
+        "day_parts": "",
+        "travel_mode": "walking",
+    },
+}
+
+
+def _agent_diagnostic(
+    agent_name: str, updated_ui: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    chunks: list[dict[str, Any]] = [
+        {"agentTransfer": {"targetAgent": agent_name, "displayName": agent_name}}
+    ]
+    if updated_ui is not None:
+        chunks.append({"updatedVariables": {"ui_view_state": updated_ui}})
+    return {"messages": [{"chunks": chunks}]}
+
+
+async def _send_output(
+    conn: ServerConnection,
+    turn_idx: int,
+    *,
+    turn_completed: bool,
+    **fields: Any,
+) -> None:
+    await conn.send(
+        json.dumps(
+            {
+                "sessionOutput": {
+                    "turnIndex": turn_idx,
+                    "turnCompleted": turn_completed,
+                    **fields,
+                }
+            }
+        )
     )
-    for slug, keywords in checks:
-        if any(kw in lower for kw in keywords):
-            found.append(slug)
-    return found
-
-
-def _build_rewards_tool_args(
-    lower: str, rewards_state: dict[str, Any]
-) -> dict[str, Any] | None:
-    """Translate an E2E Rewards prompt into canonical assist_rewards arguments, or None."""
-    stage = str(rewards_state.get("stage") or "")
-    prompt_cats = _extract_prompt_categories(lower)
-    cats_arg = (
-        "all"
-        if ("balanced mix" in lower or "all categories" in lower)
-        else ",".join(prompt_cats)
-    )
-    city_override = ""
-    for city_name in ("Bristol", "Leeds", "London", "Manchester"):
-        if city_name.lower() in lower:
-            city_override = city_name
-            break
-    day_pref = ""
-    if "saturday" in lower:
-        day_pref = "saturday"
-    elif "sunday" in lower:
-        day_pref = "sunday"
-    elif "weekend" in lower:
-        day_pref = "weekend"
-    travel_mode = "driving" if "driv" in lower else ("walking" if "walk" in lower else "")
-
-    day_parts_list: list[str] = []
-    for part in ("morning", "late_morning", "lunch", "afternoon", "dinner"):
-        if part.replace("_", " ") in lower:
-            day_parts_list.append(part)
-    day_parts_arg = ",".join(day_parts_list)
-
-    # Explicit itinerary build request takes precedence over stale Stage 1 location prompts
-    if "itinerary" in lower or "weekend" in lower or "local businesses" in lower:
-        return {
-            "query_type": "weekend_itinerary",
-            "categories": cats_arg,
-            "location_override": city_override,
-            "day_preference": day_pref,
-            "day_parts": day_parts_arg,
-            "travel_mode": travel_mode,
-        }
-
-    # Stage follow-ups managed by real rewards_state
-    if stage == "awaiting_location" and (lower.startswith("yes") or bool(city_override)):
-        return {
-            "query_type": "nearby_offers",
-            "location_confirmed": "yes" if lower.startswith("yes") else "",
-            "location_override": "" if lower.startswith("yes") else city_override,
-            "categories": cats_arg,
-        }
-    if stage == "awaiting_categories" and (prompt_cats or "all" in lower):
-        return {
-            "query_type": "nearby_offers",
-            "categories": "all" if ("all" in lower and not prompt_cats) else cats_arg,
-        }
-
-    # Additive itinerary follow-up ("What about dinner?")
-    if (
-        stage == "itinerary_shown"
-        and "dinner" in lower
-        and "itinerary" not in lower
-        and "lunch" not in lower
-        and "weekend" not in lower
-    ):
-        return {
-            "query_type": "add_itinerary_stop",
-            "day_parts": "dinner",
-        }
-
-    # Explicit nearby rewards request
-    if "rewards" in lower or "discount" in lower or "nearby" in lower:
-        return {
-            "query_type": "nearby_offers",
-            "categories": cats_arg,
-            "location_override": city_override,
-            "day_preference": day_pref,
-            "travel_mode": travel_mode,
-        }
-
-    return None
 
 
 def _build_24khz_tone_b64(duration_ms: int = 80) -> str:
@@ -516,27 +497,12 @@ class FakeBidiUpstream:
                 }
             )
         )
-        await conn.send(
-            json.dumps(
-                {
-                    "sessionOutput": {
-                        "turnIndex": turn_idx,
-                        "turnCompleted": False,
-                        "audio": _SPEECH_AUDIO_B64,
-                    }
-                }
-            )
-        )
-        await conn.send(
-            json.dumps(
-                {
-                    "sessionOutput": {
-                        "turnIndex": turn_idx,
-                        "turnCompleted": True,
-                        "text": f"<warm> <positive> Your current account balance is {bal}.",
-                    }
-                }
-            )
+        await _send_output(conn, turn_idx, turn_completed=False, audio=_SPEECH_AUDIO_B64)
+        await _send_output(
+            conn,
+            turn_idx,
+            turn_completed=True,
+            text=f"<warm> <positive> Your current account balance is {bal}.",
         )
 
     async def _reply_to_text(
@@ -551,27 +517,12 @@ class FakeBidiUpstream:
                 session_id,
                 {"page": "savings", "extra_monthly_pence": 4500},
             )
-            await conn.send(
-                json.dumps(
-                    {
-                        "sessionOutput": {
-                            "turnIndex": turn_idx,
-                            "turnCompleted": False,
-                            "payload": ui_payload,
-                        }
-                    }
-                )
-            )
-            await conn.send(
-                json.dumps(
-                    {
-                        "sessionOutput": {
-                            "turnIndex": turn_idx,
-                            "turnCompleted": True,
-                            "text": "Adding £45 a month reaches your savings target sooner.",
-                        }
-                    }
-                )
+            await _send_output(conn, turn_idx, turn_completed=False, payload=ui_payload)
+            await _send_output(
+                conn,
+                turn_idx,
+                turn_completed=True,
+                text="Adding £45 a month reaches your savings target sooner.",
             )
             await conn.send(json.dumps({"goAway": {}}))
             return True
@@ -580,134 +531,58 @@ class FakeBidiUpstream:
             prev_seq = self._current_seq(session_id)
             prev_ui = state.get("ui_view_state")
             if prev_seq < 1 or not isinstance(prev_ui, dict) or prev_ui.get("page") != "savings":
-                await conn.send(
-                    json.dumps(
-                        {
-                            "sessionOutput": {
-                                "turnIndex": turn_idx,
-                                "turnCompleted": True,
-                                "text": "Resume state mismatch: expected persisted pre-GoAway Savings session.",
-                            }
-                        }
-                    )
+                await _send_output(
+                    conn,
+                    turn_idx,
+                    turn_completed=True,
+                    text="Resume state mismatch: expected persisted pre-GoAway Savings session.",
                 )
                 return False
 
             # Emit the stale pre-GoAway seq FIRST so the proxy's resumed lastUiSeq cursor
             # is actively exercised to drop it BEFORE the newer Mortgage payload advances seq.
-            await conn.send(
-                json.dumps(
-                    {
-                        "sessionOutput": {
-                            "turnIndex": turn_idx,
-                            "turnCompleted": False,
-                            "payload": {
-                                "seq": prev_seq,
-                                "page": "savings",
-                                "extra_monthly_pence": 4500,
-                            },
-                        }
-                    }
-                )
+            await _send_output(
+                conn,
+                turn_idx,
+                turn_completed=False,
+                payload={"seq": prev_seq, "page": "savings", "extra_monthly_pence": 4500},
             )
             ui_payload = self._emit_simulated_ui(
                 session_id,
                 {"page": "mortgage", "subview": "rates"},
             )
-            await conn.send(
-                json.dumps(
+            await _send_output(conn, turn_idx, turn_completed=False, payload=ui_payload)
+            await _send_output(
+                conn,
+                turn_idx,
+                turn_completed=True,
+                text="Here are your fixed-rate renewal options.",
+                diagnosticInfo=_agent_diagnostic(
+                    "mortgage_agent",
                     {
-                        "sessionOutput": {
-                            "turnIndex": turn_idx,
-                            "turnCompleted": False,
-                            "payload": ui_payload,
-                        }
-                    }
-                )
-            )
-            await conn.send(
-                json.dumps(
-                    {
-                        "sessionOutput": {
-                            "turnIndex": turn_idx,
-                            "turnCompleted": True,
-                            "text": "Here are your fixed-rate renewal options.",
-                            "diagnosticInfo": {
-                                "messages": [
-                                    {
-                                        "chunks": [
-                                            {
-                                                "agentTransfer": {
-                                                    "targetAgent": "mortgage_agent",
-                                                    "displayName": "mortgage_agent",
-                                                }
-                                            },
-                                            {
-                                                "updatedVariables": {
-                                                    "ui_view_state": {
-                                                        "seq": float(prev_seq),
-                                                        "page": "savings",
-                                                        "extra_monthly_pence": 4500.0,
-                                                    }
-                                                }
-                                            },
-                                        ]
-                                    }
-                                ]
-                            },
-                        }
-                    }
-                )
+                        "seq": float(prev_seq),
+                        "page": "savings",
+                        "extra_monthly_pence": 4500.0,
+                    },
+                ),
             )
             return False
 
-        # Delegate all Rewards turns to the real compiled assist_rewards tool + real google_maps fake
-        rewards_st = state.get("rewards_state")
-        rewards_args = _build_rewards_tool_args(
-            lower, rewards_st if isinstance(rewards_st, dict) else {}
-        )
+        # Delegate scripted Rewards turns to the real compiled assist_rewards tool + google_maps fake.
+        rewards_args = _REWARDS_PROMPT_ARGS.get(lower)
         if rewards_args is not None:
             prev_seq = self._current_seq(session_id)
             result = _REWARDS_RUNNER.invoke(state, **rewards_args)
             reply_text = str(result.get("agent_action") or "").strip()
             new_ui = state.get("ui_view_state")
-            new_seq = self._current_seq(session_id)
-            if isinstance(new_ui, dict) and new_seq > prev_seq:
-                await conn.send(
-                    json.dumps(
-                        {
-                            "sessionOutput": {
-                                "turnIndex": turn_idx,
-                                "turnCompleted": False,
-                                "payload": new_ui,
-                            }
-                        }
-                    )
-                )
-            await conn.send(
-                json.dumps(
-                    {
-                        "sessionOutput": {
-                            "turnIndex": turn_idx,
-                            "turnCompleted": True,
-                            "text": reply_text,
-                            "diagnosticInfo": {
-                                "messages": [
-                                    {
-                                        "chunks": [
-                                            {
-                                                "agentTransfer": {
-                                                    "targetAgent": "rewards_agent",
-                                                    "displayName": "rewards_agent",
-                                                }
-                                            }
-                                        ]
-                                    }
-                                ]
-                            },
-                        }
-                    }
-                )
+            if isinstance(new_ui, dict) and self._current_seq(session_id) > prev_seq:
+                await _send_output(conn, turn_idx, turn_completed=False, payload=new_ui)
+            await _send_output(
+                conn,
+                turn_idx,
+                turn_completed=True,
+                text=reply_text,
+                diagnosticInfo=_agent_diagnostic("rewards_agent"),
             )
             return False
 
@@ -724,76 +599,45 @@ class FakeBidiUpstream:
                     "highlight_vendor": "Netflix",
                 },
             )
-            seq = int(ui_payload["seq"])
-            await conn.send(
-                json.dumps(
-                    {
-                        "sessionOutput": {
-                            "turnIndex": turn_idx,
-                            "turnCompleted": False,
-                            "payload": ui_payload,
-                        }
-                    }
-                )
-            )
+            await _send_output(conn, turn_idx, turn_completed=False, payload=ui_payload)
             await asyncio.sleep(0.02)
-            await conn.send(
-                json.dumps(
-                    {
-                        "sessionOutput": {
-                            "turnIndex": turn_idx,
-                            "turnCompleted": True,
-                            "text": (
-                                f"<warm> <positive> You have {subs_count} recurring charges this "
-                                f"month totalling {subs_total}, including Netflix at {netflix_amt}. "
-                                "To cancel Netflix, open Account settings on help.netflix.com and "
-                                "select Cancel Membership."
-                            ),
-                            "googleSearchSuggestions": {
-                                "htmls": [
-                                    (
-                                        '<div><a href="https://www.google.com/search?q=cancel+netflix+uk">'
-                                        "Cancel Netflix subscription UK</a></div>"
-                                    )
-                                ],
-                                "webSearchQueries": ["cancel netflix subscription uk"],
-                            },
-                            "citations": {
-                                "citedChunks": [
-                                    {
-                                        "uri": "https://help.netflix.com/en/node/407",
-                                        "title": "How to cancel Netflix",
-                                    }
-                                ]
-                            },
-                            "diagnosticInfo": {
-                                "messages": [
-                                    {
-                                        "chunks": [
-                                            {
-                                                "agentTransfer": {
-                                                    "targetAgent": "everyday_banking_agent",
-                                                    "displayName": "everyday_banking_agent",
-                                                }
-                                            },
-                                            {
-                                                "updatedVariables": {
-                                                    "ui_view_state": {
-                                                        "seq": float(seq),
-                                                        "page": "spending",
-                                                        "view": "subscriptions",
-                                                        "period": "this_month",
-                                                        "highlight_vendor": "Netflix",
-                                                    }
-                                                }
-                                            },
-                                        ]
-                                    }
-                                ]
-                            },
+            await _send_output(
+                conn,
+                turn_idx,
+                turn_completed=True,
+                text=(
+                    f"<warm> <positive> You have {subs_count} recurring charges this "
+                    f"month totalling {subs_total}, including Netflix at {netflix_amt}. "
+                    "To cancel Netflix, open Account settings on help.netflix.com and "
+                    "select Cancel Membership."
+                ),
+                googleSearchSuggestions={
+                    "htmls": [
+                        (
+                            '<div><a href="https://www.google.com/search?q=cancel+netflix+uk">'
+                            "Cancel Netflix subscription UK</a></div>"
+                        )
+                    ],
+                    "webSearchQueries": ["cancel netflix subscription uk"],
+                },
+                citations={
+                    "citedChunks": [
+                        {
+                            "uri": "https://help.netflix.com/en/node/407",
+                            "title": "How to cancel Netflix",
                         }
-                    }
-                )
+                    ]
+                },
+                diagnosticInfo=_agent_diagnostic(
+                    "everyday_banking_agent",
+                    {
+                        "seq": float(ui_payload["seq"]),
+                        "page": "spending",
+                        "view": "subscriptions",
+                        "period": "this_month",
+                        "highlight_vendor": "Netflix",
+                    },
+                ),
             )
             return False
 
@@ -803,28 +647,18 @@ class FakeBidiUpstream:
         )
         nov_tot = _CHLOE_FIGURES["nov_total_str"]
         nov_cnt = _CHLOE_FIGURES["nov_txn_count"]
-        await conn.send(
-            json.dumps(
-                {
-                    "sessionOutput": {
-                        "turnIndex": turn_idx,
-                        "turnCompleted": False,
-                        "payload": ui_payload,
-                        "audio": _SPEECH_AUDIO_B64,
-                    }
-                }
-            )
+        await _send_output(
+            conn,
+            turn_idx,
+            turn_completed=False,
+            payload=ui_payload,
+            audio=_SPEECH_AUDIO_B64,
         )
-        await conn.send(
-            json.dumps(
-                {
-                    "sessionOutput": {
-                        "turnIndex": turn_idx,
-                        "turnCompleted": True,
-                        "text": f"Your November spending totals {nov_tot} across {nov_cnt} transactions.",
-                    }
-                }
-            )
+        await _send_output(
+            conn,
+            turn_idx,
+            turn_completed=True,
+            text=f"Your November spending totals {nov_tot} across {nov_cnt} transactions.",
         )
         return False
 

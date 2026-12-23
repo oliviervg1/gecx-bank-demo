@@ -8,6 +8,31 @@ const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']
 const WEB_DIR = fileURLToPath(new URL('..', import.meta.url))
 const E2E_DIR = fileURLToPath(new URL('.', import.meta.url))
 
+function stripProxyEnv(extra: Record<string, string> = {}): Record<string, string> {
+  const clean = Object.fromEntries(
+    Object.entries(process.env).filter(
+      (entry): entry is [string, string] =>
+        typeof entry[1] === 'string' && !entry[0].startsWith('PROXY_'),
+    ),
+  )
+  return { ...clean, ...extra }
+}
+
+function spawnProxyScript(
+  scriptName: string,
+  extraEnv: Record<string, string> = {},
+): ChildProcess {
+  return spawn(
+    'uv',
+    ['--directory', '../proxy', 'run', '--locked', 'python', `${E2E_DIR}/${scriptName}`],
+    {
+      cwd: WEB_DIR,
+      env: stripProxyEnv(extraEnv),
+      stdio: 'pipe',
+    },
+  )
+}
+
 function reserveLoopbackPort(): Promise<number> {
   return new Promise((resolvePort, rejectPort) => {
     const srv = createServer()
@@ -1029,27 +1054,12 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     const tokenProxyPort = await reserveLoopbackPort()
     const tokenWebPort = await reserveLoopbackPort()
     const syntheticToken = 'e2e-synthetic-proxy-token-9876'
-    const cleanEnv = Object.fromEntries(
-      Object.entries(process.env).filter(
-        (entry): entry is [string, string] =>
-          typeof entry[1] === 'string' && !entry[0].startsWith('PROXY_'),
-      ),
-    )
 
-    const tokenProxy = spawn(
-      'uv',
-      ['--directory', '../proxy', 'run', '--locked', 'python', `${E2E_DIR}/fake_bidi_server.py`],
-      {
-        cwd: WEB_DIR,
-        env: {
-          ...cleanEnv,
-          CLOUDBANK_E2E_PROXY_PORT: String(tokenProxyPort),
-          CLOUDBANK_E2E_WEB_PORT: String(tokenWebPort),
-          PROXY_AUTH_TOKEN: syntheticToken,
-        },
-        stdio: 'pipe',
-      },
-    )
+    const tokenProxy = spawnProxyScript('fake_bidi_server.py', {
+      CLOUDBANK_E2E_PROXY_PORT: String(tokenProxyPort),
+      CLOUDBANK_E2E_WEB_PORT: String(tokenWebPort),
+      PROXY_AUTH_TOKEN: syntheticToken,
+    })
     const getTokenProxyStderr = captureChildStderr(tokenProxy)
     // Pass a dedicated --mode so Vite 8.4+ command locks do not collide with
     // Playwright's primary `webServer` preview (mode `e2e-preview`), while
@@ -1068,11 +1078,10 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
       ],
       {
         cwd: WEB_DIR,
-        env: {
-          ...cleanEnv,
+        env: stripProxyEnv({
           VITE_PROXY_TARGET: `ws://127.0.0.1:${tokenProxyPort}`,
           PROXY_AUTH_TOKEN: syntheticToken,
-        },
+        }),
         stdio: 'pipe',
       },
     )
@@ -1140,21 +1149,7 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     page,
     request,
   }) => {
-    const cleanEnv = Object.fromEntries(
-      Object.entries(process.env).filter(
-        (entry): entry is [string, string] =>
-          typeof entry[1] === 'string' && !entry[0].startsWith('PROXY_'),
-      ),
-    )
-    const harness = spawn(
-      'uv',
-      ['--directory', '../proxy', 'run', '--locked', 'python', `${E2E_DIR}/gcip_e2e_harness.py`],
-      {
-        cwd: WEB_DIR,
-        env: cleanEnv,
-        stdio: 'pipe',
-      },
-    )
+    const harness = spawnProxyScript('gcip_e2e_harness.py')
 
     try {
       const origin = await waitForStdoutPrefix(harness, 'READY ')
