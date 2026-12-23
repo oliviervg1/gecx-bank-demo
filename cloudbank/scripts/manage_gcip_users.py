@@ -47,6 +47,8 @@ from gcip_common import (  # noqa: E402
     read_emails,
     read_private_file,
     redact_sensitive,
+    reject_forbidden_argv_flags,
+    require_confirmation,
     validate_bare_host,
     validate_distinct_private_paths,
     validate_login_page_uri,
@@ -107,24 +109,6 @@ _PROTECTED_DEFAULT_DOMAINS = frozenset({"localhost", "127.0.0.1"})
 _NUMERIC_PROJECT_CONFIG_RE = re.compile(r"\Aprojects/[0-9]+/config\Z")
 
 
-def require_confirmation(
-    action: str,
-    *,
-    assume_yes: bool,
-    stdin_stream: TextIO | None = None,
-) -> None:
-    """Require explicit ``--yes`` or interactive TTY confirmation for destructive actions."""
-    if assume_yes:
-        return
-    stream = stdin_stream if stdin_stream is not None else sys.stdin
-    if not stream.isatty():
-        raise GcipCliError(f"{action} requires --yes in non-interactive mode")
-    print(f"Confirm {action}? [y/N]: ", end="", file=sys.stderr, flush=True)
-    reply = stream.readline().strip().lower()
-    if reply not in ("y", "yes"):
-        raise GcipCliError(f"Aborted: {action}")
-
-
 def _extract_tenant_id_from_name(resource_name: str) -> str:
     """Extract trailing tenant ID from ``projects/<p>/tenants/<id>``."""
     return validate_tenant_id(resource_name.rsplit("/", 1)[-1])
@@ -175,12 +159,18 @@ def _load_manifest(
         raise GcipCliError(
             f"Manifest '{manifest_path}' belongs to project '{manifest_project}', not '{project}'"
         )
-    for list_key in ("added_authorized_domains", "pending_authorized_domains", "consumed_authorized_domains"):
-        val = data.get(list_key)
-        if val is not None:
-            if not isinstance(val, list):
-                raise GcipCliError(f"Manifest field '{list_key}' must be a list")
-            data[list_key] = [validate_bare_host(str(d)) for d in val]
+    legacy_pending = data.get("pending_authorized_domains")
+    if legacy_pending:
+        raise GcipCliError(
+            f"Manifest '{manifest_path}' contains non-empty legacy 'pending_authorized_domains'; "
+            "inspect live domains via 'list-authorized-domains', reconcile any domains added by this "
+            "deployment into 'added_authorized_domains', and remove 'pending_authorized_domains' before retrying"
+        )
+    val = data.get("added_authorized_domains")
+    if val is not None:
+        if not isinstance(val, list):
+            raise GcipCliError("Manifest field 'added_authorized_domains' must be a list")
+        data["added_authorized_domains"] = [validate_bare_host(str(d)) for d in val]
     ownership = data.get("tenant_ownership")
     if ownership is not None and ownership not in ("created", "reused"):
         raise GcipCliError(f"Invalid manifest tenant_ownership: '{ownership}'")
@@ -438,21 +428,20 @@ def _apply_authorized_domains_add(
     manifest_path: Path,
     manifest_state: dict[str, Any],
 ) -> list[str]:
-    """Journal pending domains, re-read config immediately before PATCH, and verify read-back."""
+    """Reconcile prior additions against live config, record new additions before PATCH, and verify read-back."""
     fresh_config = _get_project_config(client, project)
     live_domains = [str(d) for d in fresh_config.get("authorizedDomains", [])]
     live_lower = {d.lower() for d in live_domains}
 
-    # Reconcile any previously journaled pending domains that landed before a crash
-    prior_added = list(manifest_state.get("added_authorized_domains", []))
-    prior_pending = list(manifest_state.get("pending_authorized_domains", []))
-    recovered = [d for d in prior_pending if d.lower() in live_lower]
-    recorded = list(dict.fromkeys([*prior_added, *recovered]))
-
+    # Drop any prior manifest entries absent from live config (e.g. an earlier failed PATCH) so they cannot linger.
+    prior_added = [
+        d
+        for d in dict.fromkeys(manifest_state.get("added_authorized_domains", []))
+        if d.lower() in live_lower
+    ]
     newly_added = [d for d in requested_domains if d.lower() not in live_lower]
     if not newly_added:
-        manifest_state["added_authorized_domains"] = recorded
-        manifest_state["pending_authorized_domains"] = []
+        manifest_state["added_authorized_domains"] = prior_added
         write_private_json(
             manifest_path,
             manifest_state,
@@ -461,11 +450,8 @@ def _apply_authorized_domains_add(
         )
         return []
 
-    # Journal intent to disk BEFORE patching Identity Platform so crashes never lose deltas
-    manifest_state["added_authorized_domains"] = recorded
-    manifest_state["pending_authorized_domains"] = list(
-        dict.fromkeys([*prior_pending, *newly_added])
-    )
+    # Persist newly added domains to the 0600 manifest BEFORE patching Identity Platform so crashes keep the delta.
+    manifest_state["added_authorized_domains"] = list(dict.fromkeys([*prior_added, *newly_added]))
     write_private_json(
         manifest_path,
         manifest_state,
@@ -475,12 +461,24 @@ def _apply_authorized_domains_add(
 
     config_url = f"{IDENTITY_TOOLKIT_V2_BASE}/projects/{project}/config"
     merged_domains = [*live_domains, *newly_added]
-    client.request_json(
-        "PATCH",
-        config_url,
-        params={"updateMask": "authorizedDomains"},
-        json_body={"authorizedDomains": merged_domains},
-    )
+    try:
+        client.request_json(
+            "PATCH",
+            config_url,
+            params={"updateMask": "authorizedDomains"},
+            json_body={"authorizedDomains": merged_domains},
+        )
+    except GcipApiError as exc:
+        # Definite 4xx rejection from GCP (never applied): revert uncommitted intent so teardown cannot delete unrelated future domains.
+        if 400 <= exc.status_code < 500:
+            manifest_state["added_authorized_domains"] = prior_added
+            write_private_json(
+                manifest_path,
+                manifest_state,
+                build_context_root=BUILD_CONTEXT_ROOT,
+                label="--manifest-file",
+            )
+        raise
 
     readback = _get_project_config(client, project)
     readback_domains = [str(d) for d in readback.get("authorizedDomains", [])]
@@ -493,15 +491,6 @@ def _apply_authorized_domains_add(
             f"(missing_added={missing_added}, dropped_existing={dropped_existing})"
         )
 
-    committed = list(dict.fromkeys([*recorded, *newly_added]))
-    manifest_state["added_authorized_domains"] = committed
-    manifest_state["pending_authorized_domains"] = []
-    write_private_json(
-        manifest_path,
-        manifest_state,
-        build_context_root=BUILD_CONTEXT_ROOT,
-        label="--manifest-file",
-    )
     return newly_added
 
 
@@ -596,8 +585,6 @@ def cmd_ensure_tenant(client: GcpRestClient, args: argparse.Namespace) -> dict[s
         "tenant_ownership": ownership,
         "display_name": args.display_name,
         "added_authorized_domains": list(existing_manifest.get("added_authorized_domains", [])),
-        "pending_authorized_domains": list(existing_manifest.get("pending_authorized_domains", [])),
-        "consumed_authorized_domains": list(existing_manifest.get("consumed_authorized_domains", [])),
     }
     newly_added = _apply_authorized_domains_add(
         client,
@@ -694,7 +681,6 @@ def cmd_remove_authorized_domains(
         manifest_path = _require_non_blank_path(args.manifest_file, "--manifest-file")
         manifest_data = _load_manifest(manifest_path, project, require_existing=True)
         to_remove.extend(manifest_data.get("added_authorized_domains", []))
-        to_remove.extend(manifest_data.get("pending_authorized_domains", []))
     if args.domains is not None:
         to_remove.extend(parse_host_csv(args.domains, "--domains"))
 
@@ -744,18 +730,7 @@ def cmd_remove_authorized_domains(
             )
 
     if manifest_path is not None:
-        consumed = list(
-            dict.fromkeys(
-                [
-                    *manifest_data.get("consumed_authorized_domains", []),
-                    *manifest_data.get("added_authorized_domains", []),
-                    *manifest_data.get("pending_authorized_domains", []),
-                ]
-            )
-        )
         manifest_data["added_authorized_domains"] = []
-        manifest_data["pending_authorized_domains"] = []
-        manifest_data["consumed_authorized_domains"] = consumed
         write_private_json(
             manifest_path,
             manifest_data,
@@ -893,30 +868,21 @@ def _lookup_account_by_email(
     return None
 
 
-def cmd_provision_user(
+def provision_password_accounts(
     client: GcpRestClient,
-    args: argparse.Namespace,
     *,
-    stdin_stream: TextIO | None = None,
+    project: str,
+    tenant_id: str,
+    emails: Sequence[str],
+    display_name: str = "",
 ) -> dict[str, Any]:
-    """Provision Email/Password tenant account(s) and trigger ``PASSWORD_RESET`` email.
-
-    Existing accounts (``EMAIL_EXISTS``) are left untouched; to convert an existing
-    pre-provisioned Google account to Email/Password fallback, run ``send-reset``
-    explicitly for that account.
-    """
-    project = validate_project_id(args.project)
-    tenant_id = validate_tenant_id(args.tenant_id)
-    emails = read_emails(
-        email_file=args.email_file,
-        email_stdin=args.email_stdin,
-        allow_multiple=not bool(args.display_name),
-        stdin_stream=stdin_stream,
-        build_context_root=BUILD_CONTEXT_ROOT,
-        label="--email-file",
+    """Provision Email/Password tenant account(s) and trigger ``PASSWORD_RESET`` email."""
+    validated_project = validate_project_id(project)
+    validated_tenant = validate_tenant_id(tenant_id)
+    accounts_url = (
+        f"{IDENTITY_TOOLKIT_V1_BASE}/projects/{validated_project}"
+        f"/tenants/{validated_tenant}/accounts"
     )
-
-    accounts_url = f"{IDENTITY_TOOLKIT_V1_BASE}/projects/{project}/tenants/{tenant_id}/accounts"
     oob_url = f"{accounts_url}:sendOobCode"
     results: list[dict[str, Any]] = []
 
@@ -928,8 +894,8 @@ def cmd_provision_user(
             "password": throwaway_password,
             "emailVerified": False,
         }
-        if args.display_name:
-            payload["displayName"] = args.display_name
+        if display_name:
+            payload["displayName"] = display_name
 
         try:
             created = client.request_json(
@@ -941,7 +907,7 @@ def cmd_provision_user(
             assert created is not None
         except GcipApiError as exc:
             if exc.error_code == "EMAIL_EXISTS":
-                existing = _lookup_account_by_email(client, project, tenant_id, email)
+                existing = _lookup_account_by_email(client, validated_project, validated_tenant, email)
                 if existing is None:
                     raise GcipCliError(
                         f"Account for {masked} reported EMAIL_EXISTS but lookup returned no user"
@@ -973,7 +939,8 @@ def cmd_provision_user(
             raise GcipCliError(
                 f"Account created (uid={uid}, email={masked}) but PASSWORD_RESET email delivery failed "
                 f"({exc}). Retry activation safely with: "
-                f"manage_gcip_users.py send-reset --project {project} --tenant-id {tenant_id} --email-stdin"
+                f"manage_gcip_users.py send-reset --project {validated_project} "
+                f"--tenant-id {validated_tenant} --email-stdin"
             ) from None
 
         results.append(
@@ -985,18 +952,21 @@ def cmd_provision_user(
             }
         )
 
-    return {"project": project, "tenant_id": tenant_id, "users": results}
+    return {"project": validated_project, "tenant_id": validated_tenant, "users": results}
 
 
-def cmd_provision_google_user(
+def cmd_provision_user(
     client: GcpRestClient,
     args: argparse.Namespace,
     *,
     stdin_stream: TextIO | None = None,
 ) -> dict[str, Any]:
-    """Pre-provision an unverified tenant record for Google Sign-In linking."""
-    project = validate_project_id(args.project)
-    tenant_id = validate_tenant_id(args.tenant_id)
+    """Provision Email/Password tenant account(s) and trigger ``PASSWORD_RESET`` email.
+
+    Existing accounts (``EMAIL_EXISTS``) are left untouched; to convert an existing
+    pre-provisioned Google account to Email/Password fallback, run ``send-reset``
+    explicitly for that account.
+    """
     emails = read_emails(
         email_file=args.email_file,
         email_stdin=args.email_stdin,
@@ -1005,17 +975,77 @@ def cmd_provision_google_user(
         build_context_root=BUILD_CONTEXT_ROOT,
         label="--email-file",
     )
+    return provision_password_accounts(
+        client,
+        project=args.project,
+        tenant_id=args.tenant_id,
+        emails=emails,
+        display_name=args.display_name or "",
+    )
 
-    config = _get_project_config(client, project)
+
+def _is_safe_google_placeholder_or_linked(account: Mapping[str, Any]) -> bool:
+    """Return True only for an active unverified providerless placeholder or Google-only linked account."""
+    if bool(account.get("disabled", False)) or account.get("passwordHash"):
+        return False
+    raw_providers = account.get("providerUserInfo")
+    if raw_providers is None:
+        raw_providers = []
+    if not isinstance(raw_providers, list):
+        return False
+    providers: list[str] = []
+    for info in raw_providers:
+        if not isinstance(info, Mapping):
+            return False
+        pid = info.get("providerId")
+        if not isinstance(pid, str) or not pid.strip():
+            return False
+        providers.append(pid)
+    if not providers:
+        return account.get("emailVerified") is False
+    return set(providers) == {"google.com"}
+
+
+def provision_google_accounts(
+    client: GcpRestClient,
+    *,
+    project: str,
+    tenant_id: str,
+    emails: Sequence[str],
+    display_name: str = "",
+    allow_existing_google_placeholder: bool = False,
+) -> dict[str, Any]:
+    """Pre-provision unverified tenant records for Google Sign-In linking.
+
+    When ``allow_existing_google_placeholder`` is True (used for idempotent retries
+    in the sequential deployment driver), an already-preprovisioned unverified
+    placeholder or Google-only account is reused safely, while any password or
+    other-provider collision still fails closed.
+    """
+    validated_project = validate_project_id(project)
+    validated_tenant = validate_tenant_id(tenant_id)
+    config = _get_project_config(client, validated_project)
     _assert_no_duplicate_emails(config)
 
-    accounts_url = f"{IDENTITY_TOOLKIT_V1_BASE}/projects/{project}/tenants/{tenant_id}/accounts"
+    accounts_url = (
+        f"{IDENTITY_TOOLKIT_V1_BASE}/projects/{validated_project}"
+        f"/tenants/{validated_tenant}/accounts"
+    )
     results: list[dict[str, Any]] = []
 
     for email in emails:
         masked = mask_email(email)
-        existing = _lookup_account_by_email(client, project, tenant_id, email)
+        existing = _lookup_account_by_email(client, validated_project, validated_tenant, email)
         if existing is not None:
+            if allow_existing_google_placeholder and _is_safe_google_placeholder_or_linked(existing):
+                results.append(
+                    {
+                        "masked_email": masked,
+                        "uid": str(existing.get("localId") or ""),
+                        "status": "already_preprovisioned",
+                    }
+                )
+                continue
             raise GcipCliError(
                 f"Refusing collision for {masked}: tenant account already exists "
                 f"(uid={existing.get('localId', '')})"
@@ -1024,8 +1054,8 @@ def cmd_provision_google_user(
             "email": email,
             "emailVerified": False,
         }
-        if args.display_name:
-            payload["displayName"] = args.display_name
+        if display_name:
+            payload["displayName"] = display_name
         try:
             created = client.request_json(
                 "POST",
@@ -1049,7 +1079,32 @@ def cmd_provision_google_user(
             }
         )
 
-    return {"project": project, "tenant_id": tenant_id, "users": results}
+    return {"project": validated_project, "tenant_id": validated_tenant, "users": results}
+
+
+def cmd_provision_google_user(
+    client: GcpRestClient,
+    args: argparse.Namespace,
+    *,
+    stdin_stream: TextIO | None = None,
+) -> dict[str, Any]:
+    """Pre-provision an unverified tenant record for Google Sign-In linking."""
+    emails = read_emails(
+        email_file=args.email_file,
+        email_stdin=args.email_stdin,
+        allow_multiple=not bool(args.display_name),
+        stdin_stream=stdin_stream,
+        build_context_root=BUILD_CONTEXT_ROOT,
+        label="--email-file",
+    )
+    return provision_google_accounts(
+        client,
+        project=args.project,
+        tenant_id=args.tenant_id,
+        emails=emails,
+        display_name=args.display_name or "",
+        allow_existing_google_placeholder=False,
+    )
 
 
 def cmd_send_reset(
@@ -1309,6 +1364,146 @@ def _assert_unrelated_iap_fields_preserved(
         raise GcipCliError(
             f"IAP settings read-back detected unexpected mutation in unrelated fields: {', '.join(changed)}"
         )
+
+
+def get_iap_settings(
+    client: GcpRestClient,
+    *,
+    project: str,
+    project_number: str,
+    region: str,
+    service: str,
+) -> dict[str, Any]:
+    """Read live Cloud Run Direct IAP settings via IAP v1 REST."""
+    validate_project_id(project)
+    validated_num = validate_project_number(project_number)
+    validated_region = validate_region(region)
+    validated_service = validate_service_name(service)
+    resource_name = _iap_cloud_run_resource_name(validated_num, validated_region, validated_service)
+    url = f"{IAP_V1_BASE}/{resource_name}:iapSettings"
+    settings = client.request_json("GET", url)
+    assert settings is not None
+    return settings
+
+
+def disable_account_by_email(
+    client: GcpRestClient,
+    *,
+    project: str,
+    tenant_id: str,
+    email: str,
+) -> dict[str, Any]:
+    """Disable a tenant user account looked up by email (returns ``not_found`` if absent)."""
+    validated_project = validate_project_id(project)
+    validated_tenant = validate_tenant_id(tenant_id)
+    existing = _lookup_account_by_email(client, validated_project, validated_tenant, email)
+    if existing is None or not existing.get("localId"):
+        return {"masked_email": mask_email(email), "status": "not_found", "disabled": False}
+    target_uid = str(existing["localId"])
+    url = (
+        f"{IDENTITY_TOOLKIT_V1_BASE}/projects/{validated_project}"
+        f"/tenants/{validated_tenant}/accounts:update"
+    )
+    client.request_json("POST", url, json_body={"localId": target_uid, "disableUser": True})
+    return {
+        "masked_email": mask_email(email),
+        "uid": target_uid,
+        "status": "disabled",
+        "disabled": True,
+    }
+
+
+def load_validated_manifest(
+    manifest_path: Path, project: str, *, require_existing: bool = False
+) -> dict[str, Any]:
+    """Read and validate an existing ``0600`` project-bound deployment manifest."""
+    return _load_manifest(manifest_path, project, require_existing=require_existing)
+
+
+def set_iap_gcip(client: GcpRestClient, **kwargs: Any) -> dict[str, Any]:
+    """Direct Python entrypoint for ``set-iap-gcip``."""
+    kwargs.setdefault("backup_file", None)
+    return cmd_set_iap_gcip(client, argparse.Namespace(**kwargs))
+
+
+def clear_iap_gcip(
+    client: GcpRestClient, *, stdin_stream: TextIO | None = None, **kwargs: Any
+) -> dict[str, Any]:
+    """Direct Python entrypoint for ``clear-iap-gcip``."""
+    kwargs.setdefault("backup_file", None)
+    kwargs["yes"] = bool(kwargs.pop("assume_yes", False))
+    return cmd_clear_iap_gcip(client, argparse.Namespace(**kwargs), stdin_stream=stdin_stream)
+
+
+def ensure_tenant(client: GcpRestClient, **kwargs: Any) -> dict[str, Any]:
+    """Direct Python entrypoint for ``ensure-tenant``."""
+    ns = argparse.Namespace(
+        project=kwargs["project"],
+        display_name=kwargs["display_name"],
+        authorized_domains=",".join(kwargs["authorized_domains"]),
+        backup_file=str(kwargs["backup_file"]),
+        manifest_file=str(kwargs["manifest_file"]),
+        tenant_id=kwargs.get("tenant_id"),
+    )
+    return cmd_ensure_tenant(client, ns)
+
+
+def configure_google_idp(client: GcpRestClient, **kwargs: Any) -> dict[str, Any]:
+    """Direct Python entrypoint for ``configure-google-idp``."""
+    import io as _io  # noqa: PLC0415
+
+    secret_val = kwargs.get("client_secret_value")
+    ns = argparse.Namespace(
+        project=kwargs["project"],
+        tenant_id=kwargs["tenant_id"],
+        client_id=kwargs["client_id"],
+        auth_domain=kwargs["auth_domain"],
+        client_secret_name=kwargs.get("client_secret_name"),
+        client_secret_project=kwargs.get("client_secret_project"),
+        client_secret_stdin=secret_val is not None,
+    )
+    return cmd_configure_google_idp(
+        client, ns, stdin_stream=_io.StringIO(secret_val) if secret_val is not None else None
+    )
+
+
+def list_authorized_domains(client: GcpRestClient, *, project: str) -> list[str]:
+    """Direct Python entrypoint returning current live ``authorizedDomains``."""
+    return [str(d) for d in cmd_list_authorized_domains(client, argparse.Namespace(project=project)).get("authorized_domains", [])]
+
+
+def remove_authorized_domains(
+    client: GcpRestClient, *, project: str, manifest_file: Path, assume_yes: bool = False
+) -> dict[str, Any]:
+    """Direct Python entrypoint for ``remove-authorized-domains``."""
+    return cmd_remove_authorized_domains(
+        client, argparse.Namespace(project=project, manifest_file=str(manifest_file), domains=None, yes=assume_yes)
+    )
+
+
+def list_users(client: GcpRestClient, *, project: str, tenant_id: str) -> list[dict[str, Any]]:
+    """Direct Python entrypoint returning masked tenant users."""
+    return list(cmd_list_users(client, argparse.Namespace(project=project, tenant_id=tenant_id)).get("users", []))
+
+
+def delete_user(
+    client: GcpRestClient, *, project: str, tenant_id: str, uid: str, assume_yes: bool = False
+) -> dict[str, Any]:
+    """Direct Python entrypoint deleting a tenant user by UID."""
+    return cmd_delete_user(
+        client,
+        argparse.Namespace(project=project, tenant_id=tenant_id, uid=uid, email_file=None, email_stdin=False, yes=assume_yes),
+    )
+
+
+def delete_tenant(
+    client: GcpRestClient, *, project: str, tenant_id: str, manifest_file: Path, assume_yes: bool = False
+) -> dict[str, Any]:
+    """Direct Python entrypoint deleting a manifest-owned tenant."""
+    return cmd_delete_tenant(
+        client,
+        argparse.Namespace(project=project, tenant_id=tenant_id, manifest_file=str(manifest_file), force_reused=False, yes=assume_yes),
+    )
 
 
 def cmd_set_iap_gcip(client: GcpRestClient, args: argparse.Namespace) -> dict[str, Any]:
@@ -1572,14 +1767,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _reject_private_argv_flags(argv: Sequence[str]) -> None:
     """Fail fast with a value-free error if private secrets or emails appear in argv."""
-    for token in argv:
-        flag = token.split("=", 1)[0]
-        if flag in _FORBIDDEN_PRIVATE_ARGV_FLAGS:
-            raise GcipCliError(
-                f"Refusing forbidden CLI flag '{flag}': pass private emails via "
-                "--email-file / --email-stdin and OAuth secrets via "
-                "--client-secret-stdin / --client-secret-name"
-            )
+    reject_forbidden_argv_flags(
+        argv,
+        _FORBIDDEN_PRIVATE_ARGV_FLAGS,
+        "pass private emails via --email-file / --email-stdin and OAuth secrets via "
+        "--client-secret-stdin / --client-secret-name",
+    )
 
 
 def run_cli(

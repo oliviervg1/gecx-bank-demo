@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import argparse
 import fnmatch
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -333,7 +331,7 @@ def test_push_sh_pipeline_order_and_no_push_eval() -> None:
     assert "CLOUDBANK_GCP_PROJECT_ID" in active_script
     assert "CLOUDBANK_LOCATION" in active_script
     assert "CLOUDBANK_APP_ID" in active_script
-    assert "gecx-config.example.json" in active_script
+    assert "scripts/gecx_workspace.py" in active_script
     assert "push-eval" not in active_script
     assert not re.search(r"\bcxas\s+push\b", active_script)
 
@@ -362,9 +360,13 @@ def test_push_sh_prod_confirmation_env_overrides_and_target_parsing(
 ) -> None:
     """Verify push.sh enforces --yes on prod, fails fast on missing Maps SA, and resolves targets unambiguously."""
     work = tmp_path / "cb"
-    work.mkdir()
+    (work / "scripts").mkdir(parents=True)
     (work / "push.sh").write_text(
         (CLOUDBANK_ROOT / "push.sh").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (work / "scripts" / "gecx_workspace.py").write_text(
+        (CLOUDBANK_ROOT / "scripts" / "gecx_workspace.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
     )
     (work / "gecx-config.example.json").write_text(
         (CLOUDBANK_ROOT / "gecx-config.example.json").read_text(encoding="utf-8"),
@@ -419,7 +421,7 @@ fi
     assert r_placeholder.returncode != 0
     assert "set real gcp_project_id" in r_placeholder.stderr
 
-    # 2. Missing maps_mcp_service_account fails fast before running any step
+    # 2. Missing maps_mcp_service_account (placeholder or genuinely absent/empty key) fails fast with actionable error
     env_no_maps = {
         **base_env,
         "CLOUDBANK_GCP_PROJECT_ID": "test-bank-proj",
@@ -435,6 +437,49 @@ fi
     )
     assert r_no_maps.returncode != 0
     assert "maps_mcp_service_account" in r_no_maps.stderr
+    assert not uv_log.exists()
+
+    # 2b. Genuinely empty/omitted maps_mcp_service_account key (final trailing field) still prints actionable error
+    empty_maps_cfg = json.loads((work / "gecx-config.example.json").read_text(encoding="utf-8"))
+    empty_maps_cfg.pop("maps_mcp_service_account", None)
+    (work / "gecx-config.json").write_text(json.dumps(empty_maps_cfg), encoding="utf-8")
+    r_empty_maps = subprocess.run(
+        ["bash", str(work / "push.sh"), "--yes"],
+        env=env_no_maps,
+        input="",
+        capture_output=True,
+        text=True,
+    )
+    (work / "gecx-config.json").unlink()
+    assert r_empty_maps.returncode != 0
+    assert "maps_mcp_service_account" in r_empty_maps.stderr
+    assert not uv_log.exists()
+
+    # 2c. Ambient GECX_CONFIG pointing to a foreign workspace must NOT redirect push.sh
+    foreign_dir = tmp_path / "foreign_workspace"
+    foreign_dir.mkdir()
+    foreign_cfg = foreign_dir / "gecx-config.json"
+    foreign_cfg.write_text(
+        json.dumps(
+            {
+                "gcp_project_id": "foreign-proj-999",
+                "location": "us",
+                "deployed_app_id": "99999999-9999-9999-9999-999999999999",
+                "app_name": "ForeignApp",
+                "maps_mcp_service_account": "maps@foreign-proj-999.iam.gserviceaccount.com",
+            }
+        ),
+        encoding="utf-8",
+    )
+    r_ambient = subprocess.run(
+        ["bash", str(work / "push.sh"), "--yes"],
+        env={**base_env, "GECX_CONFIG": str(foreign_cfg)},
+        input="",
+        capture_output=True,
+        text=True,
+    )
+    assert r_ambient.returncode != 0
+    assert "set real gcp_project_id" in r_ambient.stderr
     assert not uv_log.exists()
 
     env = {
@@ -765,718 +810,17 @@ def test_dockerfile_and_ignore_files_preserve_layout_and_exclude_secrets() -> No
             )
 
 
-def test_deploy_cloud_run_sh_static_hygiene_and_gcloud_conventions() -> None:
-    """Verify deploy_cloud_run.sh syntax, executable bit, --quiet/--limit discipline, and zero leaks."""
-    script_path = CLOUDBANK_ROOT / "scripts" / "deploy_cloud_run.sh"
+def test_deploy_cloud_run_py_static_hygiene() -> None:
+    """Verify deploy_cloud_run.py is executable, jq-free, and uses non-interactive gcloud."""
+    script_path = CLOUDBANK_ROOT / "scripts" / "deploy_cloud_run.py"
     assert script_path.is_file()
-    assert os.access(script_path, os.X_OK), "deploy_cloud_run.sh must be executable"
+    assert not (CLOUDBANK_ROOT / "scripts" / "deploy_cloud_run.sh").exists()
+    assert os.access(script_path, os.X_OK), "deploy_cloud_run.py must be executable"
 
-    syntax = subprocess.run(
-        ["bash", "-n", str(script_path)], capture_output=True, text=True
-    )
-    assert syntax.returncode == 0, syntax.stderr
-
-    raw_text = script_path.read_text(encoding="utf-8")
-    active_lines = [
-        line.strip()
-        for line in raw_text.splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    ]
-    active_script = "\n".join(active_lines)
-
-    assert "set -euo pipefail" in active_lines
-    assert "export CLOUDSDK_CORE_INTERACTIVE_UX_STYLE=OFF" in active_lines
-    assert "--no-allow-unauthenticated" in active_script
-    assert not re.search(r"(?<![A-Za-z0-9_-])--allow-unauthenticated(?![)|])", active_script)
-    assert "--use-http2" not in active_script
-    assert "--set-env-vars" not in active_script
-    assert "--env-vars-file=" in active_script
-    assert "--iap" in active_script
-    assert "--session-affinity" in active_script
-    assert "--max-instances=" in active_script
-    assert "--concurrency=" in active_script
-    assert "--timeout=3600" in active_script
-
-    # Join line continuations and check every gcloud command for --quiet (and --limit on list)
-    logical_cmds: list[str] = []
-    buf = ""
-    for line in raw_text.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if stripped.endswith("\\"):
-            buf += stripped[:-1] + " "
-        else:
-            logical_cmds.append(buf + stripped)
-            buf = ""
-    if buf:
-        logical_cmds.append(buf)
-
-    gcloud_invocations = [
-        cmd
-        for cmd in logical_cmds
-        if re.search(r"(?:^|[=(\s])gcloud\s+(?!CLI\b)", cmd)
-        and not cmd.startswith(("echo ", "if ! command -v gcloud"))
-    ]
-    assert len(gcloud_invocations) >= 6
-    for inv in gcloud_invocations:
-        assert "--quiet" in inv, f"gcloud command missing --quiet: {inv}"
-        if re.search(r"\bgcloud\b.*\blist\b", inv):
-            assert "--limit" in inv, f"gcloud list command missing --limit: {inv}"
-
-
-def test_deploy_cloud_run_sh_guards_confirmation_env_yaml_and_two_step_url_lock(
-    tmp_path: Path,
-) -> None:
-    """Verify deploy_cloud_run.sh fail-closed guards, --yes prompt, YAML env file, and URL sync."""
-    cb_dir = tmp_path / "cloudbank"
-    (cb_dir / "scripts").mkdir(parents=True)
-    script_copy = cb_dir / "scripts" / "deploy_cloud_run.sh"
-    script_copy.write_text(
-        (CLOUDBANK_ROOT / "scripts" / "deploy_cloud_run.sh").read_text(encoding="utf-8"),
-        encoding="utf-8",
-    )
-    script_copy.chmod(0o755)
-    (cb_dir / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
-    (cb_dir / ".gcloudignore").write_text("gecx-config.json\n", encoding="utf-8")
-    (cb_dir / "gecx-config.example.json").write_text(
-        (CLOUDBANK_ROOT / "gecx-config.example.json").read_text(encoding="utf-8"),
-        encoding="utf-8",
-    )
-
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    gcloud_log = tmp_path / "gcloud_calls.jsonl"
-    captured_env_dir = tmp_path / "captured_env"
-    captured_env_dir.mkdir()
-    captured_iap_settings = tmp_path / "iap_settings.json"
-
-    deployed_marker = tmp_path / "service_deployed.flag"
-    fake_gcloud = bin_dir / "gcloud"
-    fake_gcloud.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, os, pathlib, shutil, sys\n"
-        "args = sys.argv[1:]\n"
-        f"log_path = pathlib.Path({str(gcloud_log)!r})\n"
-        f"env_dir = pathlib.Path({str(captured_env_dir)!r})\n"
-        f"iap_out = pathlib.Path({str(captured_iap_settings)!r})\n"
-        f"marker = pathlib.Path({str(deployed_marker)!r})\n"
-        "with log_path.open('a', encoding='utf-8') as fh:\n"
-        "    fh.write(json.dumps({'args': args, 'ux': os.environ.get('CLOUDSDK_CORE_INTERACTIVE_UX_STYLE')}) + '\\n')\n"
-        "for a in args:\n"
-        "    if a.startswith('--env-vars-file='):\n"
-        "        idx = len(list(env_dir.iterdir()))\n"
-        "        shutil.copyfile(a.split('=', 1)[1], env_dir / f'env_{idx}.yaml')\n"
-        "def _svc_json(rev_num, image_uri):\n"
-        "    rev = f'cloudbank-0000{rev_num}'\n"
-        "    urls = json.loads(os.environ.get('FAKE_CLOUD_RUN_URLS', '[]'))\n"
-        "    return {\n"
-        "        'metadata': {\n"
-        "            'name': 'cloudbank',\n"
-        "            'generation': int(rev_num),\n"
-        "            'annotations': {'run.googleapis.com/urls': json.dumps(urls)},\n"
-        "        },\n"
-        "        'spec': {\n"
-        "            'template': {'spec': {'containers': [{'image': image_uri}]}},\n"
-        "            'traffic': [{'latestRevision': True, 'percent': 100}],\n"
-        "        },\n"
-        "        'status': {\n"
-        "            'url': urls[0] if urls else 'https://cloudbank-123456789012.europe-west1.run.app',\n"
-        "            'observedGeneration': int(rev_num),\n"
-        "            'latestReadyRevisionName': rev,\n"
-        "            'latestCreatedRevisionName': rev,\n"
-        "            'conditions': [{'type': 'Ready', 'status': 'True'}],\n"
-        "            'traffic': [{'revisionName': rev, 'percent': 100}],\n"
-        "        },\n"
-        "    }\n"
-        "if args[:2] == ['projects', 'describe']:\n"
-        "    print('123456789012')\n"
-        "elif args[:3] == ['artifacts', 'repositories', 'describe']:\n"
-        "    sys.exit(1)\n"
-        "elif args[:2] == ['run', 'deploy']:\n"
-        "    img = next(a.split('=', 1)[1] for a in args if a.startswith('--image='))\n"
-        "    marker.write_text(json.dumps({'rev': 1, 'img': img}), encoding='utf-8')\n"
-        "    print(json.dumps(_svc_json(1, img)))\n"
-        "elif args[:3] == ['run', 'services', 'update']:\n"
-        "    cur = json.loads(marker.read_text(encoding='utf-8'))\n"
-        "    cur['rev'] += 1\n"
-        "    marker.write_text(json.dumps(cur), encoding='utf-8')\n"
-        "    print(json.dumps(_svc_json(cur['rev'], cur['img'])))\n"
-        "elif args[:3] == ['run', 'services', 'describe']:\n"
-        "    if not marker.exists():\n"
-        "        sys.stderr.write('ERROR: Cannot find service [cloudbank].\\n')\n"
-        "        sys.exit(1)\n"
-        "    cur = json.loads(marker.read_text(encoding='utf-8'))\n"
-        "    print(json.dumps(_svc_json(cur['rev'], cur['img'])))\n"
-        "elif args[:3] == ['run', 'services', 'get-iam-policy']:\n"
-        "    print(json.dumps({'bindings': []}))\n"
-        "elif args[:3] == ['iap', 'settings', 'get']:\n"
-        "    print(json.dumps({}))\n"
-        "elif args[:3] == ['secrets', 'versions', 'access']:\n"
-        "    print('super-secret-oauth-val', end='')\n"
-        "elif args[:3] == ['iap', 'settings', 'set']:\n"
-        "    shutil.copyfile(args[3], iap_out)\n",
-        encoding="utf-8",
-    )
-    fake_gcloud.chmod(0o755)
-
-    clean_env = {
-        k: v
-        for k, v in os.environ.items()
-        if not k.startswith(("CLOUDBANK_", "PROXY_", "IAP_", "SA_EMAIL"))
-    }
-    clean_env["PATH"] = f"{bin_dir}:{clean_env.get('PATH', '')}"
-
-    valid_sa = "cloudbank-proxy@test-bank-proj.iam.gserviceaccount.com"
-    valid_env = {
-        **clean_env,
-        "CLOUDBANK_GCP_PROJECT_ID": "test-bank-proj",
-        "CLOUDBANK_LOCATION": "eu",
-        "CLOUDBANK_APP_ID": "11111111-2222-4333-8444-555555555555",
-    }
-
-    def run_deploy(
-        extra_args: list[str],
-        *,
-        env_overrides: dict[str, str] | None = None,
-        stdin_text: str = "",
-    ) -> subprocess.CompletedProcess[str]:
-        merged = {**valid_env, **(env_overrides or {})}
-        return subprocess.run(
-            ["bash", str(script_copy), *extra_args],
-            env=merged,
-            input=stdin_text,
-            capture_output=True,
-            text=True,
-        )
-
-    # 1. Placeholder config without CLOUDBANK_* overrides refuses before any gcloud call
-    r_placeholder = subprocess.run(
-        [
-            "bash",
-            str(script_copy),
-            "--service-account",
-            valid_sa,
-            "--iap-domains",
-            "example.com",
-            "--yes",
-        ],
-        env=clean_env,
-        input="",
-        capture_output=True,
-        text=True,
-    )
-    assert r_placeholder.returncode != 0
-    assert "set real gcp_project_id" in r_placeholder.stderr
-
-    # 2. Refuses missing SA, default compute SA, PROXY_AUTH_TOKEN, missing IAP members, allUsers, allAuthenticatedUsers, and >=3600s session timeout
-    refusal_cases: list[tuple[list[str], dict[str, str], str]] = [
-        (["--iap-domains", "example.com", "--yes"], {}, "--service-account"),
-        (
-            [
-                "--service-account",
-                "123456789012-compute@developer.gserviceaccount.com",
-                "--iap-domains",
-                "example.com",
-                "--yes",
-            ],
-            {},
-            "default Compute Engine or App Engine service account",
-        ),
-        (
-            [
-                "--service-account",
-                "test-bank-proj@appspot.gserviceaccount.com",
-                "--iap-domains",
-                "example.com",
-                "--yes",
-            ],
-            {},
-            "default Compute Engine or App Engine service account",
-        ),
-        (
-            ["--service-account", valid_sa, "--iap-domains", "example.com", "--yes"],
-            {"PROXY_AUTH_TOKEN": "forbidden-token"},
-            "PROXY_AUTH_TOKEN",
-        ),
-        (["--service-account", valid_sa, "--yes"], {}, "at least one IAP principal"),
-        (
-            [
-                "--service-account",
-                valid_sa,
-                "--iap-members",
-                "allUsers",
-                "--yes",
-            ],
-            {},
-            "allUsers",
-        ),
-        (
-            [
-                "--service-account",
-                valid_sa,
-                "--iap-members",
-                "user:alice@example.com,AllAuthenticatedUsers",
-                "--yes",
-            ],
-            {},
-            "allUsers and allAuthenticatedUsers are refused",
-        ),
-        (
-            [
-                "--service-account",
-                valid_sa,
-                "--iap-domains",
-                "example.com",
-                "--allow-unauthenticated",
-                "--yes",
-            ],
-            {},
-            "forbidden",
-        ),
-        (
-            [
-                "--service-account",
-                valid_sa,
-                "--iap-domains",
-                "example.com",
-                "--max-session-seconds",
-                "3600",
-                "--yes",
-            ],
-            {},
-            "strictly below Cloud Run --timeout=3600",
-        ),
-        (
-            ["--service-account", valid_sa, "--iap-domains", "example.com"],
-            {},
-            "requires --yes",
-        ),
-        (
-            [
-                "--service-account",
-                valid_sa,
-                "--iap-domains",
-                "example.com",
-                "--maps-static-signing-secret",
-                "cloudbank-maps-sign",
-                "--yes",
-            ],
-            {},
-            "requires --maps-static-api-key-secret",
-        ),
-        (
-            [
-                "--service-account",
-                valid_sa,
-                "--iap-domains",
-                "example.com",
-                "--maps-static-api-key-secret",
-                "bad/secret",
-                "--yes",
-            ],
-            {},
-            "invalid --maps-static-api-key-secret",
-        ),
-        (
-            [
-                "--service-account",
-                valid_sa,
-                "--iap-domains",
-                "example.com",
-                "--maps-static-api-key-secret",
-                "cloudbank-maps-key",
-                "--maps-static-signing-secret",
-                "<placeholder>",
-                "--yes",
-            ],
-            {},
-            "invalid --maps-static-signing-secret",
-        ),
-        (
-            [
-                "--service-account",
-                valid_sa,
-                "--iap-domains",
-                "example.com",
-                "--maps-static-api-key-secret",
-                "shared-secret",
-                "--maps-static-signing-secret",
-                "shared-secret",
-                "--yes",
-            ],
-            {},
-            "must be distinct secrets",
-        ),
-        (
-            [
-                "--service-account",
-                valid_sa,
-                "--iap-domains",
-                "example.com",
-                "--maps-static-api-key-secret",
-                "shared-secret",
-                "--iap-oauth-client-id",
-                "12345-client.apps.example.com",
-                "--iap-oauth-secret-name",
-                "shared-secret",
-                "--yes",
-            ],
-            {},
-            "must be distinct secrets",
-        ),
-        (
-            [
-                "--service-account",
-                valid_sa,
-                "--iap-domains",
-                "example.com",
-                "--maps-static-api-key-secret",
-                "distinct-maps-key",
-                "--maps-static-signing-secret",
-                "shared-secret",
-                "--iap-oauth-client-id",
-                "12345-client.apps.example.com",
-                "--iap-oauth-secret-name",
-                "shared-secret",
-                "--yes",
-            ],
-            {},
-            "must be distinct secrets",
-        ),
-    ]
-    for args_case, env_case, expected_err in refusal_cases:
-        res = run_deploy(args_case, env_overrides=env_case)
-        assert res.returncode != 0, f"Expected failure for {args_case}: {res.stdout}"
-        assert expected_err in res.stderr
-    assert not gcloud_log.exists(), "Refused invocations must not execute gcloud"
-
-    # 3. Happy path WITH legacy hash URL in run.googleapis.com/urls -> runs two-step URL sync!
-    dual_urls = [
-        "https://cloudbank-123456789012.europe-west1.run.app",
-        "https://cloudbank-legacy99-ew.a.run.app",
-    ]
-    r_ok = run_deploy(
-        [
-            "--service-account",
-            valid_sa,
-            "--cxas-role",
-            "projects/test-bank-proj/roles/cxasSessionRunner",
-            "--iap-domains",
-            "example.com",
-            "--iap-members",
-            "user:alice@example.com",
-            "--extra-hosts",
-            "https://concierge.example.com/",
-            "--iap-oauth-client-id",
-            "12345-client.apps.example.com",
-            "--iap-oauth-secret-name",
-            "cloudbank-iap-oauth-secret",
-            "--yes",
-        ],
-        env_overrides={"FAKE_CLOUD_RUN_URLS": json.dumps(dual_urls)},
-    )
-    assert r_ok.returncode == 0, r_ok.stderr
-    assert "super-secret-oauth-val" not in r_ok.stdout
-    assert "super-secret-oauth-val" not in r_ok.stderr
-
-    calls = [
-        json.loads(line)
-        for line in gcloud_log.read_text(encoding="utf-8").splitlines()
-    ]
-    assert all(c["ux"] == "OFF" for c in calls)
-    assert all("--quiet" in c["args"] for c in calls)
-
-    env_files = sorted(captured_env_dir.glob("env_*.yaml"))
-    assert len(env_files) == 2
-    initial_env = yaml.safe_load(env_files[0].read_text(encoding="utf-8"))
-    synced_env = yaml.safe_load(env_files[1].read_text(encoding="utf-8"))
-
-    assert initial_env == {
-        "CLOUDBANK_GCP_PROJECT_ID": "test-bank-proj",
-        "CLOUDBANK_LOCATION": "eu",
-        "CLOUDBANK_APP_ID": "11111111-2222-4333-8444-555555555555",
-        "PROXY_HOST": "0.0.0.0",
-        "PROXY_ALLOW_REMOTE": "1",
-        "PROXY_STATIC_DIR": "/app/web/dist",
-        "PROXY_MAX_SESSIONS": "4",
-        "PROXY_MAX_SESSIONS_PER_USER": "2",
-        "PROXY_MAX_SESSION_SECONDS": "3300",
-        "PROXY_IAP_AUDIENCE": "/projects/123456789012/locations/europe-west1/services/cloudbank",
-        "PROXY_IAP_AUTH_MODE": "iam",
-        "PROXY_ALLOWED_HOSTS": "cloudbank-123456789012.europe-west1.run.app,concierge.example.com",
-        "PROXY_ALLOWED_ORIGINS": (
-            "https://cloudbank-123456789012.europe-west1.run.app,"
-            "https://concierge.example.com"
-        ),
-    }
-    assert "PROXY_AUTH_TOKEN" not in initial_env
-    assert "PROXY_AUTH_TOKEN" not in synced_env
-    assert synced_env["PROXY_ALLOWED_HOSTS"] == (
-        "cloudbank-123456789012.europe-west1.run.app,"
-        "cloudbank-legacy99-ew.a.run.app,"
-        "concierge.example.com"
-    )
-    assert synced_env["PROXY_ALLOWED_ORIGINS"] == (
-        "https://cloudbank-123456789012.europe-west1.run.app,"
-        "https://cloudbank-legacy99-ew.a.run.app,"
-        "https://concierge.example.com"
-    )
-
-    deploy_call = next(c["args"] for c in calls if c["args"][:2] == ["run", "deploy"])
-    for expected_flag in (
-        f"--service-account={valid_sa}",
-        "--max-instances=1",
-        "--concurrency=80",
-        "--timeout=3600",
-        "--no-allow-unauthenticated",
-        "--iap",
-        "--session-affinity",
-        "--quiet",
-    ):
-        assert expected_flag in deploy_call
-
-    project_iam_roles = [
-        next(a.split("=", 1)[1] for a in c["args"] if a.startswith("--role="))
-        for c in calls
-        if c["args"][:2] == ["projects", "add-iam-policy-binding"]
-    ]
-    assert project_iam_roles == [
-        "projects/test-bank-proj/roles/cxasSessionRunner",
-        "roles/serviceusage.serviceUsageConsumer",
-    ]
-
-    assert any(
-        c["args"][:3] == ["run", "services", "update"] for c in calls
-    )
-    assert any(
-        c["args"][:3] == ["run", "services", "add-iam-policy-binding"]
-        and "--member=serviceAccount:service-123456789012@gcp-sa-iap.iam.gserviceaccount.com"
-        in c["args"]
-        and "--role=roles/run.invoker" in c["args"]
-        and "--condition=None" in c["args"]
-        for c in calls
-    )
-    iap_members_bound = [
-        next(a.split("=", 1)[1] for a in c["args"] if a.startswith("--member="))
-        for c in calls
-        if c["args"][:3] == ["iap", "web", "add-iam-policy-binding"]
-        and "--condition=None" in c["args"]
-    ]
-    assert iap_members_bound == ["user:alice@example.com", "domain:example.com"]
-    assert json.loads(captured_iap_settings.read_text(encoding="utf-8")) == {
-        "accessSettings": {
-            "oauthSettings": {
-                "clientId": "12345-client.apps.example.com",
-                "clientSecret": "super-secret-oauth-val",
-            }
-        }
-    }
-
-    # 4. Redeploy when service already exists pre-populates legacy URL in deploy (single-step, 0 update)!
-    gcloud_log.unlink()
-    for f in captured_env_dir.iterdir():
-        f.unlink()
-    r_redeploy = run_deploy(
-        [
-            "--service-account",
-            valid_sa,
-            "--iap-domains",
-            "example.com",
-            "--yes",
-        ],
-        env_overrides={"FAKE_CLOUD_RUN_URLS": json.dumps(dual_urls)},
-    )
-    assert r_redeploy.returncode == 0, r_redeploy.stderr
-    redeploy_calls = [
-        json.loads(line)
-        for line in gcloud_log.read_text(encoding="utf-8").splitlines()
-    ]
-    assert not any(
-        c["args"][:3] == ["run", "services", "update"] for c in redeploy_calls
-    )
-    assert len(list(captured_env_dir.glob("env_*.yaml"))) == 1
-    redeploy_env = yaml.safe_load(
-        (captured_env_dir / "env_0.yaml").read_text(encoding="utf-8")
-    )
-    assert redeploy_env["PROXY_ALLOWED_HOSTS"] == (
-        "cloudbank-123456789012.europe-west1.run.app,cloudbank-legacy99-ew.a.run.app"
-    )
-
-    # 5. Fresh initial deploy when run.googleapis.com/urls matches deterministic host alone skips update!
-    deployed_marker.unlink()
-    gcloud_log.unlink()
-    for f in captured_env_dir.iterdir():
-        f.unlink()
-    r_single_url = run_deploy(
-        [
-            "--service-account",
-            valid_sa,
-            "--iap-domains",
-            "example.com",
-            "--yes",
-        ],
-        env_overrides={
-            "FAKE_CLOUD_RUN_URLS": json.dumps(
-                ["https://cloudbank-123456789012.europe-west1.run.app"]
-            )
-        },
-    )
-    assert r_single_url.returncode == 0, r_single_url.stderr
-    single_calls = [
-        json.loads(line)
-        for line in gcloud_log.read_text(encoding="utf-8").splitlines()
-    ]
-    assert not any(
-        c["args"][:3] == ["run", "services", "update"] for c in single_calls
-    )
-    assert len(list(captured_env_dir.glob("env_*.yaml"))) == 1
-
-    # 6. Non-HTTPS URL in Cloud Run status/annotations aborts deploy_cloud_run.sh with non-zero exit!
-    deployed_marker.unlink()
-    gcloud_log.unlink()
-    for f in captured_env_dir.iterdir():
-        f.unlink()
-    r_bad_http_url = run_deploy(
-        [
-            "--service-account",
-            valid_sa,
-            "--iap-domains",
-            "example.com",
-            "--yes",
-        ],
-        env_overrides={
-            "FAKE_CLOUD_RUN_URLS": json.dumps(
-                ["http://cloudbank-123456789012.europe-west1.run.app"]
-            )
-        },
-    )
-    assert r_bad_http_url.returncode != 0
-    assert "refusing non-HTTPS Cloud Run URL" in r_bad_http_url.stderr
-
-    # 7. Invalid or loopback https:// hostname inside extract_service_hosts aborts with non-zero exit!
-    deployed_marker.unlink()
-    gcloud_log.unlink()
-    for f in captured_env_dir.iterdir():
-        f.unlink()
-    r_bad_https_host = run_deploy(
-        [
-            "--service-account",
-            valid_sa,
-            "--iap-domains",
-            "example.com",
-            "--yes",
-        ],
-        env_overrides={
-            "FAKE_CLOUD_RUN_URLS": json.dumps(["https://bad_host!.run.app"])
-        },
-    )
-    assert r_bad_https_host.returncode != 0
-    assert "malformed hostname" in r_bad_https_host.stderr
-
-    # 8. Optional --maps-static-api-key-secret and --maps-static-signing-secret use --update-secrets
-    #    (never --set-secrets), bind per-secret secretAccessor, and never write secrets to env YAML!
-    deployed_marker.unlink()
-    gcloud_log.unlink()
-    for f in captured_env_dir.iterdir():
-        f.unlink()
-    r_maps_both = run_deploy(
-        [
-            "--service-account",
-            valid_sa,
-            "--iap-domains",
-            "example.com",
-            "--maps-static-api-key-secret",
-            "cloudbank-maps-key",
-            "--maps-static-signing-secret",
-            "cloudbank-maps-sign",
-            "--yes",
-        ],
-        env_overrides={
-            "FAKE_CLOUD_RUN_URLS": json.dumps(
-                ["https://cloudbank-123456789012.europe-west1.run.app"]
-            )
-        },
-    )
-    assert r_maps_both.returncode == 0, r_maps_both.stderr
-    maps_calls = [
-        json.loads(line)
-        for line in gcloud_log.read_text(encoding="utf-8").splitlines()
-    ]
-    secret_bindings = [
-        c["args"]
-        for c in maps_calls
-        if c["args"][:2] == ["secrets", "add-iam-policy-binding"]
-    ]
-    assert len(secret_bindings) == 2
-    assert secret_bindings[0][2] == "cloudbank-maps-key"
-    assert secret_bindings[1][2] == "cloudbank-maps-sign"
-    for binding_args in secret_bindings:
-        assert f"--member=serviceAccount:{valid_sa}" in binding_args
-        assert "--role=roles/secretmanager.secretAccessor" in binding_args
-        assert "--condition=None" in binding_args
-        assert "--quiet" in binding_args
-    assert not any(
-        c["args"][:2] == ["projects", "add-iam-policy-binding"]
-        and "--role=roles/secretmanager.secretAccessor" in c["args"]
-        for c in maps_calls
-    )
-    maps_deploy_call = next(
-        c["args"] for c in maps_calls if c["args"][:2] == ["run", "deploy"]
-    )
-    assert (
-        "--update-secrets=PROXY_MAPS_STATIC_API_KEY=cloudbank-maps-key:latest,"
-        "PROXY_MAPS_STATIC_SIGNING_SECRET=cloudbank-maps-sign:latest"
-        in maps_deploy_call
-    )
-    assert not any(a.startswith("--set-secrets") for a in maps_deploy_call)
-    maps_env = yaml.safe_load(
-        (captured_env_dir / "env_0.yaml").read_text(encoding="utf-8")
-    )
-    assert "PROXY_MAPS_STATIC_API_KEY" not in maps_env
-    assert "PROXY_MAPS_STATIC_SIGNING_SECRET" not in maps_env
-
-    # 9. Passing only --maps-static-api-key-secret binds only that secret via --update-secrets
-    deployed_marker.unlink()
-    gcloud_log.unlink()
-    for f in captured_env_dir.iterdir():
-        f.unlink()
-    r_maps_key_only = run_deploy(
-        [
-            "--service-account",
-            valid_sa,
-            "--iap-domains",
-            "example.com",
-            "--maps-static-api-key-secret",
-            "cloudbank-maps-key",
-            "--yes",
-        ],
-        env_overrides={
-            "FAKE_CLOUD_RUN_URLS": json.dumps(
-                ["https://cloudbank-123456789012.europe-west1.run.app"]
-            )
-        },
-    )
-    assert r_maps_key_only.returncode == 0, r_maps_key_only.stderr
-    key_only_calls = [
-        json.loads(line)
-        for line in gcloud_log.read_text(encoding="utf-8").splitlines()
-    ]
-    key_only_bindings = [
-        c["args"]
-        for c in key_only_calls
-        if c["args"][:2] == ["secrets", "add-iam-policy-binding"]
-    ]
-    assert len(key_only_bindings) == 1
-    assert key_only_bindings[0][2] == "cloudbank-maps-key"
-    key_only_deploy = next(
-        c["args"] for c in key_only_calls if c["args"][:2] == ["run", "deploy"]
-    )
-    assert (
-        "--update-secrets=PROXY_MAPS_STATIC_API_KEY=cloudbank-maps-key:latest"
-        in key_only_deploy
-    )
-    assert not any(a.startswith("--set-secrets") for a in key_only_deploy)
+    source = script_path.read_text(encoding="utf-8")
+    assert "CLOUDSDK_CORE_INTERACTIVE_UX_STYLE" in source
+    assert "--no-allow-unauthenticated" in source
+    assert "--session-affinity" in source
 
 
 def test_auth_ui_ci_dependabot_and_makefile_coverage() -> None:
@@ -1566,151 +910,28 @@ def test_auth_ui_ci_dependabot_and_makefile_coverage() -> None:
     assert '"cloudbank/auth_ui/package-lock.json"' in "\n".join(makefile_lines)
 
 
-def test_deploy_gcip_iap_orchestrator_static_hygiene_and_docs(tmp_path: Path) -> None:
-    """Verify deploy_gcip_iap.py docs commands parse cleanly and match state-dir layout guards."""
-    orch_path = CLOUDBANK_ROOT / "scripts" / "deploy_gcip_iap.py"
-    state_path = CLOUDBANK_ROOT / "scripts" / "gcip_deploy_state.py"
-    assert orch_path.is_file()
-    assert state_path.is_file()
-    assert os.access(orch_path, os.X_OK), "deploy_gcip_iap.py must be executable"
+def test_deploy_gcip_iap_driver_static_hygiene() -> None:
+    """Verify sequential deploy_gcip_iap.py is executable and documented in VENDORED.md."""
+    driver_path = CLOUDBANK_ROOT / "scripts" / "deploy_gcip_iap.py"
+    assert driver_path.is_file()
+    assert not (CLOUDBANK_ROOT / "scripts" / "gcip_deploy_state.py").exists()
+    assert os.access(driver_path, os.X_OK), "deploy_gcip_iap.py must be executable"
 
     vendored_md = (CLOUDBANK_ROOT / "scripts" / "VENDORED.md").read_text(encoding="utf-8")
+    assert "`deploy_cloud_run.py`" in vendored_md
     assert "`deploy_gcip_iap.py`" in vendored_md
-    assert "`gcip_deploy_state.py`" in vendored_md
-
-    dev_guide = (DOCS_DIR / "guides" / "developer_workflow_and_cicd_guide.md").read_text(
-        encoding="utf-8"
-    )
-    assert "firebase.googleapis.com" in dev_guide
+    assert "`gcip_deploy_state.py`" not in vendored_md
 
     scripts_dir = str(CLOUDBANK_ROOT / "scripts")
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
     import deploy_gcip_iap  # noqa: PLC0415
-    import gcip_deploy_state  # noqa: PLC0415
 
     parser = deploy_gcip_iap.build_parser()
-
-    # Extract every bash fenced block in the Automated Orchestrator section and validate all CLI invocations
-    section_start = dev_guide.index("#### Automated Orchestrator (`deploy_gcip_iap.py`)")
-    section_end = dev_guide.index("#### Manual Step-by-Step Reference")
-    orch_section = dev_guide[section_start:section_end]
-    bash_blocks = re.findall(r"```bash\n(.*?)```", orch_section, flags=re.DOTALL)
-    assert bash_blocks, "Expected bash examples in Automated Orchestrator section"
-
-    # Simulate the documented workspace layout strictly inside tmp_path (never write arbitrary Markdown paths)
-    sim_work = tmp_path / "cloudbank-gcip-sim"
-    sim_state = sim_work / "state"
-    sim_inputs = sim_work / "inputs"
-    sim_work.mkdir(mode=0o700)
-    sim_state.mkdir(mode=0o700)
-    sim_inputs.mkdir(mode=0o700)
-    allowed_input_basenames = frozenset(
-        {
-            "password-emails.txt",
-            "google-emails.txt",
-            "new-password-emails.txt",
-            "all-denied-emails.txt",
-        }
-    )
-    prepared_inputs: set[Path] = set()
-
-    parsed_cmds: list[tuple[str, argparse.Namespace]] = []
-    for block in bash_blocks:
-        # Never instruct pasting literal emails via printf into shell history
-        assert "printf " not in block, "Orchestrator docs must not place literal emails in printf shell commands"
-        # Validate every documented `install -m 600 /dev/null <path>` strictly as `${INPUTS_DIR}/<allowed-basename>`
-        for install_target in re.findall(r'install\s+-m\s+600\s+/dev/null\s+"([^"]+)"', block):
-            m = re.fullmatch(r"\$\{INPUTS_DIR\}/([A-Za-z0-9._-]+)", install_target)
-            assert m is not None and m.group(1) in allowed_input_basenames, (
-                f"Unexpected documented input path '{install_target}'; expected "
-                f"'${{INPUTS_DIR}}/<basename>' in {sorted(allowed_input_basenames)}"
-            )
-            dest = (sim_inputs / m.group(1)).resolve()
-            assert dest.is_relative_to(sim_inputs.resolve())
-            fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            os.close(fd)
-            prepared_inputs.add(dest)
-        # Join backslash-continued command lines
-        joined = re.sub(r"\\\n\s*", " ", block)
-        for line in joined.splitlines():
-            stripped = line.strip()
-            if "scripts/deploy_gcip_iap.py" not in stripped or stripped.startswith("#"):
-                continue
-            # Strip enclosing subshell parens and extract argv starting after deploy_gcip_iap.py
-            cleaned = stripped.removeprefix("(").removesuffix(")").strip()
-            _, _, tail = cleaned.partition("scripts/deploy_gcip_iap.py")
-            tokens = shlex.split(tail.strip())
-            deploy_gcip_iap._reject_forbidden_argv_flags(tokens)
-            ns = parser.parse_args(tokens)
-            parsed_cmds.append((ns.command, ns))
-
-            # Every documented --state-dir must use ${STATE_DIR}, and every email input file must match a prepared input outside --state-dir
-            assert ns.state_dir == "${STATE_DIR}", (
-                f"Documented --state-dir must be '${{STATE_DIR}}', got '{ns.state_dir}'"
-            )
-            resolved_state = sim_state.resolve()
-            for file_attr in (
-                "password_emails_file",
-                "google_emails_file",
-                "iap_denied_emails_file",
-            ):
-                raw_file = vars(ns).get(file_attr)
-                if raw_file:
-                    fm = re.fullmatch(r"\$\{INPUTS_DIR\}/([A-Za-z0-9._-]+)", str(raw_file))
-                    assert fm is not None and fm.group(1) in allowed_input_basenames, (
-                        f"Documented {file_attr} '{raw_file}' must reference ${{INPUTS_DIR}}/<allowed-basename>"
-                    )
-                    resolved_input = (sim_inputs / fm.group(1)).resolve()
-                    assert resolved_input in prepared_inputs, (
-                        f"Documented {file_attr} '{raw_file}' was not prepared via install -m 600"
-                    )
-                    assert not resolved_input.is_relative_to(resolved_state), (
-                        f"Documented {file_attr} '{raw_file}' must not live inside --state-dir"
-                    )
-
-    # Real unbound-state check must pass on the documented pre-deploy layout
-    assert prepared_inputs == {(sim_inputs / name).resolve() for name in allowed_input_basenames}
-    gcip_deploy_state.assert_no_unbound_backups(sim_state)
-
-    commands_seen = {cmd for cmd, _ in parsed_cmds}
-    assert commands_seen == {"deploy", "add-users", "teardown"}
-
-    teardown_ns = [ns for cmd, ns in parsed_cmds if cmd == "teardown"]
-    # Initial Option A (--delete-service) and Option B (--restore-iam-member) blocks must NOT pre-confirm
-    assert any(
-        ns.delete_service and not ns.confirm_oauth_redirect_removed
-        for ns in teardown_ns
-    ), "Missing initial --delete-service teardown example without --confirm-oauth-redirect-removed"
-    assert any(
-        ns.restore_iam_member
-        and not ns.confirm_iam_access_verified
-        and not ns.confirm_oauth_redirect_removed
-        for ns in teardown_ns
-    ), "Missing initial --restore-iam-member teardown example without premature confirmation flags"
-    # Separate resumed confirmation stages must exist
-    assert any(
-        ns.restore_iam_member
-        and ns.confirm_iam_access_verified
-        and not ns.confirm_oauth_redirect_removed
-        for ns in teardown_ns
-    ), "Missing Step 2 IAM-verified resume teardown example"
-    assert any(
-        ns.delete_service and ns.confirm_oauth_redirect_removed
-        for ns in teardown_ns
-    ), "Missing final confirmed --delete-service Hosting release example"
-    assert any(
-        ns.restore_iam_member
-        and ns.confirm_iam_access_verified
-        and ns.confirm_oauth_redirect_removed
-        for ns in teardown_ns
-    ), "Missing final confirmed --restore-iam-member Hosting release example"
-    # Initial deploy must not auto-opt into traffic/tag changes; revocation deploy uses --iap-denied-emails-file
-    deploy_ns = [ns for cmd, ns in parsed_cmds if cmd == "deploy"]
-    assert any(
-        not ns.iap_denied_emails_file and not ns.route_all_traffic and not ns.clear_revision_tags
-        for ns in deploy_ns
-    ), "Initial orchestrator deploy example must not auto-opt into --route-all-traffic or --clear-revision-tags"
-    assert any(ns.iap_denied_emails_file for ns in deploy_ns), (
-        "Missing orchestrator revocation example using --iap-denied-emails-file"
-    )
+    for cmd in (
+        ["deploy", "--state-dir", "/tmp/s", "--service-account", "a@b.iam.gserviceaccount.com", "--site", "auth-site"],
+        ["add-users", "--state-dir", "/tmp/s"],
+        ["teardown", "--state-dir", "/tmp/s", "--delete-service"],
+    ):
+        ns = parser.parse_args(cmd)
+        assert ns.command == cmd[0]

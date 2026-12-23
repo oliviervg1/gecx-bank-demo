@@ -33,7 +33,7 @@ export default defineConfig({
   webServer: {
     // Always rebuild fresh CI bundles (`dist-ci/` and `dist-ci-password-only/`) so E2E
     // never reuses stale artifacts or overwrites a live Hosting deploy in `dist/`.
-    command: "sh -c 'node scripts/build_ci.mjs && exec node e2e/serve_auth_ui.mjs'",
+    command: "sh -c 'node scripts/auth_ui_cli.mjs build-ci && exec node e2e/serve_auth_ui.mjs'",
     url: `http://localhost:${authUiPort}/healthz`,
     reuseExistingServer: false,
     timeout: 45_000,

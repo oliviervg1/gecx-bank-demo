@@ -16,34 +16,16 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${SCRIPT_DIR}"
 
-if [ -f "gecx-config.json" ]; then
-  CONFIG_FILE="gecx-config.json"
-elif [ -f "gecx-config.example.json" ]; then
-  CONFIG_FILE="gecx-config.example.json"
-else
-  echo "error: neither gecx-config.json nor gecx-config.example.json found in ${SCRIPT_DIR}" >&2
-  exit 1
-fi
-
-read_cfg_key() {
-  python3 - "$CONFIG_FILE" "$1" <<'PY'
-import json, sys
-data = json.load(open(sys.argv[1], encoding="utf-8"))
-val = data.get(sys.argv[2], "")
-print("" if val is None else str(val))
-PY
-}
-
-CFG_PROJECT="$(read_cfg_key gcp_project_id)"
-CFG_LOCATION="$(read_cfg_key location)"
-CFG_APP_ID="$(read_cfg_key deployed_app_id)"
-CFG_APP_NAME="$(read_cfg_key app_name)"
-CFG_MAPS_SA="$(read_cfg_key maps_mcp_service_account)"
-
-PROJECT="${CLOUDBANK_GCP_PROJECT_ID:-$CFG_PROJECT}"
-LOCATION="${CLOUDBANK_LOCATION:-$CFG_LOCATION}"
-APP_ID="${CLOUDBANK_APP_ID:-$CFG_APP_ID}"
-MAPS_SA="${CLOUDBANK_MAPS_MCP_SERVICE_ACCOUNT:-$CFG_MAPS_SA}"
+CFG_LINES="$(python3 "${SCRIPT_DIR}/scripts/gecx_workspace.py" --config "${SCRIPT_DIR}" shell-vars)"
+{
+  IFS= read -r CONFIG_FILE
+  IFS= read -r PROJECT
+  IFS= read -r LOCATION
+  IFS= read -r APP_ID
+  IFS= read -r CFG_APP_NAME
+  IFS= read -r MAPS_SA
+  IFS= read -r _END_SENTINEL
+} <<< "${CFG_LINES}"
 
 if [ -z "$PROJECT" ] || [ "$PROJECT" = "null" ] || [[ "$PROJECT" == \<*\> ]] || \
    [ -z "$LOCATION" ] || [ "$LOCATION" = "null" ] || [[ "$LOCATION" == \<*\> ]] || \

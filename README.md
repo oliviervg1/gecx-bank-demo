@@ -19,7 +19,7 @@ Customer (Voice / Text)
 
 ## 2-Minute Local Quickstart (Zero GCP Credentials)
 
-Requires Python 3.11+, [uv](https://docs.astral.sh/uv/getting-started/installation/), Node.js 22.13+, and `jq` (for `cloudbank/scripts/deploy_cloud_run.sh`). Package installation (`make install`), Playwright browser download, and vulnerability audits (`make audit`) access public PyPI, npmjs, and OSV registries; once installed, every structural and Composite v2 lint (`cxas lint`), shared-bundle sync check, Ruff and Pyright check, Python controller/callback/parity test, proxy security test, React Vitest suite, and Playwright E2E test runs locally without cloud credentials:
+Requires Python 3.11+, [uv](https://docs.astral.sh/uv/getting-started/installation/), and Node.js 22.13+. Package installation (`make install`), Playwright browser download, and vulnerability audits (`make audit`) access public PyPI, npmjs, and OSV registries; once installed, every structural and Composite v2 lint (`cxas lint`), shared-bundle sync check, Ruff and Pyright check, Python controller/callback/parity test, proxy security test, React Vitest suite, and Playwright E2E test runs locally without cloud credentials:
 
 ```bash
 # 1. Install locked Python environments (cloudbank, proxy) and npm packages (web, auth_ui)
@@ -74,20 +74,20 @@ Open `http://localhost:5173/` in Chrome. Use the top bar to switch across the fo
 
 ### Deploying a Shared Demo on Cloud Run Behind Direct IAP
 
-To host the compiled React workbench and `cloudbank/proxy` from a single HTTPS origin on Google Cloud Run behind [Direct Identity-Aware Proxy (IAP)](https://docs.cloud.google.com/run/docs/securing/identity-aware-proxy-cloud-run) with cryptographic `ES256` `x-goog-iap-jwt-assertion` verification, use [`cloudbank/scripts/deploy_cloud_run.sh`](cloudbank/scripts/deploy_cloud_run.sh). Two mutually isolated authentication modes are supported:
+To host the compiled React workbench and `cloudbank/proxy` from a single HTTPS origin on Google Cloud Run behind [Direct Identity-Aware Proxy (IAP)](https://docs.cloud.google.com/run/docs/securing/identity-aware-proxy-cloud-run) with cryptographic `ES256` `x-goog-iap-jwt-assertion` verification, use [`cloudbank/scripts/deploy_cloud_run.py`](cloudbank/scripts/deploy_cloud_run.py). Two mutually isolated authentication modes are supported:
 
 - **Google Cloud IAM mode (`--iap-auth-mode iam`, default):** Authorizes users via Cloud IAM `roles/iap.httpsResourceAccessor`.
-- **Identity Platform External Identities mode (`--iap-auth-mode gcip`):** Uses [IAP External Identities](https://docs.cloud.google.com/iap/docs/external-identities) with a dedicated [Identity Platform multi-tenant](https://docs.cloud.google.com/identity-platform/docs/multi-tenancy) pool (`cloudbank/scripts/manage_gcip_users.py`), the standalone Firebase Hosting sign-in app in [`cloudbank/auth_ui/`](cloudbank/auth_ui/README.md), and the resumable end-to-end orchestrator [`cloudbank/scripts/deploy_gcip_iap.py`](cloudbank/scripts/deploy_gcip_iap.py) (`deploy`, `add-users`, `teardown`) so invited external reviewers can sign in with Email/Password or Google Sign-In without external Cloud IAM bindings. Keep provider selection aligned across Hosting and Cloud Run; when calling `deploy_cloud_run.sh` directly, supply the complete desired allowlist, denylist, and provider policy on every redeploy (whereas `deploy_gcip_iap.py` unions saved and newly supplied allowlist files, so revoke orchestrator-managed reviewers via a complete `--iap-denied-emails-file`).
+- **Identity Platform External Identities mode (`--iap-auth-mode gcip`):** Uses [IAP External Identities](https://docs.cloud.google.com/iap/docs/external-identities) with a dedicated [Identity Platform multi-tenant](https://docs.cloud.google.com/identity-platform/docs/multi-tenancy) pool (`cloudbank/scripts/manage_gcip_users.py`), the standalone Firebase Hosting sign-in app in [`cloudbank/auth_ui/`](cloudbank/auth_ui/README.md), and the sequential end-to-end driver [`cloudbank/scripts/deploy_gcip_iap.py`](cloudbank/scripts/deploy_gcip_iap.py) (`deploy`, `add-users`, `revoke-users`, `teardown`, `release-hosting`) so invited external reviewers can sign in with Email/Password or Google Sign-In without external Cloud IAM bindings. Keep provider selection aligned across Hosting and Cloud Run; when calling `deploy_cloud_run.py` directly, supply the complete desired allowlist, denylist, and provider policy on every redeploy.
 
 See the [Developer & CI/CD Guide](docs/guides/developer_workflow_and_cicd_guide.md) for required Google Cloud APIs, preflight backups, and the complete IAM and Identity Platform cutover, revocation, and rollback workflows:
 
 ```bash
 # Default IAM mode (see the Developer & CI/CD Guide for the full GCIP workflow)
-./cloudbank/scripts/deploy_cloud_run.sh \
+(cd cloudbank && uv run --locked python scripts/deploy_cloud_run.py \
   --service-account cloudbank-proxy@<your-gcp-project-id>.iam.gserviceaccount.com \
   --iap-domains example.com \
   --iap-members user:alice@example.com \
-  --yes
+  --yes)
 ```
 
 ## The 3 Agent Building Blocks

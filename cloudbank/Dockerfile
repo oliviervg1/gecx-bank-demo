@@ -3,7 +3,7 @@
 #
 # Build context MUST be `cloudbank/` (for example:
 #   docker build -f cloudbank/Dockerfile cloudbank
-# or via `cloudbank/scripts/deploy_cloud_run.sh`).
+# or via `cloudbank/scripts/deploy_cloud_run.py`).
 #
 # Preserves `/app/{proxy/src/proxy,shared,web/dist}` with an editable `.venv`
 # install so `Path(__file__).resolve().parents[3]` in `proxy/main.py` and

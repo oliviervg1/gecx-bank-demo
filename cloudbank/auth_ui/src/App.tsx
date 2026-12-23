@@ -1,13 +1,12 @@
-import { type FormEvent, useEffect, useRef, useState } from 'react'
+import { type FormEvent, useEffect, useState } from 'react'
 import {
-  type AuthSessionController,
-  type AuthUiCallbacks,
-  createCiapAuthController,
+  type AuthSnapshot,
   type FriendlyError,
   mapAuthError,
   type SignInSession,
   type StartAuthFn,
   startCiapAuthentication,
+  subscribeCiapAuth,
 } from './ciapClient'
 import type { AuthUiConfig } from './config'
 
@@ -16,10 +15,9 @@ type ViewState = 'loading' | 'signin' | 'reset' | 'signedout' | 'error'
 export interface AppProps {
   readonly config: AuthUiConfig
   readonly startAuth?: StartAuthFn
-  readonly controller?: AuthSessionController
 }
 
-export function App({ config, startAuth = startCiapAuthentication, controller }: AppProps) {
+export function App({ config, startAuth = startCiapAuthentication }: AppProps) {
   const [view, setView] = useState<ViewState>('loading')
   const [busy, setBusy] = useState(true)
   const [session, setSession] = useState<SignInSession | null>(null)
@@ -32,69 +30,49 @@ export function App({ config, startAuth = startCiapAuthentication, controller }:
   const allowPassword = config.allowedProviders.includes('password')
   const allowGoogle = config.allowedProviders.includes('google.com')
 
-  const fallbackRef = useRef<{
-    config: AuthUiConfig
-    startAuth: StartAuthFn
-    controller: AuthSessionController
-  } | null>(null)
-
   useEffect(() => {
     let active = true
-    const callbacks: AuthUiCallbacks = {
-      onLoadingChange(loading) {
+    let lastStatus: AuthSnapshot['status'] | null = null
+    let lastSession: SignInSession | null = null
+    let lastError: FriendlyError | null = null
+    const unsubscribe = subscribeCiapAuth(
+      config,
+      (snap) => {
         if (!active) return
-        setBusy(loading)
-      },
-      onSignInReady(nextSession) {
-        if (!active) return
-        setBusy(false)
-        setSession(nextSession)
-        if (nextSession.emailHint) {
-          setEmail(nextSession.emailHint)
+        setBusy(snap.loading)
+        const statusChanged = snap.status !== lastStatus
+        const sessionChanged = snap.session !== lastSession
+        const errorChanged = snap.error !== lastError
+        lastStatus = snap.status
+        lastSession = snap.session
+        lastError = snap.error
+        if (snap.status === 'signin' && snap.session && (statusChanged || sessionChanged)) {
+          setSession(snap.session)
+          if (snap.session.emailHint) {
+            setEmail(snap.session.emailHint)
+          }
+          setFormError(null)
+          setFatalError(null)
+          setResetSent(false)
+          setView('signin')
+        } else if (snap.status === 'signedout' && statusChanged) {
+          setSession(null)
+          setPassword('')
+          setFormError(null)
+          setFatalError(null)
+          setView('signedout')
+        } else if (snap.status === 'error' && snap.error && (statusChanged || errorChanged)) {
+          setFatalError(snap.error)
+          setView('error')
         }
-        setFormError(null)
-        setFatalError(null)
-        setResetSent(false)
-        setView('signin')
       },
-      onSignedOut() {
-        if (!active) return
-        setBusy(false)
-        setSession(null)
-        setPassword('')
-        setFormError(null)
-        setFatalError(null)
-        setView('signedout')
-      },
-      onError(err) {
-        if (!active) return
-        setBusy(false)
-        setFatalError(err)
-        setView('error')
-      },
-    }
-
-    let activeController = controller
-    if (!activeController) {
-      if (
-        !fallbackRef.current ||
-        fallbackRef.current.config !== config ||
-        fallbackRef.current.startAuth !== startAuth
-      ) {
-        fallbackRef.current = {
-          config,
-          startAuth,
-          controller: createCiapAuthController(config, startAuth),
-        }
-      }
-      activeController = fallbackRef.current.controller
-    }
-    const unsubscribe = activeController.subscribe(callbacks)
+      startAuth,
+    )
     return () => {
       active = false
       unsubscribe()
     }
-  }, [config, startAuth, controller])
+  }, [config, startAuth])
 
   async function handlePasswordSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()

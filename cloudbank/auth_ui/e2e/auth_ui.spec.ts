@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright'
 import { devices, expect, test, type Page } from '@playwright/test'
-import { CI_SYNTHETIC_ENV } from '../scripts/build_ci.mjs'
+import { CI_SYNTHETIC_ENV } from '../scripts/auth_ui_cli.mjs'
 
 const AUTH_ORIGIN = `http://localhost:${Number.parseInt(process.env.CLOUDBANK_AUTH_UI_E2E_PORT ?? '4174', 10) || 4174}`
 const PASSWORD_ONLY_ORIGIN = `http://localhost:${Number.parseInt(process.env.CLOUDBANK_AUTH_UI_PW_ONLY_PORT ?? '4175', 10) || 4175}`
