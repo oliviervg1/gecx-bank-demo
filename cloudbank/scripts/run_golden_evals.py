@@ -40,6 +40,7 @@ from gecx_workspace import (  # noqa: E402
     DEFAULT_CATALOG_MODE,
     Workspace,
     add_config_argument,
+    confirm_action,
     load_workspace,
     resolve_catalog_mode,
 )
@@ -668,18 +669,19 @@ def _confirm_destructive_sync(
         return
     if assume_yes or not is_prod:
         return
-    if not sys.stdin.isatty():
-        raise RuntimeError(
+    confirm_action(
+        f"destructive sync on '{app_resource}'",
+        assume_yes=False,
+        prompt=(
+            f"Confirm replacing {len(delete_names)} managed prod golden evaluation(s) "
+            f"on '{app_resource}'? [y/N]: "
+        ),
+        non_interactive_error=(
             f"Refusing non-interactive destructive sync (managed prod golden evaluations) on '{app_resource}': "
             "pass --yes to confirm."
-        )
-    sys.stderr.write(
-        f"Confirm replacing {len(delete_names)} managed prod golden evaluation(s) on '{app_resource}'? [y/N]: "
+        ),
+        abort_error="Aborted destructive golden evaluation sync.",
     )
-    sys.stderr.flush()
-    reply = sys.stdin.readline().strip().lower()
-    if reply not in ("y", "yes"):
-        raise RuntimeError("Aborted destructive golden evaluation sync.")
 
 
 def _find_dataset_references(

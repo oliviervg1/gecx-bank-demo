@@ -38,7 +38,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gecx_workspace import (  # noqa: E402
     Workspace,
     add_config_argument,
+    confirm_action,
     load_workspace,
+    validate_dedicated_service_account,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -65,14 +67,6 @@ _MAPS_TOOLSET_RELPATH = Path("toolsets/google_maps/google_maps.json")
 _RESERVED_VERSION_NAMES = frozenset({"", "prod", "production", "dev"})
 _APP_RESOURCE_RE = re.compile(
     r"\Aprojects/(?P<project>[^/]+)/locations/(?P<location>[^/]+)/apps/(?P<app_id>[^/]+)\Z"
-)
-# User-managed GCP service account email, supporting both standard and domain-scoped projects
-# (e.g. account-id@my-proj.iam.gserviceaccount.com or account-id@my-proj.example.com.iam.gserviceaccount.com).
-_SERVICE_ACCOUNT_EMAIL_RE = re.compile(
-    r"\A[a-z][a-z0-9-]{4,28}[a-z0-9]@"
-    r"[a-z][a-z0-9-]{4,28}[a-z0-9]"
-    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*"
-    r"\.iam\.gserviceaccount\.com\Z"
 )
 
 
@@ -378,26 +372,18 @@ def _bundle_files(app_dir: Path) -> list[Path]:
 
 def _validate_maps_mcp_service_account(sa_email: str) -> str:
     """Validate a user-managed GCP service account email before injecting into the zip."""
-    raw = sa_email or ""
-    if any(ch in raw for ch in ("\r", "\n", "\t")):
-        raise RuntimeError(
-            "Valid dedicated user-managed maps_mcp_service_account "
-            "(<account-id>@<project-id>.iam.gserviceaccount.com) must not contain control characters."
+    try:
+        return validate_dedicated_service_account(
+            sa_email,
+            require_iam_domain=True,
+            label="maps_mcp_service_account",
+            error_cls=RuntimeError,
         )
-    cleaned = raw.strip()
-    if (
-        not cleaned
-        or cleaned.startswith("<")
-        or cleaned.endswith(">")
-        or not _SERVICE_ACCOUNT_EMAIL_RE.fullmatch(cleaned)
-    ):
+    except RuntimeError as exc:
         raise RuntimeError(
-            "Valid dedicated user-managed maps_mcp_service_account "
-            "(<account-id>@<project-id>.iam.gserviceaccount.com) is required via "
-            "CLOUDBANK_MAPS_MCP_SERVICE_ACCOUNT or cloudbank/gecx-config.json when "
-            "packaging toolsets/google_maps/google_maps.json."
-        )
-    return cleaned
+            f"{exc} (configure CLOUDBANK_MAPS_MCP_SERVICE_ACCOUNT or cloudbank/gecx-config.json "
+            "when packaging toolsets/google_maps/google_maps.json)"
+        ) from None
 
 
 def zip_app_bundle(
@@ -808,19 +794,19 @@ def confirm_prod_overwrite(
     """Require --yes or interactive TTY confirmation before overwriting prod_app_resource."""
     if app_resource != ws.prod_app_resource or assume_yes:
         return
-    if not sys.stdin.isatty():
-        raise RuntimeError(
+    confirm_action(
+        f"full OVERWRITE of prod app '{app_resource}'",
+        assume_yes=False,
+        prompt=(
+            f"Confirm full OVERWRITE import to prod app '{ws.prod_app_id}' in project '{ws.project_id}' "
+            "(replaces entire app and clears all remote evaluations)? [y/N]: "
+        ),
+        non_interactive_error=(
             f"Refusing non-interactive full OVERWRITE of prod app '{app_resource}' "
             "(replaces entire app and clears remote evaluations): pass --yes to confirm."
-        )
-    sys.stderr.write(
-        f"Confirm full OVERWRITE import to prod app '{ws.prod_app_id}' in project '{ws.project_id}' "
-        "(replaces entire app and clears all remote evaluations)? [y/N]: "
+        ),
+        abort_error="Aborted prod OVERWRITE deployment.",
     )
-    sys.stderr.flush()
-    reply = sys.stdin.readline().strip().lower()
-    if reply not in ("y", "yes"):
-        raise RuntimeError("Aborted prod OVERWRITE deployment.")
 
 
 def _push_cli(ws: Workspace, args: argparse.Namespace) -> None:

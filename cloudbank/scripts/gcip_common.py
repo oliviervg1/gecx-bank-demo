@@ -17,20 +17,20 @@
 
 Provides the single authoritative implementation of email, domain, provider,
 tenant ID, hostname, and login-page URI validation shared by
-``manage_gcip_users.py`` and ``deploy_cloud_run.sh`` (matching
-``cloudbank/proxy/src/proxy/iap.py``). Enforces owner-only (``0600``/``0400``),
-regular, non-symlink file descriptors for private inputs and blocks private
-files located inside the Cloud Run build context directory.
+``manage_gcip_users.py``, ``deploy_cloud_run.py``, and ``deploy_gcip_iap.py``
+(matching ``cloudbank/proxy/src/proxy/gcip_validators.py``). Enforces owner-only
+(``0600``/``0400``), regular, non-symlink file descriptors for private inputs and
+blocks private files located inside the Cloud Run build context directory.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import re
 import secrets
 import stat
+import subprocess
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
@@ -39,10 +39,18 @@ from urllib.parse import parse_qs, quote, urlparse
 
 import yaml
 
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
 _PROXY_SRC_DIR = str(Path(__file__).resolve().parents[1] / "proxy" / "src")
 if _PROXY_SRC_DIR not in sys.path:
     sys.path.insert(0, _PROXY_SRC_DIR)
 
+from gecx_workspace import (  # noqa: E402
+    confirm_action,
+    validate_dedicated_service_account,
+)
 from proxy.gcip_validators import (  # noqa: E402
     ALLOWED_GCIP_PROVIDERS,
     is_valid_domain,
@@ -63,6 +71,10 @@ _SERVICE_NAME_RE = re.compile(r"\A[a-z](?:[a-z0-9-]{0,47}[a-z0-9])?\Z")
 _SECRET_NAME_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
 _OAUTH_CLIENT_ID_RE = re.compile(r"\A[A-Za-z0-9._-]+\Z")
 _UID_RE = re.compile(r"\A[A-Za-z0-9._:-]{1,128}\Z")
+_FIREBASE_API_KEY_RE = re.compile(r"\A[A-Za-z0-9_-]{20,128}\Z")
+_SYNTHETIC_CI_RE = re.compile(
+    r"(?i)(?:\Aci-|-ci\Z|-ci-|-ci\.|\.invalid\Z|citenant|placeholder)"
+)
 
 _EMAIL_IN_TEXT_RE = re.compile(r"(?i)[A-Za-z0-9._%'+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _OOB_CODE_RE = re.compile(r"(?i)(oobCode=)[^\s&\"'\\\]\)]+")
@@ -144,6 +156,44 @@ def validate_secret_name(secret_name: str) -> str:
     return secret_name
 
 
+def validate_distinct_secret_names(named_secrets: Sequence[tuple[str, str]]) -> None:
+    """Validate every non-empty secret name and enforce pairwise distinctness across flags."""
+    seen: dict[str, str] = {}
+    for flag, raw_name in named_secrets:
+        name = raw_name.strip()
+        if not name:
+            continue
+        validate_secret_name(name)
+        prior_flag = seen.get(name)
+        if prior_flag is not None:
+            raise GcipCliError(f"{prior_flag} and {flag} must be distinct secrets")
+        seen[name] = flag
+
+
+def reject_synthetic_ci_identifier(value: str, *, label: str) -> str:
+    """Reject synthetic CI placeholders matching ``cloudbank/auth_ui`` deploy guards."""
+    if _SYNTHETIC_CI_RE.search(value.strip()):
+        raise GcipCliError(
+            f"Refusing synthetic CI placeholder for {label} (auth_ui deploy builds reject CI identifiers)"
+        )
+    return value
+
+
+def validate_firebase_web_api_key(api_key: str, *, label: str = "--web-api-key") -> str:
+    """Validate a real Firebase public Web API key (matching ``auth_ui`` 20-128 char rule)."""
+    candidate = api_key.strip()
+    if (
+        not candidate
+        or not _FIREBASE_API_KEY_RE.fullmatch(candidate)
+        or _SYNTHETIC_CI_RE.search(candidate)
+    ):
+        raise GcipCliError(
+            f"Invalid {label}: expected a real Firebase Web API key "
+            "(20-128 URL-safe characters without spaces or placeholders)"
+        )
+    return candidate
+
+
 def validate_oauth_client_id(client_id: str) -> str:
     """Validate an OAuth 2.0 client ID."""
     if not _OAUTH_CLIENT_ID_RE.fullmatch(client_id):
@@ -156,6 +206,121 @@ def validate_uid(uid: str) -> str:
     if not _UID_RE.fullmatch(uid):
         raise GcipCliError(f"Invalid --uid: '{uid}'")
     return uid
+
+
+def validate_service_account(sa_email: str, *, label: str = "--service-account") -> str:
+    """Validate a dedicated non-default Cloud Run service account email."""
+    return validate_dedicated_service_account(
+        sa_email,
+        require_iam_domain=False,
+        label=label,
+        error_cls=GcipCliError,
+    )
+
+
+def require_confirmation(
+    action: str,
+    *,
+    assume_yes: bool,
+    stdin_stream: TextIO | None = None,
+    prompt: str | None = None,
+) -> None:
+    """Require explicit ``--yes`` or interactive TTY confirmation before mutations."""
+    confirm_action(
+        action,
+        assume_yes=assume_yes,
+        stdin_stream=stdin_stream,
+        prompt=prompt,
+        error_cls=GcipCliError,
+    )
+
+
+def reject_forbidden_argv_flags(
+    argv: Sequence[str],
+    forbidden_flags: frozenset[str],
+    guidance: str,
+) -> None:
+    """Fail fast with a value-free error if any forbidden private CLI flag appears in ``argv``."""
+    for token in argv:
+        flag = token.split("=", 1)[0]
+        if flag in forbidden_flags:
+            raise GcipCliError(f"Refusing forbidden CLI flag '{flag}': {guidance}")
+
+
+def run_subprocess(
+    cmd: Sequence[str],
+    *,
+    cwd: Path | None = None,
+    env_overrides: Mapping[str, str] | None = None,
+    base_env: Mapping[str, str] | None = None,
+    stdin_text: str | None = None,
+    capture: bool = False,
+    stdout_to_stderr: bool = False,
+    sensitive_values: Sequence[str] = (),
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """Execute a subprocess without a shell, enforcing non-interactive gcloud and redaction."""
+    if sensitive_values and not capture:
+        raise ValueError(
+            "run_subprocess requires capture=True whenever sensitive_values are provided"
+        )
+    env = dict(base_env if base_env is not None else os.environ)
+    env["CLOUDSDK_CORE_INTERACTIVE_UX_STYLE"] = "OFF"
+    if env_overrides:
+        env.update(env_overrides)
+    try:
+        run_kwargs: dict[str, Any] = {
+            "cwd": str(cwd) if cwd is not None else None,
+            "env": env,
+            "input": stdin_text,
+            "text": True,
+            "check": False,
+        }
+        if capture:
+            run_kwargs["capture_output"] = True
+        elif stdout_to_stderr:
+            run_kwargs["stdout"] = sys.stderr
+        proc = subprocess.run(list(cmd), **run_kwargs)
+    except FileNotFoundError:
+        raise GcipCliError(f"Required executable not found on PATH: '{cmd[0]}'") from None
+
+    if check and proc.returncode != 0:
+        detail = (
+            redact_sensitive(proc.stderr.strip(), sensitive_values)
+            if capture and proc.stderr and proc.stderr.strip()
+            else ""
+        )
+        rendered = redact_sensitive(" ".join(cmd[:4]), sensitive_values)
+        suffix = f": {detail}" if detail else ""
+        raise GcipCliError(
+            f"Command '{rendered} ...' failed with exit code {proc.returncode}{suffix}"
+        )
+    return proc
+
+
+def resolve_project_number_gcloud(
+    project: str,
+    *,
+    check_env_hint: bool = False,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Resolve the authoritative numeric GCP project number via ``gcloud projects describe``."""
+    validate_project_id(project)
+    proc = run_subprocess(
+        ["gcloud", "projects", "describe", project, "--format=value(projectNumber)", "--quiet"],
+        base_env=env,
+        capture=True,
+    )
+    project_number = validate_project_number(proc.stdout.strip())
+    if check_env_hint:
+        source_env = env if env is not None else os.environ
+        hint = source_env.get("CLOUDBANK_GCP_PROJECT_NUMBER", "").strip()
+        if hint and hint != project_number:
+            raise GcipCliError(
+                f"CLOUDBANK_GCP_PROJECT_NUMBER ('{hint}') does not match authoritative "
+                f"project number ('{project_number}') for project '{project}'"
+            )
+    return project_number
 
 
 def validate_bare_host(host: str) -> str:
@@ -201,16 +366,12 @@ def validate_login_page_uri(uri: str) -> str:
             "Invalid login page URI: requires a single non-empty apiKey query parameter"
         )
     api_key = api_keys[0].strip()
-    lower_key = api_key.lower()
-    if (
-        len(api_key) < 10
-        or "<" in api_key
-        or ">" in api_key
-        or "placeholder" in lower_key
-        or lower_key.startswith("ci-")
-        or lower_key.endswith("-ci")
-    ):
-        raise GcipCliError("Invalid login page URI: apiKey appears to be a placeholder")
+    try:
+        validate_firebase_web_api_key(api_key, label="login page URI apiKey")
+    except GcipCliError:
+        raise GcipCliError(
+            "Invalid login page URI: apiKey must be a real Firebase Web API key (20-128 URL-safe characters)"
+        ) from None
     return candidate
 
 
@@ -566,28 +727,21 @@ def render_cloud_run_env_yaml(
     *,
     output_path: Path,
     base_env: Mapping[str, str],
-    gcip_policy_path: Path | None = None,
+    gcip_policy: Mapping[str, Any] | None = None,
     build_context_root: Path | None = None,
 ) -> None:
     """Safely serialize Cloud Run env vars (including apostrophe emails) to ``0600`` YAML."""
     env_map: dict[str, str] = {str(k): str(v) for k, v in base_env.items()}
-    if gcip_policy_path is not None:
-        policy = json.loads(
-            read_private_file(
-                gcip_policy_path,
-                build_context_root=build_context_root,
-                label="GCIP policy cache",
-            )
-        )
-        env_map["PROXY_IAP_GCIP_PROJECT_ID"] = str(policy["gcip_project_id"])
-        env_map["PROXY_IAP_GCIP_TENANT_ID"] = str(policy["gcip_tenant_id"])
-        env_map["PROXY_IAP_ALLOWED_PROVIDERS"] = ",".join(policy["allowed_providers"])
-        if policy.get("allowed_emails"):
-            env_map["PROXY_IAP_ALLOWED_EMAILS"] = ",".join(policy["allowed_emails"])
-        if policy.get("allowed_domains"):
-            env_map["PROXY_IAP_ALLOWED_DOMAINS"] = ",".join(policy["allowed_domains"])
-        if policy.get("denied_emails"):
-            env_map["PROXY_IAP_DENIED_EMAILS"] = ",".join(policy["denied_emails"])
+    if gcip_policy is not None:
+        env_map["PROXY_IAP_GCIP_PROJECT_ID"] = str(gcip_policy["gcip_project_id"])
+        env_map["PROXY_IAP_GCIP_TENANT_ID"] = str(gcip_policy["gcip_tenant_id"])
+        env_map["PROXY_IAP_ALLOWED_PROVIDERS"] = ",".join(gcip_policy["allowed_providers"])
+        if gcip_policy.get("allowed_emails"):
+            env_map["PROXY_IAP_ALLOWED_EMAILS"] = ",".join(gcip_policy["allowed_emails"])
+        if gcip_policy.get("allowed_domains"):
+            env_map["PROXY_IAP_ALLOWED_DOMAINS"] = ",".join(gcip_policy["allowed_domains"])
+        if gcip_policy.get("denied_emails"):
+            env_map["PROXY_IAP_DENIED_EMAILS"] = ",".join(gcip_policy["denied_emails"])
 
     rendered = yaml.safe_dump(env_map, sort_keys=False, allow_unicode=False)
     write_private_text(
@@ -596,102 +750,3 @@ def render_cloud_run_env_yaml(
         build_context_root=build_context_root,
         label="Cloud Run env YAML",
     )
-
-
-def _build_helper_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="gcip_common.py")
-    sub = parser.add_subparsers(dest="command", required=True)
-
-    p_prep = sub.add_parser("prepare-gcip-policy")
-    p_prep.add_argument("--output", required=True)
-    p_prep.add_argument("--gcip-project-id", required=True)
-    p_prep.add_argument("--gcip-tenant-id", required=True)
-    p_prep.add_argument("--gcip-login-page-uri", required=True)
-    p_prep.add_argument("--allowed-emails-file", default=None)
-    p_prep.add_argument("--denied-emails-file", default=None)
-    p_prep.add_argument("--allowed-domains", default=None)
-    p_prep.add_argument("--allowed-providers", default=None)
-    p_prep.add_argument("--build-context-dir", default=None)
-
-    p_render = sub.add_parser("render-env-yaml")
-    p_render.add_argument("--output", required=True)
-    p_render.add_argument("--project", required=True)
-    p_render.add_argument("--location", required=True)
-    p_render.add_argument("--app-id", required=True)
-    p_render.add_argument("--max-sessions", required=True)
-    p_render.add_argument("--max-sessions-per-user", required=True)
-    p_render.add_argument("--max-session-seconds", required=True)
-    p_render.add_argument("--iap-audience", required=True)
-    p_render.add_argument("--iap-auth-mode", required=True)
-    p_render.add_argument("--hosts-csv", required=True)
-    p_render.add_argument("--origins-csv", required=True)
-    p_render.add_argument("--gcip-policy-file", default=None)
-    p_render.add_argument("--build-context-dir", default=None)
-
-    return parser
-
-
-def run_helper_cli(
-    argv: Sequence[str] | None = None,
-    *,
-    stdin_stream: TextIO | None = None,
-) -> int:
-    """CLI entrypoint used by ``deploy_cloud_run.sh`` for GCIP policy & YAML generation."""
-    args = _build_helper_parser().parse_args(argv)
-    build_root = Path(args.build_context_dir) if args.build_context_dir else None
-    if args.command == "prepare-gcip-policy":
-        policy = prepare_gcip_policy(
-            project_id=args.gcip_project_id,
-            tenant_id=args.gcip_tenant_id,
-            login_page_uri=args.gcip_login_page_uri,
-            allowed_emails_file=args.allowed_emails_file,
-            denied_emails_file=args.denied_emails_file,
-            allowed_domains_raw=args.allowed_domains,
-            allowed_providers_raw=args.allowed_providers,
-            build_context_root=build_root,
-            stdin_stream=stdin_stream,
-        )
-        write_private_json(
-            Path(args.output),
-            policy,
-            build_context_root=build_root,
-            label="GCIP policy cache",
-        )
-        return 0
-
-    base_env = {
-        "CLOUDBANK_GCP_PROJECT_ID": args.project,
-        "CLOUDBANK_LOCATION": args.location,
-        "CLOUDBANK_APP_ID": args.app_id,
-        "PROXY_HOST": "0.0.0.0",
-        "PROXY_ALLOW_REMOTE": "1",
-        "PROXY_STATIC_DIR": "/app/web/dist",
-        "PROXY_MAX_SESSIONS": args.max_sessions,
-        "PROXY_MAX_SESSIONS_PER_USER": args.max_sessions_per_user,
-        "PROXY_MAX_SESSION_SECONDS": args.max_session_seconds,
-        "PROXY_IAP_AUDIENCE": args.iap_audience,
-        "PROXY_IAP_AUTH_MODE": args.iap_auth_mode,
-        "PROXY_ALLOWED_HOSTS": args.hosts_csv,
-        "PROXY_ALLOWED_ORIGINS": args.origins_csv,
-    }
-    policy_path = Path(args.gcip_policy_file) if args.gcip_policy_file else None
-    render_cloud_run_env_yaml(
-        output_path=Path(args.output),
-        base_env=base_env,
-        gcip_policy_path=policy_path,
-        build_context_root=build_root,
-    )
-    return 0
-
-
-def main() -> None:
-    """Run ``gcip_common.py`` helper subcommands with redacted stderr diagnostics."""
-    try:
-        raise SystemExit(run_helper_cli())
-    except GcipCliError as exc:
-        print(f"error: {redact_sensitive(str(exc))}", file=sys.stderr)
-        raise SystemExit(1) from None
-
-
-if __name__ == "__main__":
-    main()

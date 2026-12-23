@@ -1,45 +1,34 @@
-"""Unit tests for ``cloudbank/scripts/deploy_cloud_run.sh`` GCIP mode and traffic reconciliation."""
+"""Unit tests for ``cloudbank/scripts/deploy_cloud_run.py`` (IAM and GCIP modes + traffic guards)."""
 
 from __future__ import annotations
 
+import io
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 CLOUDBANK_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = str(CLOUDBANK_ROOT / "scripts")
+if SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, SCRIPTS_DIR)
+
+import deploy_cloud_run as dcr  # noqa: E402
+import gcip_common  # noqa: E402
+
 VALID_SA = "cloudbank-proxy@test-bank-proj.iam.gserviceaccount.com"
 VALID_LOGIN_URI = "https://auth-site.web.app/?apiKey=AIzaSyRealWebKey12345"
 VALID_TENANT_ID = "cloudbank-ExtDemo-AbC12"
 
 
 def _build_deploy_harness(tmp_path: Path) -> dict[str, Any]:
-    """Create an isolated copy of deploy_cloud_run.sh + real gcip_common.py with fake gcloud & uv."""
+    """Create an isolated cloudbank dir + fake ``gcloud`` binary for ``deploy_cloud_run.py``."""
     cb_dir = tmp_path / "cloudbank"
-    (cb_dir / "scripts").mkdir(parents=True)
-    script_copy = cb_dir / "scripts" / "deploy_cloud_run.sh"
-    script_copy.write_text(
-        (CLOUDBANK_ROOT / "scripts" / "deploy_cloud_run.sh").read_text(encoding="utf-8"),
-        encoding="utf-8",
-    )
-    script_copy.chmod(0o755)
-    (cb_dir / "scripts" / "gcip_common.py").write_text(
-        (CLOUDBANK_ROOT / "scripts" / "gcip_common.py").read_text(encoding="utf-8"),
-        encoding="utf-8",
-    )
-    proxy_pkg = cb_dir / "proxy" / "src" / "proxy"
-    proxy_pkg.mkdir(parents=True)
-    (proxy_pkg / "__init__.py").write_text("", encoding="utf-8")
-    (proxy_pkg / "gcip_validators.py").write_text(
-        (CLOUDBANK_ROOT / "proxy" / "src" / "proxy" / "gcip_validators.py").read_text(
-            encoding="utf-8"
-        ),
-        encoding="utf-8",
-    )
+    cb_dir.mkdir(parents=True)
     (cb_dir / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
     (cb_dir / ".gcloudignore").write_text("gecx-config.json\n", encoding="utf-8")
     (cb_dir / "gecx-config.example.json").write_text(
@@ -50,19 +39,19 @@ def _build_deploy_harness(tmp_path: Path) -> dict[str, Any]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     gcloud_log = tmp_path / "gcloud_calls.jsonl"
-    uv_log = tmp_path / "uv_calls.jsonl"
-    helper_uv_log = tmp_path / "helper_uv_calls.jsonl"
     captured_env_dir = tmp_path / "captured_env"
     captured_env_dir.mkdir()
+    captured_iap_settings = tmp_path / "captured_iap_settings.json"
     state_file = tmp_path / "fake_state.json"
 
     fake_gcloud = bin_dir / "gcloud"
     fake_gcloud.write_text(
-        "#!/usr/bin/env python3\n"
+        f"#!{sys.executable}\n"
         "import json, os, pathlib, shutil, sys\n"
         "args = sys.argv[1:]\n"
         f"log_path = pathlib.Path({str(gcloud_log)!r})\n"
         f"env_dir = pathlib.Path({str(captured_env_dir)!r})\n"
+        f"iap_out = pathlib.Path({str(captured_iap_settings)!r})\n"
         f"state_path = pathlib.Path({str(state_file)!r})\n"
         "state = json.loads(state_path.read_text(encoding='utf-8'))\n"
         "with log_path.open('a', encoding='utf-8') as fh:\n"
@@ -95,7 +84,14 @@ def _build_deploy_harness(tmp_path: Path) -> dict[str, Any]:
         "if args[:2] == ['projects', 'describe']:\n"
         "    print(state.get('project_number', '123456789012'))\n"
         "elif args[:3] == ['artifacts', 'repositories', 'describe']:\n"
-        "    sys.exit(0)\n"
+        "    sys.exit(1 if state.get('ar_missing') else 0)\n"
+        "elif args[:4] == ['secrets', 'versions', 'access', 'latest']:\n"
+        "    if state.get('secret_read_fail_stdout_only'):\n"
+        "        sys.stdout.write(state['secret_read_fail_stdout_only'])\n"
+        "        sys.exit(1)\n"
+        "    print(state.get('oauth_secret_value', 'synthetic-oauth-client-secret'))\n"
+        "elif args[:3] == ['iap', 'settings', 'set']:\n"
+        "    shutil.copyfile(args[3], iap_out)\n"
         "elif args[:2] == ['run', 'deploy']:\n"
         "    state['exists'] = True\n"
         "    state['rev_num'] = state.get('rev_num', 0) + 1\n"
@@ -184,32 +180,10 @@ def _build_deploy_harness(tmp_path: Path) -> dict[str, Any]:
     )
     fake_gcloud.chmod(0o755)
 
-    # Fake uv records helper invocations separately before running real scripts/gcip_common.py,
-    # and records/stubs manage_gcip_users.py set-iap-gcip.
-    fake_uv = bin_dir / "uv"
-    fake_uv.write_text(
-        f"#!{sys.executable}\n"
-        "import json, pathlib, subprocess, sys\n"
-        "args = sys.argv[1:]\n"
-        f"log_path = pathlib.Path({str(uv_log)!r})\n"
-        f"helper_log_path = pathlib.Path({str(helper_uv_log)!r})\n"
-        "if 'scripts/gcip_common.py' in args:\n"
-        "    with helper_log_path.open('a', encoding='utf-8') as fh:\n"
-        "        fh.write(json.dumps({'args': args}) + '\\n')\n"
-        "    idx = args.index('scripts/gcip_common.py')\n"
-        "    res = subprocess.run([sys.executable, *args[idx:]])\n"
-        "    sys.exit(res.returncode)\n"
-        "with log_path.open('a', encoding='utf-8') as fh:\n"
-        "    fh.write(json.dumps({'args': args}) + '\\n')\n"
-        "print(json.dumps({'gcip_enabled': True}))\n",
-        encoding="utf-8",
-    )
-    fake_uv.chmod(0o755)
-
     clean_env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("CLOUDBANK_", "PROXY_", "IAP_", "GCIP_", "SA_EMAIL"))
+        if not k.startswith(("CLOUDBANK_", "PROXY_", "IAP_", "GCIP_", "SA_EMAIL", "MAPS_STATIC_"))
     }
     clean_env["PATH"] = f"{bin_dir}:{clean_env.get('PATH', '')}"
     clean_env.update(
@@ -219,6 +193,8 @@ def _build_deploy_harness(tmp_path: Path) -> dict[str, Any]:
             "CLOUDBANK_APP_ID": "11111111-2222-3333-4444-555555555555",
         }
     )
+
+    iap_gcip_calls: list[dict[str, str]] = []
 
     def reset_state(**overrides: Any) -> None:
         base = {
@@ -234,8 +210,8 @@ def _build_deploy_harness(tmp_path: Path) -> dict[str, Any]:
         base.update(overrides)
         state_file.write_text(json.dumps(base), encoding="utf-8")
         gcloud_log.unlink(missing_ok=True)
-        uv_log.unlink(missing_ok=True)
-        helper_uv_log.unlink(missing_ok=True)
+        captured_iap_settings.unlink(missing_ok=True)
+        iap_gcip_calls.clear()
         for item in captured_env_dir.iterdir():
             item.unlink()
 
@@ -244,15 +220,23 @@ def _build_deploy_harness(tmp_path: Path) -> dict[str, Any]:
         *,
         stdin_text: str = "",
         extra_env: dict[str, str] | None = None,
-    ) -> subprocess.CompletedProcess[str]:
+    ) -> tuple[int, str, str]:
         merged_env = {**clean_env, **(extra_env or {})}
-        return subprocess.run(
-            ["bash", str(script_copy), *args],
-            env=merged_env,
-            input=stdin_text,
-            capture_output=True,
-            text=True,
-        )
+        out_buf = io.StringIO()
+        try:
+            rc = dcr.run_cli(
+                args,
+                cloudbank_dir=cb_dir,
+                env=merged_env,
+                stdin_stream=io.StringIO(stdin_text),
+                stdout_stream=out_buf,
+                set_iap_gcip_fn=lambda **call_kwargs: iap_gcip_calls.append(
+                    {k: str(v) for k, v in call_kwargs.items()}
+                ),
+            )
+            return rc, out_buf.getvalue(), ""
+        except gcip_common.GcipCliError as exc:
+            return 1, out_buf.getvalue(), gcip_common.redact_sensitive(str(exc))
 
     reset_state()
     return {
@@ -260,9 +244,9 @@ def _build_deploy_harness(tmp_path: Path) -> dict[str, Any]:
         "run": run,
         "reset": reset_state,
         "gcloud_log": gcloud_log,
-        "uv_log": uv_log,
-        "helper_uv_log": helper_uv_log,
+        "iap_gcip_calls": iap_gcip_calls,
         "env_dir": captured_env_dir,
+        "iap_settings_out": captured_iap_settings,
     }
 
 
@@ -273,7 +257,7 @@ def _write_email_file(path: Path, lines: list[str], mode: int = 0o600) -> Path:
 
 
 def test_gcip_two_step_url_sync_apostrophe_email_and_exact_iap_invocation(tmp_path: Path) -> None:
-    """Verify both env_0 and env_1 YAML files, zero email argv leaks (including helper), rev-2 traffic, and exact set-iap-gcip call."""
+    """Verify both env_0 and env_1 YAML files, zero email argv leaks, rev-2 traffic, and exact set-iap-gcip call."""
     h = _build_deploy_harness(tmp_path)
     allowed_file = _write_email_file(
         tmp_path / "allowed.txt",
@@ -288,7 +272,7 @@ def test_gcip_two_step_url_sync_apostrophe_email_and_exact_iap_invocation(tmp_pa
         stale_split=True,
     )
 
-    res = h["run"](
+    rc, stdout, stderr = h["run"](
         [
             "--service-account",
             VALID_SA,
@@ -310,19 +294,15 @@ def test_gcip_two_step_url_sync_apostrophe_email_and_exact_iap_invocation(tmp_pa
             "--yes",
         ]
     )
-    assert res.returncode == 0, res.stderr
+    assert rc == 0, stderr
 
     gcloud_raw = h["gcloud_log"].read_text(encoding="utf-8")
-    uv_raw = h["uv_log"].read_text(encoding="utf-8")
-    helper_raw = h["helper_uv_log"].read_text(encoding="utf-8")
-    assert "https://cloudbank-123456789012.europe-west1.run.app" in res.stdout
-    assert "https://cloudbank-legacy99-ew.a.run.app" not in res.stdout
+    assert "https://cloudbank-123456789012.europe-west1.run.app" in stdout
+    assert "https://cloudbank-legacy99-ew.a.run.app" not in stdout
     for leaked in ("o'connor@example.com", "reviewer.two@example.org", "blocked@example.org"):
-        assert leaked not in res.stdout.lower()
-        assert leaked not in res.stderr.lower()
+        assert leaked not in stdout.lower()
+        assert leaked not in stderr.lower()
         assert leaked not in gcloud_raw.lower()
-        assert leaked not in uv_raw.lower()
-        assert leaked not in helper_raw.lower()
 
     env_files = sorted(h["env_dir"].glob("env_*.yaml"))
     assert len(env_files) == 2
@@ -346,28 +326,86 @@ def test_gcip_two_step_url_sync_apostrophe_email_and_exact_iap_invocation(tmp_pa
     assert "--quiet" in traffic_calls[0]
     assert not any(c[:3] == ["iap", "web", "add-iam-policy-binding"] for c in gcloud_calls)
 
-    uv_calls = [json.loads(line)["args"] for line in uv_raw.splitlines()]
-    assert uv_calls == [
-        [
-            "run",
-            "--locked",
-            "python",
-            "scripts/manage_gcip_users.py",
-            "set-iap-gcip",
-            "--project",
-            "test-bank-proj",
-            "--project-number",
-            "123456789012",
-            "--region",
-            "europe-west1",
-            "--service",
-            "cloudbank",
-            "--tenant-id",
-            VALID_TENANT_ID,
-            "--login-page-uri",
-            VALID_LOGIN_URI,
-        ]
+    assert h["iap_gcip_calls"] == [
+        {
+            "project": "test-bank-proj",
+            "project_number": "123456789012",
+            "region": "europe-west1",
+            "service": "cloudbank",
+            "tenant_id": VALID_TENANT_ID,
+            "login_page_uri": VALID_LOGIN_URI,
+        }
     ]
+
+
+def test_iam_mode_oauth_maps_secrets_and_non_https_url_refusal(tmp_path: Path) -> None:
+    """Verify IAM mode custom OAuth settings, Maps Static --update-secrets, and non-HTTPS URL refusal."""
+    h = _build_deploy_harness(tmp_path)
+    h["reset"](ar_missing=True)
+
+    rc, stdout, stderr = h["run"](
+        [
+            "--service-account",
+            VALID_SA,
+            "--iap-auth-mode",
+            "iam",
+            "--iap-domains",
+            "example.com",
+            "--iap-members",
+            "user:alice@example.com",
+            "--iap-oauth-client-id",
+            "123456.apps.googleusercontent.com",
+            "--iap-oauth-secret-name",
+            "iap-oauth-secret",
+            "--maps-static-api-key-secret",
+            "cloudbank-maps-key",
+            "--maps-static-signing-secret",
+            "cloudbank-maps-sign",
+            "--cxas-role",
+            "roles/ces.client",
+            "--yes",
+        ]
+    )
+    assert rc == 0, stderr
+    assert "iam mode" in stdout
+    assert not h["iap_gcip_calls"]
+
+    calls = [json.loads(line) for line in h["gcloud_log"].read_text(encoding="utf-8").splitlines()]
+    assert all(c["ux"] == "OFF" for c in calls)
+    args_list = [c["args"] for c in calls]
+    assert any(a[:3] == ["artifacts", "repositories", "create"] for a in args_list)
+    deploy_call = next(a for a in args_list if a[:2] == ["run", "deploy"])
+    assert "--no-allow-unauthenticated" in deploy_call
+    assert "--iap" in deploy_call
+    assert "--session-affinity" in deploy_call
+    assert (
+        "--update-secrets=PROXY_MAPS_STATIC_API_KEY=cloudbank-maps-key:latest,"
+        "PROXY_MAPS_STATIC_SIGNING_SECRET=cloudbank-maps-sign:latest"
+    ) in deploy_call
+    assert not any(a.startswith("--set-secrets") for a in deploy_call)
+    iap_settings = json.loads(h["iap_settings_out"].read_text(encoding="utf-8"))
+    assert iap_settings == {
+        "accessSettings": {
+            "oauthSettings": {
+                "clientId": "123456.apps.googleusercontent.com",
+                "clientSecret": "synthetic-oauth-client-secret",
+            }
+        }
+    }
+    iap_members = [
+        next(x.split("=", 1)[1] for x in a if x.startswith("--member="))
+        for a in args_list
+        if a[:3] == ["iap", "web", "add-iam-policy-binding"]
+    ]
+    assert iap_members == ["user:alice@example.com", "domain:example.com"]
+
+    # Non-HTTPS URL advertised by Cloud Run aborts cleanly
+    h["reset"](urls=["http://insecure.example.com"])
+    rc_bad, _, err_bad = h["run"](
+        ["--service-account", VALID_SA, "--iap-domains", "example.com", "--yes"]
+    )
+    assert rc_bad != 0
+    assert "non-HTTPS" in err_bad
 
 
 def test_secret_free_refusals_private_file_checks_in_context_tmpdir_and_stdin_mode(
@@ -391,12 +429,13 @@ def test_secret_free_refusals_private_file_checks_in_context_tmpdir_and_stdin_mo
         (["--service-account", VALID_SA, "--iap-auth-mode", "gcip", "--iap-allowed-emails", secret_val, "--yes"], secret_val),
         (["--service-account", VALID_SA, "--iap-auth-mode", "gcip", f"--iap-denied-emails={secret_val}", "--yes"], secret_val),
         (["--service-account", VALID_SA, "--iap-domains", "example.com", f"--auth-token={secret_tok}", "--yes"], secret_tok),
+        (["--service-account", secret_val, "--iap-domains", "example.com", "--yes"], secret_val),
     ):
         h["reset"]()
-        r = h["run"](bad_args)
-        assert r.returncode != 0
-        assert hidden_value not in r.stdout
-        assert hidden_value not in r.stderr
+        rc, out, err = h["run"](bad_args)
+        assert rc != 0
+        assert hidden_value not in out
+        assert hidden_value not in err
         assert not h["gcloud_log"].exists()
 
     base = [
@@ -457,19 +496,21 @@ def test_secret_free_refusals_private_file_checks_in_context_tmpdir_and_stdin_mo
             "--yes is required when reading email lists from stdin",
         ),
         (["--service-account", VALID_SA, "--iap-auth-mode", "iam", "--iap-domains", "example.com", "--gcip-tenant-id", VALID_TENANT_ID, "--yes"], {}, "forbidden when --iap-auth-mode=iam"),
+        (["--service-account", VALID_SA, "--iap-domains", "example.com", "--yes"], {"PROXY_AUTH_TOKEN": "tok"}, "PROXY_AUTH_TOKEN"),
+        (["--service-account", "123-compute@developer.gserviceaccount.com", "--iap-domains", "example.com", "--yes"], {}, "Refusing default Compute Engine"),
     ]
     for args_case, env_case, expected in refusal_cases:
         h["reset"]()
-        r = h["run"](args_case, extra_env=env_case)
-        assert r.returncode != 0, f"Expected refusal for {args_case} / {env_case}"
-        assert expected in r.stderr
+        rc, _, err = h["run"](args_case, extra_env=env_case)
+        assert rc != 0, f"Expected refusal for {args_case} / {env_case}"
+        assert expected in err
         assert not h["gcloud_log"].exists()
-        assert not h["uv_log"].exists()
+        assert not h["iap_gcip_calls"]
 
     # Stdin email input succeeds with --yes and populates env_0.yaml
     h["reset"]()
-    r_stdin = h["run"]([*base, "--iap-allowed-emails-file", "-"], stdin_text="stdin-user@example.com\n")
-    assert r_stdin.returncode == 0, r_stdin.stderr
+    rc_stdin, _, err_stdin = h["run"]([*base, "--iap-allowed-emails-file", "-"], stdin_text="stdin-user@example.com\n")
+    assert rc_stdin == 0, err_stdin
     env0 = yaml.safe_load((h["env_dir"] / "env_0.yaml").read_text(encoding="utf-8"))
     assert env0["PROXY_IAP_ALLOWED_EMAILS"] == "stdin-user@example.com"
 
@@ -494,86 +535,75 @@ def test_traffic_reconciliation_describe_errors_competing_revision_and_project_n
         "--yes",
     ]
 
-    # Stale project number override mismatching authoritative gcloud projects describe aborts before writes
     h["reset"]()
-    r_pnum = h["run"](base_gcip, extra_env={"CLOUDBANK_GCP_PROJECT_NUMBER": "999999999999"})
-    assert r_pnum.returncode != 0
-    assert "does not match authoritative project number" in r_pnum.stderr
-    assert not h["uv_log"].exists()
+    rc_pnum, _, err_pnum = h["run"](base_gcip, extra_env={"CLOUDBANK_GCP_PROJECT_NUMBER": "999999999999"})
+    assert rc_pnum != 0
+    assert "does not match authoritative project number" in err_pnum
+    assert not h["iap_gcip_calls"]
 
-    # Non-service NOT_FOUND (e.g. missing project) and PERMISSION_DENIED abort with zero build/deploy/IAP writes
     for err_msg in (
         "ERROR: (gcloud.run.services.describe) PERMISSION_DENIED",
         "ERROR: (gcloud.run.services.describe) Project [test-bank-proj] was not found (NOT_FOUND)",
     ):
         h["reset"](pre_describe_error=err_msg)
-        r_err = h["run"](base_gcip)
-        assert r_err.returncode != 0
-        assert "refusing to treat lookup error as new service" in r_err.stderr
+        rc_err, _, err_out = h["run"](base_gcip)
+        assert rc_err != 0
+        assert "refusing to treat lookup error as new service" in err_out
         calls = [json.loads(line)["args"] for line in h["gcloud_log"].read_text(encoding="utf-8").splitlines()]
         assert not any(c[:2] == ["builds", "submit"] for c in calls)
         assert not any(c[:2] == ["run", "deploy"] for c in calls)
-        assert not h["uv_log"].exists()
+        assert not h["iap_gcip_calls"]
 
-    # Empty describe response aborts cleanly
     h["reset"](pre_describe_empty=True)
-    r_empty = h["run"](base_gcip)
-    assert r_empty.returncode != 0
-    assert "empty or malformed JSON" in r_empty.stderr
-    assert not h["uv_log"].exists()
+    rc_empty, _, err_empty = h["run"](base_gcip)
+    assert rc_empty != 0
+    assert "empty or malformed JSON" in err_empty
+    assert not h["iap_gcip_calls"]
 
-    # Default stale split refused before IAP mutation
     h["reset"](stale_split=True)
-    r_split = h["run"](base_gcip)
-    assert r_split.returncode != 0
-    assert "--route-all-traffic" in r_split.stderr
-    assert not h["uv_log"].exists()
+    rc_split, _, err_split = h["run"](base_gcip)
+    assert rc_split != 0
+    assert "--route-all-traffic" in err_split
+    assert not h["iap_gcip_calls"]
 
-    # Default stale revision tag refused before IAP mutation
     h["reset"](stale_tag=True)
-    r_tag = h["run"](base_gcip)
-    assert r_tag.returncode != 0
-    assert "--clear-revision-tags" in r_tag.stderr
-    assert not h["uv_log"].exists()
+    rc_tag, _, err_tag = h["run"](base_gcip)
+    assert rc_tag != 0
+    assert "--clear-revision-tags" in err_tag
+    assert not h["iap_gcip_calls"]
 
-    # Spec-only stale pin refused before IAP mutation
     h["reset"](spec_only_pin=True)
-    r_spec = h["run"](base_gcip)
-    assert r_spec.returncode != 0
-    assert "--route-all-traffic" in r_spec.stderr
-    assert not h["uv_log"].exists()
+    rc_spec, _, err_spec = h["run"](base_gcip)
+    assert rc_spec != 0
+    assert "--route-all-traffic" in err_spec
+    assert not h["iap_gcip_calls"]
 
-    # Competing concurrent revision aborts strictly before set-iap-gcip
     h["reset"](competing_revision_after_deploy=True)
-    r_comp = h["run"](base_gcip)
-    assert r_comp.returncode != 0
-    assert "not reconciled to expected revision" in r_comp.stderr
-    assert not h["uv_log"].exists()
+    rc_comp, _, err_comp = h["run"](base_gcip)
+    assert rc_comp != 0
+    assert "not reconciled to expected revision" in err_comp
+    assert not h["iap_gcip_calls"]
 
-    # Failed traffic reconciliation aborts before set-iap-gcip
     h["reset"](stale_split=True, fail_reconcile=True)
-    r_fail_rec = h["run"]([*base_gcip, "--route-all-traffic"])
-    assert r_fail_rec.returncode != 0
-    assert "post-reconciliation Cloud Run traffic and readiness assertion failed" in r_fail_rec.stderr
-    assert not h["uv_log"].exists()
+    rc_fail_rec, _, err_fail_rec = h["run"]([*base_gcip, "--route-all-traffic"])
+    assert rc_fail_rec != 0
+    assert "Post-reconciliation Cloud Run traffic and readiness assertion failed" in err_fail_rec
+    assert not h["iap_gcip_calls"]
 
-    # Post-reconciliation Ready=False on fresh final describe aborts before set-iap-gcip
     h["reset"](stale_split=True, ready_false_after_reconcile=True)
-    r_post_ready = h["run"]([*base_gcip, "--route-all-traffic"])
-    assert r_post_ready.returncode != 0
-    assert "post-reconciliation Cloud Run traffic and readiness assertion failed" in r_post_ready.stderr
-    assert not h["uv_log"].exists()
+    rc_post_ready, _, err_post_ready = h["run"]([*base_gcip, "--route-all-traffic"])
+    assert rc_post_ready != 0
+    assert "Post-reconciliation Cloud Run traffic and readiness assertion failed" in err_post_ready
+    assert not h["iap_gcip_calls"]
 
-    # Explicit --clear-revision-tags passes --clear-tags and invokes exact set-iap-gcip call
     h["reset"](stale_tag=True)
-    r_tag_ok = h["run"]([*base_gcip, "--clear-revision-tags"])
-    assert r_tag_ok.returncode == 0, r_tag_ok.stderr
+    rc_tag_ok, _, err_tag_ok = h["run"]([*base_gcip, "--clear-revision-tags"])
+    assert rc_tag_ok == 0, err_tag_ok
     gcloud_calls = [json.loads(line)["args"] for line in h["gcloud_log"].read_text(encoding="utf-8").splitlines()]
     traffic_call = next(c for c in gcloud_calls if c[:3] == ["run", "services", "update-traffic"])
     assert "--clear-tags" in traffic_call
-    uv_calls = [json.loads(line)["args"] for line in h["uv_log"].read_text(encoding="utf-8").splitlines()]
-    assert len(uv_calls) == 1
-    assert uv_calls[0][3:5] == ["scripts/manage_gcip_users.py", "set-iap-gcip"]
+    assert len(h["iap_gcip_calls"]) == 1
+    assert h["iap_gcip_calls"][0]["tenant_id"] == VALID_TENANT_ID
 
 
 def test_rollback_ordering_and_public_run_invoker_refusal(tmp_path: Path) -> None:
@@ -591,7 +621,7 @@ def test_rollback_ordering_and_public_run_invoker_refusal(tmp_path: Path) -> Non
             }
         },
     )
-    r_rollback = h["run"](
+    rc_rb, _, err_rb = h["run"](
         [
             "--service-account",
             VALID_SA,
@@ -602,8 +632,8 @@ def test_rollback_ordering_and_public_run_invoker_refusal(tmp_path: Path) -> Non
             "--yes",
         ]
     )
-    assert r_rollback.returncode != 0
-    assert "clear-iap-gcip" in r_rollback.stderr
+    assert rc_rb != 0
+    assert "clear-iap-gcip" in err_rb
     calls = [json.loads(line)["args"] for line in h["gcloud_log"].read_text(encoding="utf-8").splitlines()]
     assert not any(c[:2] == ["run", "deploy"] for c in calls)
 
@@ -611,7 +641,7 @@ def test_rollback_ordering_and_public_run_invoker_refusal(tmp_path: Path) -> Non
         exists=True,
         run_iam_policy={"bindings": [{"role": "roles/run.invoker", "members": ["allUsers"]}]},
     )
-    r_public = h["run"](
+    rc_pub, _, err_pub = h["run"](
         [
             "--service-account",
             VALID_SA,
@@ -626,12 +656,12 @@ def test_rollback_ordering_and_public_run_invoker_refusal(tmp_path: Path) -> Non
             "--yes",
         ]
     )
-    assert r_public.returncode != 0
-    assert "allUsers" in r_public.stderr
+    assert rc_pub != 0
+    assert "allUsers" in err_pub
     calls2 = [json.loads(line)["args"] for line in h["gcloud_log"].read_text(encoding="utf-8").splitlines()]
     assert not any(c[:2] == ["builds", "submit"] for c in calls2)
     assert not any(c[:2] == ["run", "deploy"] for c in calls2)
-    assert not h["uv_log"].exists()
+    assert not h["iap_gcip_calls"]
 
 
 def test_gcip_refuses_activation_when_deterministic_host_absent_from_service_urls(
@@ -640,7 +670,7 @@ def test_gcip_refuses_activation_when_deterministic_host_absent_from_service_url
     """In gcip mode, refuse activating IAP if the live service URLs omit the canonical CSP-permitted host."""
     h = _build_deploy_harness(tmp_path)
     h["reset"](urls=["https://cloudbank-legacy99-ew.a.run.app"])
-    res = h["run"](
+    rc, _, err = h["run"](
         [
             "--service-account",
             VALID_SA,
@@ -655,6 +685,46 @@ def test_gcip_refuses_activation_when_deterministic_host_absent_from_service_url
             "--yes",
         ]
     )
-    assert res.returncode != 0
-    assert "canonical deterministic host" in res.stderr
-    assert not h["uv_log"].exists()
+    assert rc != 0
+    assert "canonical deterministic host" in err
+    assert not h["iap_gcip_calls"]
+
+
+@pytest.mark.parametrize("bad_secret_pair", [
+    ["--maps-static-signing-secret", "sign-only"],
+    ["--maps-static-api-key-secret", "same-sec", "--maps-static-signing-secret", "same-sec"],
+    ["--iap-oauth-client-id", "cid", "--iap-oauth-secret-name", "same-sec", "--maps-static-api-key-secret", "same-sec"],
+])
+def test_maps_secret_pairing_and_distinctness_guards(tmp_path: Path, bad_secret_pair: list[str]) -> None:
+    """Verify Maps Static secret pairing and distinctness constraints fail closed before writes."""
+    h = _build_deploy_harness(tmp_path)
+    rc, _, _ = h["run"](
+        ["--service-account", VALID_SA, "--iap-domains", "example.com", *bad_secret_pair, "--yes"]
+    )
+    assert rc != 0
+    assert not h["gcloud_log"].exists()
+
+
+def test_secret_read_nonzero_stdout_never_echoes_secret_payload(tmp_path: Path) -> None:
+    """Verify failing gcloud secrets access emitting stdout-only payload never leaks secret text (F24)."""
+    h = _build_deploy_harness(tmp_path)
+    leaked_secret = "GOCSPX-partial-stdout-secret-999"
+    h["reset"](secret_read_fail_stdout_only=leaked_secret)
+    rc, out, err = h["run"](
+        [
+            "--service-account",
+            VALID_SA,
+            "--iap-auth-mode",
+            "iam",
+            "--iap-domains",
+            "example.com",
+            "--iap-oauth-client-id",
+            "123456.apps.googleusercontent.com",
+            "--iap-oauth-secret-name",
+            "iap-oauth-secret",
+            "--yes",
+        ]
+    )
+    assert rc != 0
+    assert leaked_secret not in out
+    assert leaked_secret not in err

@@ -8,9 +8,9 @@
   },
   "scripts": {
     "dev": "vite --port 5174",
-    "build": "node scripts/build_deploy.mjs",
-    "build:ci": "node scripts/build_ci.mjs",
-    "render:hosting-config": "node scripts/render_hosting_config.mjs",
+    "build": "node scripts/auth_ui_cli.mjs build",
+    "build:ci": "node scripts/auth_ui_cli.mjs build-ci",
+    "render:hosting-config": "node scripts/auth_ui_cli.mjs render-hosting-config",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "typecheck": "tsc -b",

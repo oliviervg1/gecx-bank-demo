@@ -3,7 +3,6 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../App'
 import {
-  createCiapAuthController,
   type AuthUiCallbacks,
   type SignInSession,
 } from '../ciapClient'
@@ -85,6 +84,7 @@ describe('Auth UI App component', () => {
       signInWithGoogle: vi.fn().mockResolvedValue(undefined),
       sendPasswordReset: vi.fn().mockResolvedValue(undefined),
     }
+    let finishRetry: (() => void) | null = null
     const retry = vi.fn()
 
     const { unmount } = render(
@@ -92,7 +92,13 @@ describe('Auth UI App component', () => {
         config={SAMPLE_CONFIG}
         startAuth={(_cfg, cb: AuthUiCallbacks) => {
           retry.mockImplementation(async () => {
-            cb.onSignInReady(recoveredSession)
+            cb.onLoadingChange(true)
+            await new Promise<void>((resolve) => {
+              finishRetry = () => {
+                cb.onSignInReady(recoveredSession)
+                resolve()
+              }
+            })
           })
           cb.onError({ message: 'Network error', retry })
         }}
@@ -101,6 +107,11 @@ describe('Auth UI App component', () => {
 
     expect(screen.getByRole('alert')).toHaveTextContent('Network error')
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    // Progress notifications while retrying must keep the loading view active rather than re-entering stale error.
+    expect(screen.getByRole('heading', { name: 'Signing in' })).toBeInTheDocument()
+    act(() => {
+      finishRetry?.()
+    })
     await waitFor(() => {
       expect(retry).toHaveBeenCalledTimes(1)
       expect(screen.getByRole('heading', { name: 'Sign in to Cloudbank' })).toBeInTheDocument()
@@ -125,7 +136,6 @@ describe('Auth UI App component', () => {
     const startAuth = vi.fn((_cfg: AuthUiConfig, cb: AuthUiCallbacks) => {
       capturedCb = cb
     })
-    const controller = createCiapAuthController(SAMPLE_CONFIG, startAuth)
     const session: SignInSession = {
       tenantId: SAMPLE_CONFIG.tenantId,
       emailHint: 'strict@partner.example',
@@ -136,7 +146,7 @@ describe('Auth UI App component', () => {
 
     render(
       <StrictMode>
-        <App config={SAMPLE_CONFIG} controller={controller} />
+        <App config={SAMPLE_CONFIG} startAuth={startAuth} />
       </StrictMode>,
     )
 
@@ -205,7 +215,7 @@ describe('Auth UI App component', () => {
     expect(screen.getByLabelText('Password')).toHaveValue('')
   })
 
-  it('preserves busy state when resubscribing to a controller during ready -> loading -> remount', async () => {
+  it('preserves busy state when remounting onto the singleton auth session during ready -> loading', async () => {
     const session: SignInSession = {
       tenantId: SAMPLE_CONFIG.tenantId,
       emailHint: 'reviewer@partner.example',
@@ -217,15 +227,14 @@ describe('Auth UI App component', () => {
       cb.onSignInReady(session)
       cb.onLoadingChange(true)
     })
-    const controller = createCiapAuthController(SAMPLE_CONFIG, startAuth)
 
-    const { unmount } = render(<App config={SAMPLE_CONFIG} controller={controller} />)
+    const { unmount } = render(<App config={SAMPLE_CONFIG} startAuth={startAuth} />)
     expect(screen.getByRole('button', { name: /Signing in/i })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Sign in with Google' })).toBeDisabled()
     unmount()
 
-    // Remounting onto the same controller must replay ready status BEFORE loading=true so form stays busy
-    render(<App config={SAMPLE_CONFIG} controller={controller} />)
+    // Remounting onto the same (config, startAuth) replays coherent ready + busy state without restarting
+    render(<App config={SAMPLE_CONFIG} startAuth={startAuth} />)
     expect(screen.getByRole('button', { name: /Signing in/i })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Sign in with Google' })).toBeDisabled()
     expect(startAuth).toHaveBeenCalledTimes(1)

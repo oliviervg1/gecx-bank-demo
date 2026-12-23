@@ -2,14 +2,15 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { buildDeployManifest, DEPLOY_MANIFEST_NAME } from '../../scripts/build_deploy.mjs'
-import { CI_SYNTHETIC_ENV } from '../../scripts/build_ci.mjs'
 import {
   buildContentSecurityPolicy,
+  buildDeployManifest,
+  CI_SYNTHETIC_ENV,
+  DEPLOY_MANIFEST_NAME,
   renderHostingConfig,
+  validateBuildEnv,
   verifyDeployDistManifest,
-} from '../../scripts/render_hosting_config.mjs'
-import { validateBuildEnv } from '../../scripts/validate_build_env.mjs'
+} from '../../scripts/auth_ui_cli.mjs'
 
 const VALID_DEPLOY_ENV = {
   VITE_AUTH_API_KEY: 'AIzaSyExampleKey0123456789abcdefghij',

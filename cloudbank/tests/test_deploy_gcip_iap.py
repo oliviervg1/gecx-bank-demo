@@ -1,4 +1,4 @@
-"""Cross-contract tests for ``cloudbank/scripts/deploy_gcip_iap.py`` using real ``manage_gcip_users``."""
+"""End-to-end behavior tests for ``deploy_gcip_iap.py`` executing real ``deploy_cloud_run`` and ``manage_gcip_users``."""
 
 from __future__ import annotations
 
@@ -7,28 +7,28 @@ import io
 import json
 import os
 import stat
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 CLOUDBANK_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = CLOUDBANK_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-import deploy_gcip_iap as orch  # noqa: E402
+import deploy_gcip_iap as driver  # noqa: E402
 import gcip_common  # noqa: E402
 import gcip_rest  # noqa: E402
-import manage_gcip_users as gcip_mgr  # noqa: E402
 
 VALID_SA = "cloudbank-proxy@test-bank-proj.iam.gserviceaccount.com"
 VALID_API_KEY = "AIzaSyFakePublicWebKey987654"
 VALID_OAUTH_CLIENT = "123456789012-abc123def456.apps.googleusercontent.com"
 PROJECT = "test-bank-proj"
 PROJECT_NUMBER = "123456789012"
+APP_ID = "11111111-2222-3333-4444-555555555555"
 
 
 class _FakeHttpResponse:
@@ -43,82 +43,241 @@ class _FakeHttpResponse:
         return self._payload
 
 
-class _FakeCloudBackend:
-    """Offline fake GCP REST + CLI backend that executes the REAL ``manage_gcip_users.run_cli``."""
+class _FakeCloudStack:
+    """Realistic in-memory + fake-CLI backend running REAL ``deploy_cloud_run`` and ``manage_gcip_users``."""
 
-    def __init__(
-        self,
-        *,
-        service_exists: bool = True,
-        service_uid: str = "svc-uid-orig-001",
-        service_rev: str = "cloudbank-00001",
-        live_run_invokers: list[str] | None = None,
-        live_iap_iam_bindings: list[dict[str, Any]] | None = None,
-        ingress_policy: dict[str, Any] | None = None,
-        initial_sites: list[str] | None = None,
-        initial_domains: list[str] | None = None,
-        preexisting_tenants: dict[str, dict[str, Any]] | None = None,
-        fail_google_email_once: str = "",
-        fail_tenant_readback_once: bool = False,
-        fail_delete_tenant_once: bool = False,
-        fail_clear_iap_once: bool = False,
-        fail_google_idp: bool = False,
-        fail_auth_ui_build: bool = False,
-        appear_service_during_auth_ui: bool = False,
-        fail_iam_rollback: bool = False,
-        fail_gcip_deploy: bool = False,
-        mutate_iap_on_gcip_fail: bool = False,
-        drop_principal_on_iam_restore: bool = False,
-        alter_condition_on_iam_restore: bool = False,
-    ) -> None:
-        self.calls: list[dict[str, Any]] = []
-        self.service_exists = service_exists
-        self.service_uid = service_uid
-        self.service_rev = service_rev
-        self.live_run_invokers = list(
-            live_run_invokers
-            if live_run_invokers is not None
-            else [f"serviceAccount:service-{PROJECT_NUMBER}@gcp-sa-iap.iam.gserviceaccount.com"]
+    def __init__(self, tmp_path: Path) -> None:
+        self.tmp_path = tmp_path
+        self.cb_dir = tmp_path / "cloudbank"
+        self.cb_dir.mkdir(parents=True)
+        (self.cb_dir / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+        (self.cb_dir / ".gcloudignore").write_text("gecx-config.json\n", encoding="utf-8")
+        (self.cb_dir / "gecx-config.example.json").write_text(
+            (CLOUDBANK_ROOT / "gecx-config.example.json").read_text(encoding="utf-8"),
+            encoding="utf-8",
         )
-        self.live_iap_iam_bindings: list[dict[str, Any]] = (
-            list(live_iap_iam_bindings)
-            if live_iap_iam_bindings is not None
-            else [{"role": "roles/iap.httpsResourceAccessor", "members": ["user:owner@example.com"]}]
-        )
-        self.ingress_policy = (
-            ingress_policy
-            if ingress_policy is not None
-            else {"constraint": "constraints/run.allowedIngress"}
-        )
-        self.sites: set[str] = set(initial_sites or [])
+        auth_bin = self.cb_dir / "auth_ui" / "node_modules" / ".bin"
+        auth_bin.mkdir(parents=True)
+        for tool in ("tsc", "vite"):
+            p = auth_bin / tool
+            p.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            p.chmod(0o755)
+
+        self.bin_dir = tmp_path / "bin"
+        self.bin_dir.mkdir()
+        self.cmd_log = tmp_path / "cmd_log.jsonl"
+        self.env_dir = tmp_path / "captured_env"
+        self.env_dir.mkdir()
+        self.cloud_state_path = tmp_path / "cloud_state.json"
+
+        self._write_fake_binaries()
+
+        # REST state (strictly no account/tenant resurrection after deletion)
         self.config: dict[str, Any] = {
             "name": f"projects/{PROJECT_NUMBER}/config",
-            "multiTenant": {"allowTenants": bool(preexisting_tenants)},
+            "multiTenant": {"allowTenants": False},
             "signIn": {"allowDuplicateEmails": False},
-            "authorizedDomains": list(initial_domains or ["localhost"]),
+            "authorizedDomains": ["localhost"],
         }
-        self.tenants: dict[str, dict[str, Any]] = dict(preexisting_tenants or {})
-        self.tenant_idps: dict[str, dict[str, dict[str, Any]]] = {}
-        self.accounts: dict[str, dict[str, dict[str, Any]]] = {tid: {} for tid in self.tenants}
-        self.iap_settings: dict[str, dict[str, Any]] = {}
-        self.secrets: dict[str, str] = {"oauth-web-secret": "GOCSPX-fake-secret-from-sm"}
-        self.fail_google_email_once = fail_google_email_once
-        self.fail_tenant_readback_once = fail_tenant_readback_once
-        self.fail_delete_tenant_once = fail_delete_tenant_once
-        self.fail_clear_iap_once = fail_clear_iap_once
-        self.fail_google_idp = fail_google_idp
-        self.fail_auth_ui_build = fail_auth_ui_build
-        self.appear_service_during_auth_ui = appear_service_during_auth_ui
-        self.fail_iam_rollback = fail_iam_rollback
-        self.fail_gcip_deploy = fail_gcip_deploy
-        self.mutate_iap_on_gcip_fail = mutate_iap_on_gcip_fail
-        self.drop_principal_on_iam_restore = drop_principal_on_iam_restore
-        self.alter_condition_on_iam_restore = alter_condition_on_iam_restore
-        self._uid_counter = 0
-        self._tenant_counter = 0
+        self.tenants: dict[str, dict[str, Any]] = {}
+        self.idps: dict[str, dict[str, Any]] = {}
+        self.accounts: dict[str, dict[str, dict[str, Any]]] = {}
+        self.iap_settings: dict[str, Any] = {
+            "name": f"projects/{PROJECT_NUMBER}/iap_web/cloud_run-europe-west1/services/cloudbank",
+            "accessSettings": {},
+        }
+        self.secrets = {"oauth-web-secret": "GOCSPX-fake-secret-from-sm"}
+        self.rest_mutations: list[tuple[str, str]] = []
+        self._uid_seq = 0
+        self.set_cloud_state()
 
-    def _rest_session(self) -> Any:
-        backend = self
+    def _write_fake_binaries(self) -> None:
+        fake_gcloud = self.bin_dir / "gcloud"
+        fake_gcloud.write_text(
+            f"#!{sys.executable}\n"
+            "import json, pathlib, shutil, sys\n"
+            "args = sys.argv[1:]\n"
+            f"log_path = pathlib.Path({str(self.cmd_log)!r})\n"
+            f"env_dir = pathlib.Path({str(self.env_dir)!r})\n"
+            f"state_path = pathlib.Path({str(self.cloud_state_path)!r})\n"
+            "st = json.loads(state_path.read_text(encoding='utf-8'))\n"
+            "with log_path.open('a', encoding='utf-8') as fh:\n"
+            "    fh.write(json.dumps(['gcloud', *args]) + '\\n')\n"
+            "for a in args:\n"
+            "    if a.startswith('--env-vars-file='):\n"
+            "        idx = len(list(env_dir.iterdir()))\n"
+            "        shutil.copyfile(a.split('=', 1)[1], env_dir / f'env_{idx}.yaml')\n"
+            "def build_svc():\n"
+            "    rev = st.get('latest_rev', 'cloudbank-00001')\n"
+            "    gen = st.get('gen', 1)\n"
+            "    urls = [f\"https://cloudbank-{st['project_number']}.europe-west1.run.app\"]\n"
+            "    return {\n"
+            "        'metadata': {'name': 'cloudbank', 'generation': gen, 'annotations': {'run.googleapis.com/urls': json.dumps(urls)}},\n"
+            "        'spec': {'template': {'spec': {'containers': [{'image': st.get('image_uri', '')}]}}, 'traffic': st['spec_traffic']},\n"
+            "        'status': {'url': urls[0], 'observedGeneration': gen, 'latestCreatedRevisionName': rev, 'latestReadyRevisionName': rev, 'conditions': [{'type': 'Ready', 'status': 'True'}], 'traffic': st['traffic']},\n"
+            "    }\n"
+            "if args[:2] == ['projects', 'describe']:\n"
+            "    print(st['project_number'])\n"
+            "elif args[:3] == ['run', 'services', 'describe']:\n"
+            "    if not st['service_exists']:\n"
+            "        sys.stderr.write('ERROR: (gcloud.run.services.describe) Cannot find service [cloudbank].\\n')\n"
+            "        sys.exit(1)\n"
+            "    print(json.dumps(build_svc()))\n"
+            "elif args[:3] == ['run', 'services', 'delete']:\n"
+            "    if not st['service_exists']:\n"
+            "        sys.stderr.write('ERROR: Cannot find service [cloudbank].\\n')\n"
+            "        sys.exit(1)\n"
+            "    st['service_exists'] = False\n"
+            "    state_path.write_text(json.dumps(st), encoding='utf-8')\n"
+            "elif args[:2] == ['run', 'deploy']:\n"
+            "    st['service_exists'] = True\n"
+            "    st['rev_num'] = st.get('rev_num', 0) + 1\n"
+            "    st['gen'] = st.get('gen', 0) + 1\n"
+            "    st['image_uri'] = next(a.split('=', 1)[1] for a in args if a.startswith('--image='))\n"
+            "    rev = f\"cloudbank-0000{st['rev_num']}\"\n"
+            "    st['latest_rev'] = rev\n"
+            "    if st.get('deploy_causes_split'):\n"
+            "        st['traffic'] = [{'revisionName': 'cloudbank-00000', 'percent': 50}, {'revisionName': rev, 'percent': 50}]\n"
+            "        st['spec_traffic'] = [{'revisionName': 'cloudbank-00000', 'percent': 50}, {'latestRevision': True, 'percent': 50}]\n"
+            "    elif st.get('pinned_split'):\n"
+            "        st['traffic'] = [{'revisionName': 'cloudbank-00001', 'percent': 100}]\n"
+            "        st['spec_traffic'] = [{'revisionName': 'cloudbank-00001', 'percent': 100}]\n"
+            "    else:\n"
+            "        st['traffic'] = [{'revisionName': rev, 'percent': 100}]\n"
+            "        st['spec_traffic'] = [{'latestRevision': True, 'percent': 100}]\n"
+            "    state_path.write_text(json.dumps(st), encoding='utf-8')\n"
+            "    print(json.dumps(build_svc()))\n"
+            "elif args[:3] == ['run', 'services', 'update-traffic']:\n"
+            "    target_rev = next(a.split('=', 1)[1].split('=')[0] for a in args if a.startswith('--to-revisions='))\n"
+            "    st['gen'] = st.get('gen', 1) + 1\n"
+            "    st['pinned_split'] = False\n"
+            "    st['deploy_causes_split'] = False\n"
+            "    st['traffic'] = [{'revisionName': target_rev, 'percent': 100}]\n"
+            "    st['spec_traffic'] = [{'revisionName': target_rev, 'percent': 100}]\n"
+            "    state_path.write_text(json.dumps(st), encoding='utf-8')\n"
+            "elif args[:3] == ['run', 'services', 'get-iam-policy']:\n"
+            "    print(json.dumps(st['run_iam_policy']))\n"
+            "elif args[:3] == ['iap', 'settings', 'get']:\n"
+            "    print(json.dumps(st['iap_settings']))\n"
+            "elif args[:3] == ['iap', 'web', 'get-iam-policy']:\n"
+            "    print(json.dumps(st['iap_iam_policy']))\n"
+            "elif args[:3] == ['iap', 'web', 'set-iam-policy']:\n"
+            "    loaded = json.loads(pathlib.Path(args[3]).read_text(encoding='utf-8'))\n"
+            "    st['iap_iam_policy'] = loaded\n"
+            "    state_path.write_text(json.dumps(st), encoding='utf-8')\n"
+            "elif args[:3] == ['iap', 'web', 'add-iam-policy-binding']:\n"
+            "    member = next(a.split('=', 1)[1] for a in args if a.startswith('--member='))\n"
+            "    role = next(a.split('=', 1)[1] for a in args if a.startswith('--role='))\n"
+            "    pol = st['iap_iam_policy']\n"
+            "    bindings = pol.setdefault('bindings', [])\n"
+            "    target = next((b for b in bindings if b.get('role') == role and not b.get('condition')), None)\n"
+            "    if target is None:\n"
+            "        bindings.append({'role': role, 'members': [member]})\n"
+            "    elif member not in target['members']:\n"
+            "        target['members'].append(member)\n"
+            "    if st.get('drift_iap_iam_after_binding'):\n"
+            "        bindings.append({'role': role, 'members': ['user:unexpected-drift@example.com']})\n"
+            "    state_path.write_text(json.dumps(st), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        fake_gcloud.chmod(0o755)
+
+        fake_npm = self.bin_dir / "npm"
+        fake_npm.write_text(
+            f"#!{sys.executable}\n"
+            "import json, pathlib, sys\n"
+            f"with pathlib.Path({str(self.cmd_log)!r}).open('a', encoding='utf-8') as fh:\n"
+            "    fh.write(json.dumps(['npm', *sys.argv[1:]]) + '\\n')\n",
+            encoding="utf-8",
+        )
+        fake_npm.chmod(0o755)
+
+        fake_npx = self.bin_dir / "npx"
+        fake_npx.write_text(
+            f"#!{sys.executable}\n"
+            "import json, pathlib, sys\n"
+            "args = sys.argv[1:]\n"
+            f"log_path = pathlib.Path({str(self.cmd_log)!r})\n"
+            f"state_path = pathlib.Path({str(self.cloud_state_path)!r})\n"
+            "st = json.loads(state_path.read_text(encoding='utf-8'))\n"
+            "with log_path.open('a', encoding='utf-8') as fh:\n"
+            "    fh.write(json.dumps(['npx', *args]) + '\\n')\n"
+            "if 'hosting:sites:list' in args:\n"
+            "    print(json.dumps({'status': 'success', 'result': {'sites': [{'name': n} for n in st['hosting_sites']]}}))\n"
+            "elif 'hosting:sites:create' in args:\n"
+            "    idx = args.index('hosting:sites:create')\n"
+            "    site = args[idx + 1]\n"
+            "    proj = args[args.index('--project') + 1]\n"
+            "    full = f'projects/{proj}/sites/{site}'\n"
+            "    if full in st['hosting_sites']:\n"
+            "        sys.stderr.write('Site already exists\\n')\n"
+            "        sys.exit(1)\n"
+            "    st['hosting_sites'].append(full)\n"
+            "    state_path.write_text(json.dumps(st), encoding='utf-8')\n"
+            "elif 'hosting:sites:delete' in args:\n"
+            "    if st.get('fail_next_hosting_delete'):\n"
+            "        st['fail_next_hosting_delete'] = False\n"
+            "        state_path.write_text(json.dumps(st), encoding='utf-8')\n"
+            "        sys.stderr.write('Transient Firebase API failure\\n')\n"
+            "        sys.exit(1)\n"
+            "    idx = args.index('hosting:sites:delete')\n"
+            "    site = args[idx + 1]\n"
+            "    proj = args[args.index('--project') + 1]\n"
+            "    full = f'projects/{proj}/sites/{site}'\n"
+            "    if full not in st['hosting_sites']:\n"
+            "        sys.stderr.write('Site not found\\n')\n"
+            "        sys.exit(1)\n"
+            "    st['hosting_sites'].remove(full)\n"
+            "    state_path.write_text(json.dumps(st), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        fake_npx.chmod(0o755)
+
+    def set_cloud_state(self, **overrides: Any) -> None:
+        base: dict[str, Any] = {
+            "project_number": PROJECT_NUMBER,
+            "service_exists": False,
+            "rev_num": 0,
+            "gen": 0,
+            "latest_rev": "cloudbank-00001",
+            "image_uri": "",
+            "traffic": [{"revisionName": "cloudbank-00001", "percent": 100}],
+            "spec_traffic": [{"latestRevision": True, "percent": 100}],
+            "pinned_split": False,
+            "deploy_causes_split": False,
+            "run_iam_policy": {"bindings": []},
+            "iap_iam_policy": {"bindings": [], "etag": "BwTest01="},
+            "iap_settings": self.iap_settings,
+            "hosting_sites": [],
+            "drift_iap_iam_after_binding": False,
+            "fail_next_hosting_delete": False,
+        }
+        if self.cloud_state_path.exists():
+            current = json.loads(self.cloud_state_path.read_text(encoding="utf-8"))
+            base.update(current)
+        base.update(overrides)
+        self.cloud_state_path.write_text(json.dumps(base), encoding="utf-8")
+
+    def read_cloud_state(self) -> dict[str, Any]:
+        return json.loads(self.cloud_state_path.read_text(encoding="utf-8"))
+
+    def _sync_iap_to_cloud_state(self) -> None:
+        st = self.read_cloud_state()
+        st["iap_settings"] = self.iap_settings
+        self.cloud_state_path.write_text(json.dumps(st), encoding="utf-8")
+
+    def cmd_calls(self) -> list[list[str]]:
+        if not self.cmd_log.exists():
+            return []
+        return [json.loads(line) for line in self.cmd_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def latest_env_yaml(self) -> dict[str, Any]:
+        files = sorted(self.env_dir.glob("env_*.yaml"), key=lambda p: int(p.stem.split("_")[1]))
+        assert files, "No Cloud Run env YAML captured"
+        return yaml.safe_load(files[-1].read_text(encoding="utf-8"))
+
+    def rest_client(self) -> gcip_rest.GcpRestClient:
+        be = self
 
         class _Session:
             def request(
@@ -133,352 +292,178 @@ class _FakeCloudBackend:
                 allow_redirects: bool = False,
             ) -> _FakeHttpResponse:
                 _ = (headers, timeout, allow_redirects)
+                if method != "GET":
+                    be.rest_mutations.append((method, url))
                 if url == f"https://identitytoolkit.googleapis.com/v2/projects/{PROJECT}/config":
                     if method == "GET":
-                        return _FakeHttpResponse(200, dict(backend.config))
+                        return _FakeHttpResponse(200, dict(be.config))
                     if method == "PATCH":
                         assert params is not None and json is not None
-                        mask = params["updateMask"]
-                        if mask == "multiTenant.allowTenants":
-                            backend.config["multiTenant"] = json["multiTenant"]
-                        elif mask == "authorizedDomains":
-                            backend.config["authorizedDomains"] = list(json["authorizedDomains"])
-                        return _FakeHttpResponse(200, dict(backend.config))
+                        if params["updateMask"] == "multiTenant.allowTenants":
+                            be.config["multiTenant"] = json["multiTenant"]
+                        elif params["updateMask"] == "authorizedDomains":
+                            be.config["authorizedDomains"] = list(json["authorizedDomains"])
+                        return _FakeHttpResponse(200, dict(be.config))
 
                 if url == f"https://identitytoolkit.googleapis.com/v2/projects/{PROJECT}/tenants":
-                    if not backend.config.get("multiTenant", {}).get("allowTenants", False):
-                        return _FakeHttpResponse(
-                            400, {"error": {"status": "INVALID_ARGUMENT", "message": "INVALID_PROJECT_ID"}}
-                        )
                     if method == "GET":
-                        return _FakeHttpResponse(200, {"tenants": list(backend.tenants.values())})
+                        return _FakeHttpResponse(200, {"tenants": list(be.tenants.values())})
                     if method == "POST":
                         assert json is not None
-                        backend._tenant_counter += 1
-                        tid = f"cloudbank-t{backend._tenant_counter:02d}"
-                        t_obj = {"name": f"projects/{PROJECT}/tenants/{tid}", **json}
-                        backend.tenants[tid] = t_obj
-                        backend.accounts.setdefault(tid, {})
-                        return _FakeHttpResponse(200, t_obj)
+                        tid = "cloudbank-t01"
+                        obj = {"name": f"projects/{PROJECT}/tenants/{tid}", **json}
+                        be.tenants[tid] = obj
+                        be.accounts[tid] = {}
+                        return _FakeHttpResponse(200, obj)
 
-                tenant_prefix = f"https://identitytoolkit.googleapis.com/v2/projects/{PROJECT}/tenants/"
-                if url.startswith(tenant_prefix):
-                    rest = url[len(tenant_prefix) :]
-                    parts = rest.split("/")
+                t_prefix = f"https://identitytoolkit.googleapis.com/v2/projects/{PROJECT}/tenants/"
+                if url.startswith(t_prefix):
+                    parts = url[len(t_prefix) :].split("/")
                     tid = parts[0]
                     if len(parts) == 1:
+                        if tid not in be.tenants:
+                            return _FakeHttpResponse(404, {"error": {"message": "TENANT_NOT_FOUND"}})
                         if method == "GET":
-                            if backend.fail_tenant_readback_once:
-                                backend.fail_tenant_readback_once = False
-                                return _FakeHttpResponse(500, {"error": {"message": "READBACK_FAIL"}})
-                            if tid not in backend.tenants:
-                                return _FakeHttpResponse(404, {"error": {"message": "TENANT_NOT_FOUND"}})
-                            return _FakeHttpResponse(200, backend.tenants[tid])
+                            return _FakeHttpResponse(200, be.tenants[tid])
                         if method == "PATCH":
                             assert json is not None
-                            backend.tenants[tid].update(json)
-                            return _FakeHttpResponse(200, backend.tenants[tid])
+                            be.tenants[tid].update(json)
+                            return _FakeHttpResponse(200, be.tenants[tid])
                         if method == "DELETE":
-                            if backend.fail_delete_tenant_once:
-                                backend.fail_delete_tenant_once = False
-                                return _FakeHttpResponse(500, {"error": {"message": "INTERNAL"}})
-                            backend.tenants.pop(tid, None)
-                            backend.accounts.pop(tid, None)
+                            be.tenants.pop(tid)
+                            be.accounts.pop(tid, None)
                             return _FakeHttpResponse(200, {})
                     if len(parts) >= 2 and parts[1] == "defaultSupportedIdpConfigs":
-                        idps = backend.tenant_idps.setdefault(tid, {})
-                        if method == "GET" and len(parts) == 3:
-                            cfg = idps.get(parts[2])
-                            return _FakeHttpResponse(200, cfg) if cfg else _FakeHttpResponse(404, {})
-                        if backend.fail_google_idp:
-                            secret = (json or {}).get("clientSecret", "")
-                            return _FakeHttpResponse(
-                                400, {"error": {"message": f"INVALID_IDP secret={secret}"}}
-                            )
-                        if method == "POST":
-                            assert params is not None and json is not None
-                            idps[params["idpId"]] = dict(json)
-                            return _FakeHttpResponse(200, dict(json))
-                        if method == "PATCH" and len(parts) == 3:
-                            assert json is not None
-                            idps[parts[2]] = dict(json)
-                            return _FakeHttpResponse(200, dict(json))
+                        if method == "GET":
+                            return _FakeHttpResponse(404, {}) if tid not in be.idps else _FakeHttpResponse(200, be.idps[tid])
+                        assert json is not None
+                        be.idps[tid] = dict(json)
+                        return _FakeHttpResponse(200, dict(json))
 
                 v1_prefix = f"https://identitytoolkit.googleapis.com/v1/projects/{PROJECT}/tenants/"
                 if url.startswith(v1_prefix):
-                    rest = url[len(v1_prefix) :]
-                    tid, _, action = rest.partition("/")
-                    accts = backend.accounts.setdefault(tid, {})
+                    tid, _, action = url[len(v1_prefix) :].partition("/")
+                    if tid not in be.accounts:
+                        return _FakeHttpResponse(404, {"error": {"message": "TENANT_NOT_FOUND"}})
+                    accts = be.accounts[tid]
                     if action == "accounts:lookup" and method == "POST":
                         email = str((json or {}).get("email", [""])[0]).lower()
-                        found = [u for u in accts.values() if u["email"].lower() == email]
-                        return _FakeHttpResponse(200, {"users": found})
+                        return _FakeHttpResponse(200, {"users": [u for u in accts.values() if u["email"] == email]})
                     if action == "accounts" and method == "POST":
                         assert json is not None
                         email = str(json["email"]).lower()
-                        if backend.fail_google_email_once and email == backend.fail_google_email_once:
-                            backend.fail_google_email_once = ""
-                            return _FakeHttpResponse(500, {"error": {"message": "INTERNAL"}})
-                        if any(u["email"].lower() == email for u in accts.values()):
+                        if any(u["email"] == email for u in accts.values()):
                             return _FakeHttpResponse(400, {"error": {"message": "EMAIL_EXISTS"}})
-                        backend._uid_counter += 1
-                        uid = f"uid-{backend._uid_counter}"
-                        accts[uid] = {
+                        be._uid_seq += 1
+                        uid = f"uid-{be._uid_seq}"
+                        has_pw = bool(json.get("password"))
+                        acct: dict[str, Any] = {
                             "localId": uid,
                             "email": email,
-                            "emailVerified": bool(json.get("emailVerified", False)),
+                            "emailVerified": False,
+                            "disabled": False,
+                            "providerUserInfo": [{"providerId": "password"}] if has_pw else [],
                         }
+                        if has_pw:
+                            acct["passwordHash"] = "hashed-pw"
+                        accts[uid] = acct
                         return _FakeHttpResponse(200, {"localId": uid})
                     if action == "accounts:sendOobCode" and method == "POST":
-                        return _FakeHttpResponse(200, {"email": (json or {}).get("email", "")})
+                        return _FakeHttpResponse(200, {})
                     if action == "accounts:batchGet" and method == "GET":
                         return _FakeHttpResponse(200, {"users": list(accts.values())})
+                    if action == "accounts:update" and method == "POST":
+                        uid = str((json or {}).get("localId") or "")
+                        if uid not in accts:
+                            return _FakeHttpResponse(404, {"error": {"message": "USER_NOT_FOUND"}})
+                        if (json or {}).get("disableUser"):
+                            accts[uid]["disabled"] = True
+                        return _FakeHttpResponse(200, accts[uid])
                     if action == "accounts:delete" and method == "POST":
                         uid = str((json or {}).get("localId") or "")
-                        accts.pop(uid, None)
+                        if uid not in accts:
+                            return _FakeHttpResponse(404, {"error": {"message": "USER_NOT_FOUND"}})
+                        accts.pop(uid)
                         return _FakeHttpResponse(200, {})
 
                 sm_prefix = f"https://secretmanager.googleapis.com/v1/projects/{PROJECT}/secrets/"
                 if url.startswith(sm_prefix) and url.endswith("/versions/latest:access"):
-                    secret_name = url[len(sm_prefix) : -len("/versions/latest:access")]
-                    val = backend.secrets.get(secret_name)
-                    if val is None:
-                        return _FakeHttpResponse(404, {"error": {"message": "NOT_FOUND"}})
-                    b64 = base64.b64encode(val.encode("utf-8")).decode("ascii")
+                    sec = url[len(sm_prefix) : -len("/versions/latest:access")]
+                    b64 = base64.b64encode(be.secrets[sec].encode("utf-8")).decode("ascii")
                     return _FakeHttpResponse(200, {"payload": {"data": b64}})
 
                 if url.startswith("https://iap.googleapis.com/v1/") and url.endswith(":iapSettings"):
-                    res_name = url[len("https://iap.googleapis.com/v1/") : -len(":iapSettings")]
-                    cur = backend.iap_settings.setdefault(res_name, {"name": res_name, "accessSettings": {}})
                     if method == "GET":
-                        return _FakeHttpResponse(200, cur)
+                        return _FakeHttpResponse(200, dict(be.iap_settings))
                     if method == "PATCH":
                         assert json is not None
-                        gcip = json.get("accessSettings", {}).get("gcipSettings", {})
-                        if not gcip.get("tenantIds") and backend.fail_clear_iap_once:
-                            backend.fail_clear_iap_once = False
-                            return _FakeHttpResponse(500, {"error": {"message": "CLEAR_IAP_FAIL"}})
-                        cur["accessSettings"] = {"gcipSettings": gcip}
-                        return _FakeHttpResponse(200, cur)
+                        be.iap_settings["accessSettings"] = dict(json.get("accessSettings") or {})
+                        be._sync_iap_to_cloud_state()
+                        return _FakeHttpResponse(200, dict(be.iap_settings))
 
-                raise AssertionError(f"Unhandled fake REST call: {method} {url}")
+                raise AssertionError(f"Unexpected REST call: {method} {url}")
 
-        return _Session()
-
-    def run_cmd(
-        self,
-        cmd: list[str] | tuple[str, ...],
-        *,
-        cwd: Path | None = None,
-        env_overrides: dict[str, str] | None = None,
-        base_env: dict[str, str] | None = None,
-        stdin_text: str | None = None,
-        capture: bool = False,
-        sensitive_values: tuple[str, ...] = (),
-        check: bool = True,
-    ) -> subprocess.CompletedProcess[str]:
-        cmd_list = list(cmd)
-        self.calls.append(
-            {
-                "cmd": cmd_list,
-                "cwd": str(cwd) if cwd else None,
-                "env_overrides": dict(env_overrides) if env_overrides else None,
-                "base_env_keys": sorted(base_env.keys()) if base_env is not None else None,
-            }
+        fake_session: Any = _Session()
+        return gcip_rest.GcpRestClient(
+            quota_project=PROJECT,
+            session=fake_session,
+            token_provider=lambda: "fake-adc-token",
         )
 
-        # Execute the REAL manage_gcip_users.run_cli against our offline REST backend
-        if cmd_list[0] == "uv" and any(a.endswith("manage_gcip_users.py") for a in cmd_list):
-            idx = next(i for i, a in enumerate(cmd_list) if a.endswith("manage_gcip_users.py"))
-            sub_argv = cmd_list[idx + 1 :]
-            client = gcip_rest.GcpRestClient(
-                quota_project=PROJECT,
-                session=self._rest_session(),
-                token_provider=lambda: "fake-adc-token",
-            )
-            out_buf = io.StringIO()
-            in_buf = io.StringIO(stdin_text) if stdin_text is not None else io.StringIO("")
-            try:
-                rc = gcip_mgr.run_cli(sub_argv, client=client, stdin_stream=in_buf, stdout_stream=out_buf)
-            except gcip_common.GcipCliError as exc:
-                if check:
-                    raise gcip_common.GcipCliError(
-                        gcip_common.redact_sensitive(str(exc), sensitive_values)
-                    ) from None
-                return subprocess.CompletedProcess(cmd_list, 1, stdout="", stderr=str(exc))
-            return subprocess.CompletedProcess(cmd_list, rc, stdout=out_buf.getvalue(), stderr="")
+    def env(self, extra: dict[str, str] | None = None) -> dict[str, str]:
+        base = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("CLOUDBANK_", "PROXY_", "IAP_", "GCIP_", "SA_EMAIL", "MAPS_STATIC_"))
+        }
+        base["PATH"] = f"{self.bin_dir}:{base.get('PATH', '')}"
+        if extra:
+            base.update(extra)
+        return base
 
-        # npm build failure / mid-build service appearance simulation
-        if ("npm" in cmd_list[:2]) and cmd_list[-2:] == ["run", "build"]:
-            if self.appear_service_during_auth_ui:
-                self.appear_service_during_auth_ui = False
-                self.service_exists = True
-                self.service_uid = "svc-uid-raced-in-888"
-            if self.fail_auth_ui_build:
-                raise gcip_common.GcipCliError("simulated auth_ui build failure")
-
-        # gcloud commands
-        if cmd_list[0] == "gcloud":
-            if cmd_list[1:3] == ["projects", "describe"]:
-                return subprocess.CompletedProcess(cmd_list, 0, stdout=f"{PROJECT_NUMBER}\n", stderr="")
-            if cmd_list[1:4] == ["resource-manager", "org-policies", "describe"]:
-                return subprocess.CompletedProcess(
-                    cmd_list, 0, stdout=json.dumps(self.ingress_policy), stderr=""
-                )
-            if cmd_list[1:4] == ["run", "services", "describe"]:
-                svc = cmd_list[4]
-                if not self.service_exists:
-                    return subprocess.CompletedProcess(
-                        cmd_list, 1, stdout="", stderr=f"ERROR: Cannot find service [{svc}]"
-                    )
-                return subprocess.CompletedProcess(
-                    cmd_list,
-                    0,
-                    stdout=json.dumps(
-                        {
-                            "metadata": {"name": svc, "uid": self.service_uid},
-                            "status": {"latestReadyRevisionName": self.service_rev},
-                        }
-                    ),
-                    stderr="",
-                )
-            if cmd_list[1:4] == ["run", "services", "get-iam-policy"]:
-                policy = {"bindings": [{"role": "roles/run.invoker", "members": self.live_run_invokers}]}
-                return subprocess.CompletedProcess(cmd_list, 0, stdout=json.dumps(policy), stderr="")
-            if cmd_list[1:4] == ["run", "services", "delete"]:
-                self.service_exists = False
-                return subprocess.CompletedProcess(cmd_list, 0, stdout="", stderr="")
-            if cmd_list[1:4] == ["iap", "settings", "get"]:
-                svc = next(a.split("=", 1)[1] for a in cmd_list if a.startswith("--service="))
-                res = f"projects/{PROJECT_NUMBER}/iap_web/cloud_run-europe-west1/services/{svc}"
-                cur = self.iap_settings.get(res, {"name": res, "accessSettings": {}})
-                return subprocess.CompletedProcess(cmd_list, 0, stdout=json.dumps(cur), stderr="")
-            if cmd_list[1:4] == ["iap", "web", "get-iam-policy"]:
-                return subprocess.CompletedProcess(
-                    cmd_list,
-                    0,
-                    stdout=json.dumps({"etag": "Bw123", "bindings": self.live_iap_iam_bindings}),
-                    stderr="",
-                )
-            if cmd_list[1:4] == ["iap", "web", "set-iam-policy"]:
-                loaded = json.loads(Path(cmd_list[4]).read_text(encoding="utf-8"))
-                self.live_iap_iam_bindings = list(loaded.get("bindings", []))
-                if self.drop_principal_on_iam_restore:
-                    self.live_iap_iam_bindings = [
-                        {"role": "roles/iap.httpsResourceAccessor", "members": ["user:owner@example.com"]}
-                    ]
-                elif self.alter_condition_on_iam_restore:
-                    self.live_iap_iam_bindings = [
-                        {
-                            "role": "roles/iap.httpsResourceAccessor",
-                            "members": ["user:owner@example.com", "user:peer@example.com"],
-                        },
-                        {
-                            "role": "roles/iap.httpsResourceAccessor",
-                            "members": ["user:cond@example.com"],
-                            "condition": {"title": "temp", "expression": "request.time < timestamp('2099-01-01T00:00:00Z')"},
-                        },
-                    ]
-                return subprocess.CompletedProcess(cmd_list, 0, stdout="{}", stderr="")
-            return subprocess.CompletedProcess(cmd_list, 0, stdout="{}", stderr="")
-
-        # firebase-tools
-        if "firebase-tools" in cmd_list:
-            fb_idx = cmd_list.index("firebase-tools")
-            sub = cmd_list[fb_idx + 1]
-            if sub == "hosting:sites:list":
-                sites = [{"name": f"projects/{PROJECT}/sites/{s}"} for s in sorted(self.sites)]
-                return subprocess.CompletedProcess(
-                    cmd_list,
-                    0,
-                    stdout=json.dumps({"status": "success", "result": {"sites": sites}}),
-                    stderr="",
-                )
-            if sub == "hosting:sites:create":
-                self.sites.add(cmd_list[fb_idx + 2])
-                return subprocess.CompletedProcess(cmd_list, 0, stdout="created\n", stderr="")
-            if sub == "hosting:sites:delete":
-                self.sites.discard(cmd_list[fb_idx + 2])
-                return subprocess.CompletedProcess(cmd_list, 0, stdout="deleted\n", stderr="")
-            return subprocess.CompletedProcess(cmd_list, 0, stdout="ok\n", stderr="")
-
-        # deploy_cloud_run.sh
-        if cmd_list[0].endswith("deploy_cloud_run.sh"):
-            mode = cmd_list[cmd_list.index("--iap-auth-mode") + 1]
-            svc = cmd_list[cmd_list.index("--service") + 1]
-            res = f"projects/{PROJECT_NUMBER}/iap_web/cloud_run-europe-west1/services/{svc}"
-            if mode == "iam":
-                if self.fail_iam_rollback:
-                    raise gcip_common.GcipCliError("simulated iam rollback failure")
-            else:
-                if self.fail_gcip_deploy:
-                    if self.mutate_iap_on_gcip_fail:
-                        self.iap_settings[res] = {
-                            "name": res,
-                            "accessSettings": {"gcipSettings": {"tenantIds": ["cloudbank-t01"]}},
-                        }
-                    raise gcip_common.GcipCliError("simulated gcip deploy failure")
-                if not self.service_exists:
-                    self.service_exists = True
-                    self.service_uid = "svc-uid-created-777"
-                self.service_rev = "cloudbank-00002"
-                tid = cmd_list[cmd_list.index("--gcip-tenant-id") + 1]
-                self.iap_settings[res] = {
-                    "name": res,
-                    "accessSettings": {"gcipSettings": {"tenantIds": [tid]}},
-                }
-            return subprocess.CompletedProcess(cmd_list, 0, stdout="deployed\n", stderr="")
-
-        return subprocess.CompletedProcess(cmd_list, 0, stdout="ok\n", stderr="")
+    def run(
+        self,
+        argv: list[str],
+        *,
+        stdin_text: str = "",
+        extra_env: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        out = io.StringIO()
+        log_out = io.StringIO()
+        rc = driver.run_cli(
+            argv,
+            cloudbank_dir=self.cb_dir,
+            env=self.env(extra_env),
+            stdin_stream=io.StringIO(stdin_text),
+            stdout_stream=out,
+            deploy_log_stream=log_out,
+            rest_client=self.rest_client(),
+        )
+        assert rc == 0
+        return json.loads(out.getvalue())
 
 
-def _write_0600(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+def _write_0600(path: Path, lines: list[str]) -> Path:
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     path.chmod(0o600)
     return path
 
 
-class _FakeTtyStringIO(io.StringIO):
-    def isatty(self) -> bool:
-        return True
-
-
-def test_real_manager_incremental_provisioning_staged_grants_and_failed_redeploy_isolation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """R2-F2/F3/F9/F10: Real manager partial retry, relative paths, staged grants, and missing explicit deny."""
-    caller_cwd = tmp_path / "elsewhere"
-    caller_cwd.mkdir()
-    _write_0600(caller_cwd / "inputs/pw.txt", "alice@external.example\n")
-    _write_0600(caller_cwd / "inputs/goog.txt", "bob@gmail.example\ndana@gmail.example\n")
-    deny_src = _write_0600(caller_cwd / "inputs/deny.txt", "blocked@external.example\n")
-
-    backend = _FakeCloudBackend(service_exists=True, fail_google_email_once="dana@gmail.example")
-    monkeypatch.setattr(orch, "_run_cmd", backend.run_cmd)
-    monkeypatch.setattr(orch.shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(orch, "_require_auth_ui_installed", lambda: None)
-    monkeypatch.setenv("IAP_MEMBERS", "user:stale@example.com")
-    monkeypatch.setenv("GCIP_TENANT_ID", "stale-tenant")
-
-    base_argv = [
+def _base_deploy_args(state_dir: Path, pw_file: Path, goog_file: Path) -> list[str]:
+    return [
         "deploy",
         "--state-dir",
-        "rel-state",
+        str(state_dir),
         "--project",
         PROJECT,
         "--location",
         "eu",
         "--app-id",
-        "app-uuid-123",
-        "--region",
-        "europe-west1",
-        "--service",
-        "cloudbank",
+        APP_ID,
         "--service-account",
         VALID_SA,
         "--site",
-        "auth-site",
+        "cloudbank-auth",
         "--providers",
         "password,google.com",
         "--oauth-client-id",
@@ -486,1189 +471,602 @@ def test_real_manager_incremental_provisioning_staged_grants_and_failed_redeploy
         "--oauth-secret-name",
         "oauth-web-secret",
         "--password-emails-file",
-        "inputs/pw.txt",
+        str(pw_file),
         "--google-emails-file",
-        "inputs/goog.txt",
-        "--iap-allowed-domains",
-        "partner.example",
-        "--iap-denied-emails-file",
-        "inputs/deny.txt",
-        "--maps-static-api-key-secret",
-        "maps-key-secret",
-        "--maps-static-signing-secret",
-        "maps-sign-secret",
+        str(goog_file),
         "--web-api-key",
         VALID_API_KEY,
-        "--max-sessions",
-        "12",
-        "--route-all-traffic",
-        "--clear-revision-tags",
         "--yes",
     ]
 
-    # Missing explicit --iap-denied-emails-file on initial deploy fails closed with ZERO cloud writes
-    with pytest.raises(gcip_common.GcipCliError, match="not found"):
-        orch.run_cli(
-            [*base_argv[: base_argv.index("inputs/deny.txt")], "inputs/typo-deny.txt", *base_argv[base_argv.index("inputs/deny.txt") + 1 :]],
-            invocation_cwd=caller_cwd,
-        )
-    assert backend.calls == []
 
-    # Attempt 1 fails mid-batch on dana@gmail.example AFTER bob@gmail.example succeeded
-    with pytest.raises(gcip_common.GcipCliError, match="INTERNAL"):
-        orch.run_cli(base_argv, invocation_cwd=caller_cwd)
+def test_created_service_deploy_add_revoke_teardown_and_hosting_only_release(tmp_path: Path) -> None:
+    """Verify full created-service lifecycle: deploy, deny preservation, revoke-users, terminal teardown, and hosting-only release."""
+    stack = _FakeCloudStack(tmp_path)
+    state_dir = tmp_path / "state"
+    pw_file = _write_0600(tmp_path / "pw.txt", ["alice@example.com"])
+    goog_file = _write_0600(tmp_path / "goog.txt", ["bob@gmail.com"])
+    deny_file = _write_0600(tmp_path / "deny.txt", ["blocked@example.org"])
 
-    state_dir = caller_cwd / "rel-state"
-    partial_doc = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
-    assert partial_doc["committed_policy"] is None
-    assert partial_doc["identities"]["provisioned_google_emails"] == ["bob@gmail.example"]
-
-    # Attempt 2 completes cutover cleanly (skips bob, creates dana)
-    out = io.StringIO()
-    assert orch.run_cli(base_argv, invocation_cwd=caller_cwd, stdout_stream=out) == 0
-    assert (state_dir / "denied-emails.txt").read_text(encoding="utf-8").splitlines() == [
-        "blocked@external.example"
-    ]
-
-    # Typo in explicit --iap-denied-emails-file on REPEAT deploy fails closed with ZERO cloud writes
-    backend.calls.clear()
-    with pytest.raises(gcip_common.GcipCliError, match="not found"):
-        orch.run_cli(
-            ["deploy", "--state-dir", "rel-state", "--iap-denied-emails-file", "inputs/typo.txt", "--yes"],
-            invocation_cwd=caller_cwd,
-        )
-    assert backend.calls == []
-
-    # Failed redeploy with changed grants & denies at auth_ui build MUST NOT corrupt committed grants/denies!
-    _write_0600(caller_cwd / "inputs/new-deny.txt", "other-blocked@external.example\n")
-    _write_0600(caller_cwd / "inputs/extra-pw.txt", "failed-attempt@external.example\n")
-    backend.fail_auth_ui_build = True
-    with pytest.raises(gcip_common.GcipCliError, match="simulated auth_ui build failure"):
-        orch.run_cli(
-            [
-                "deploy",
-                "--state-dir",
-                "rel-state",
-                "--password-emails-file",
-                "inputs/extra-pw.txt",
-                "--iap-denied-emails-file",
-                "inputs/new-deny.txt",
-                "--yes",
-            ],
-            invocation_cwd=caller_cwd,
-        )
-    backend.fail_auth_ui_build = False
-    assert not (state_dir / ".staged-allowed-emails.txt").exists()
-    assert not (state_dir / ".staged-denied-emails.txt").exists()
-
-    # Delete original deny file and run add-users from another cwd -> original committed grants/denies survive!
-    deny_src.unlink()
-    other_cwd = tmp_path / "another-cwd"
-    other_cwd.mkdir()
-    _write_0600(other_cwd / "more-pw.txt", "carol@external.example\n")
-    backend.calls.clear()
-    assert (
-        orch.run_cli(
-            ["add-users", "--state-dir", str(state_dir), "--password-emails-file", "more-pw.txt", "--yes"],
-            invocation_cwd=other_cwd,
-        )
-        == 0
+    dep = stack.run(
+        [
+            *_base_deploy_args(state_dir, pw_file, goog_file),
+            "--iap-allowed-domains",
+            "example.org",
+            "--iap-denied-emails-file",
+            str(deny_file),
+        ]
     )
-    allowed = (state_dir / "allowed-emails.txt").read_text(encoding="utf-8").splitlines()
-    assert "failed-attempt@external.example" not in allowed
-    assert allowed == [
-        "alice@external.example",
-        "bob@gmail.example",
-        "carol@external.example",
-        "dana@gmail.example",
-    ]
-    assert (state_dir / "denied-emails.txt").read_text(encoding="utf-8").splitlines() == [
-        "blocked@external.example"
-    ]
+    assert dep["tenant_id"] == "cloudbank-t01"
+    assert stat.S_IMODE(state_dir.stat().st_mode) == 0o700
+    assert stat.S_IMODE((state_dir / "deployment.gcip-state.json").stat().st_mode) == 0o600
+    env_after_deploy = stack.latest_env_yaml()
+    assert env_after_deploy["PROXY_IAP_ALLOWED_EMAILS"] == "alice@example.com,bob@gmail.com"
+    assert env_after_deploy["PROXY_IAP_ALLOWED_DOMAINS"] == "example.org"
+    assert env_after_deploy["PROXY_IAP_DENIED_EMAILS"] == "blocked@example.org"
 
-    # Changed --app-id, --location, or --tenant-id in same state dir is rejected (R2-F9)
-    with pytest.raises(gcip_common.GcipCliError, match="bound to app_id"):
-        orch.run_cli(
-            ["deploy", "--state-dir", str(state_dir), "--app-id", "different-app", "--yes"],
-            invocation_cwd=other_cwd,
-        )
-    with pytest.raises(gcip_common.GcipCliError, match="bound to location"):
-        orch.run_cli(
-            ["deploy", "--state-dir", str(state_dir), "--location", "us", "--yes"],
-            invocation_cwd=other_cwd,
-        )
-    with pytest.raises(gcip_common.GcipCliError, match="conflicts with recorded tenant_id"):
-        orch.run_cli(
-            ["deploy", "--state-dir", str(state_dir), "--tenant-id", "other-tid", "--yes"],
-            invocation_cwd=other_cwd,
-        )
+    # add-users preserves recorded denies in Cloud Run env YAML and private deployment state (F11)
+    new_pw = _write_0600(tmp_path / "new-pw.txt", ["carol@example.com"])
+    add_res = stack.run(["add-users", "--state-dir", str(state_dir), "--password-emails-file", str(new_pw), "--yes"])
+    assert add_res["total_allowed_emails"] == 3
+    assert add_res["total_denied_emails"] == 1
+    env_after_add = stack.latest_env_yaml()
+    assert env_after_add["PROXY_IAP_ALLOWED_EMAILS"] == "alice@example.com,bob@gmail.com,carol@example.com"
+    assert env_after_add["PROXY_IAP_DENIED_EMAILS"] == "blocked@example.org"
 
-    # Missing committed deny snapshot fails add-users BEFORE any invitation or cloud write (R2-F2)
-    (state_dir / "denied-emails.txt").unlink()
-    _write_0600(other_cwd / "never-invited.txt", "never@external.example\n")
-    backend.calls.clear()
-    with pytest.raises(gcip_common.GcipCliError, match="not found"):
-        orch.run_cli(
-            ["add-users", "--state-dir", str(state_dir), "--password-emails-file", "never-invited.txt", "--yes"],
-            invocation_cwd=other_cwd,
-        )
-    assert backend.calls == []
+    # revoke-users removes from allowlist, appends to denied_emails, disables account, and persists across future add-users (F11)
+    rev_file = _write_0600(tmp_path / "revoke.txt", ["carol@example.com"])
+    rev_res = stack.run(
+        [
+            "revoke-users",
+            "--state-dir",
+            str(state_dir),
+            "--emails-file",
+            str(rev_file),
+            "--disable-accounts",
+            "--yes",
+        ]
+    )
+    assert rev_res["disabled_accounts"] == 1
+    assert rev_res["total_denied_emails"] == 2
+    env_after_revoke = stack.latest_env_yaml()
+    assert env_after_revoke["PROXY_IAP_ALLOWED_EMAILS"] == "alice@example.com,bob@gmail.com"
+    assert env_after_revoke["PROXY_IAP_DENIED_EMAILS"] == "blocked@example.org,carol@example.com"
+    carol_acct = next(u for u in stack.accounts["cloudbank-t01"].values() if u["email"] == "carol@example.com")
+    assert carol_acct["disabled"] is True
 
-    # Missing or replaced Cloud Run service aborts add-users BEFORE sending invitations (R3-F1)
-    _write_0600(state_dir / "denied-emails.txt", "blocked@external.example\n")
-    orig_uid = backend.service_uid
-    backend.service_uid = "svc-uid-replaced-out-of-band"
-    backend.calls.clear()
-    with pytest.raises(gcip_common.GcipCliError, match="UID changed"):
-        orch.run_cli(
-            ["add-users", "--state-dir", str(state_dir), "--password-emails-file", "never-invited.txt", "--yes"],
-            invocation_cwd=other_cwd,
-        )
-    assert not any(c["cmd"][0] == "uv" for c in backend.calls)
+    # Re-adding a revoked reviewer is refused cleanly; adding a new reviewer preserves carol's denial
+    with pytest.raises(gcip_common.GcipCliError, match="recorded denied_emails"):
+        stack.run(["add-users", "--state-dir", str(state_dir), "--password-emails-file", str(rev_file), "--yes"])
+    dave_file = _write_0600(tmp_path / "dave.txt", ["dave@example.com"])
+    stack.run(["add-users", "--state-dir", str(state_dir), "--password-emails-file", str(dave_file), "--yes"])
+    assert stack.latest_env_yaml()["PROXY_IAP_DENIED_EMAILS"] == "blocked@example.org,carol@example.com"
 
-    backend.service_exists = False
-    backend.calls.clear()
-    with pytest.raises(gcip_common.GcipCliError, match="no longer exists"):
-        orch.run_cli(
-            ["add-users", "--state-dir", str(state_dir), "--password-emails-file", "never-invited.txt", "--yes"],
-            invocation_cwd=other_cwd,
-        )
-    assert not any(c["cmd"][0] == "uv" for c in backend.calls)
-    backend.service_exists = True
-    backend.service_uid = orig_uid
+    # Teardown deletes created service, tenant, and domains, retaining Hosting site pending OAuth redirect removal
+    td = stack.run(["teardown", "--state-dir", str(state_dir), "--delete-service", "--yes"])
+    assert td["service_deleted"] is True
+    assert td["tenant_deleted"] is True
+    assert td["hosting_site_deleted"] is False
+    assert stack.read_cloud_state()["service_exists"] is False
+    assert stack.tenants == {}
+    assert stack.config["authorizedDomains"] == ["localhost"]
 
-    # Same-directory flock serializes concurrent CLI writers (R2-F3)
-    with orch.state_dir_lock(state_dir):
-        with pytest.raises(gcip_common.GcipCliError, match="holds the lock"):
-            orch.run_cli(["deploy", "--state-dir", str(state_dir), "--yes"], invocation_cwd=other_cwd)
+    # Repeat teardown is strictly terminal (never reissues Cloud Run delete or tenant delete) (F10, F14)
+    calls_before_repeat = len(stack.cmd_calls())
+    rest_before_repeat = len(stack.rest_mutations)
+    td2 = stack.run(["teardown", "--state-dir", str(state_dir), "--delete-service", "--yes"])
+    assert td2["status"] == "already_torn_down"
+    assert len(stack.cmd_calls()) == calls_before_repeat
+    assert len(stack.rest_mutations) == rest_before_repeat
+
+    # release-hosting blocks while EITHER .firebaseapp.com OR OAuth confirmation is unresolved (F8, F10)
+    stack.config["authorizedDomains"] = ["localhost", "cloudbank-auth.firebaseapp.com"]
+    with pytest.raises(gcip_common.GcipCliError, match="cloudbank-auth.firebaseapp.com"):
+        stack.run(["release-hosting", "--state-dir", str(state_dir), "--confirm-oauth-redirect-removed", "--yes"])
+    stack.config["authorizedDomains"] = ["localhost"]
+    with pytest.raises(gcip_common.GcipCliError, match="--confirm-oauth-redirect-removed"):
+        stack.run(["release-hosting", "--state-dir", str(state_dir), "--yes"])
+
+    # Hosting-only release deletes ONLY the Hosting site with zero Cloud Run / tenant calls (F10)
+    calls_before_rel = len(stack.cmd_calls())
+    rest_before_rel = len(stack.rest_mutations)
+    rel = stack.run(["release-hosting", "--state-dir", str(state_dir), "--confirm-oauth-redirect-removed", "--yes"])
+    assert rel["hosting_site_deleted"] is True
+    new_cmds = stack.cmd_calls()[calls_before_rel:]
+    assert len(new_cmds) == 1
+    assert "hosting:sites:delete" in new_cmds[0]
+    assert len(stack.rest_mutations) == rest_before_rel
 
 
-def test_teardown_iam_pause_resume_bidirectional_check_failure_and_terminal_complete(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_preexisting_service_iam_rollback_baseline_verification_and_hosting_only_release(
+    tmp_path: Path,
 ) -> None:
-    """R2-F1/F5/F8: Awaiting-IAM-verification pause, add-users blocked, bidirectional IAM diff, rollback fail, terminal teardown."""
-    pw_file = _write_0600(tmp_path / "pw.txt", "ext@external.example\n")
-    monkeypatch.setattr(orch.shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(orch, "_require_auth_ui_installed", lambda: None)
-
-    backend = _FakeCloudBackend(
-        service_exists=True,
-        live_iap_iam_bindings=[
-            {"role": "roles/iap.httpsResourceAccessor", "members": ["user:owner@example.com", "user:peer@example.com"]},
+    """Verify preexisting-service backup, conditional/absent principal refusals, IAM rollback, and hosting-only release."""
+    stack = _FakeCloudStack(tmp_path)
+    baseline_policy = {
+        "bindings": [
+            {"role": "roles/iap.httpsResourceAccessor", "members": ["user:owner@example.com"]},
             {
                 "role": "roles/iap.httpsResourceAccessor",
-                "members": ["user:cond@example.com"],
-                "condition": {"title": "temp", "expression": "true"},
+                "members": ["user:contractor@example.com"],
+                "condition": {"title": "temp", "expression": "request.time < timestamp('2030-01-01T00:00:00Z')"},
             },
         ],
-    )
-    monkeypatch.setattr(orch, "_run_cmd", backend.run_cmd)
-    state_dir = tmp_path / "iam-td"
-    assert (
-        orch.run_cli(
-            [
-                "deploy",
-                "--state-dir",
-                str(state_dir),
-                "--project",
-                PROJECT,
-                "--location",
-                "eu",
-                "--app-id",
-                "app-1",
-                "--service-account",
-                VALID_SA,
-                "--site",
-                "site-iam",
-                "--providers",
-                "password",
-                "--password-emails-file",
-                str(pw_file),
-                "--web-api-key",
-                VALID_API_KEY,
-                "--yes",
-            ]
-        )
-        == 0
-    )
-
-    # 0. Pre-write refusal guards: conditional/unrelated IAM member and --delete-service on preexisting (R3-F4)
-    backend.calls.clear()
-    with pytest.raises(gcip_common.GcipCliError, match="unconditional roles/iap.httpsResourceAccessor"):
-        orch.run_cli(
-            ["teardown", "--state-dir", str(state_dir), "--restore-iam-member", "user:cond@example.com", "--yes"]
-        )
-    with pytest.raises(gcip_common.GcipCliError, match="unconditional roles/iap.httpsResourceAccessor"):
-        orch.run_cli(
-            ["teardown", "--state-dir", str(state_dir), "--restore-iam-member", "user:stranger@example.com", "--yes"]
-        )
-    with pytest.raises(gcip_common.GcipCliError, match="Refusing --delete-service"):
-        orch.run_cli(["teardown", "--state-dir", str(state_dir), "--delete-service", "--yes"])
-    assert backend.calls == []
-
-    # Interrupted clear-iap-gcip leaves teardown_mode set and blocks deploy/add-users (R3-F3)
-    backend.fail_clear_iap_once = True
-    with pytest.raises(gcip_common.GcipCliError, match="CLEAR_IAP_FAIL"):
-        orch.run_cli(
-            ["teardown", "--state-dir", str(state_dir), "--restore-iam-member", "user:owner@example.com", "--yes"]
-        )
-    assert json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["checkpoint"]["teardown_mode"] == "restore_iam"
-    with pytest.raises(gcip_common.GcipCliError, match="teardown"):
-        orch.run_cli(["deploy", "--state-dir", str(state_dir), "--yes"])
-    with pytest.raises(gcip_common.GcipCliError, match="teardown"):
-        orch.run_cli(["add-users", "--state-dir", str(state_dir), "--password-emails-file", str(pw_file), "--yes"])
-
-    # 1. IAM rollback failure aborts BEFORE deleting tenant, domains, or Hosting site (R2-F5)
-    backend.fail_iam_rollback = True
-    backend.calls.clear()
-    with pytest.raises(gcip_common.GcipCliError, match="simulated iam rollback failure"):
-        orch.run_cli(
-            ["teardown", "--state-dir", str(state_dir), "--restore-iam-member", "user:owner@example.com", "--yes"]
-        )
-    assert len(backend.tenants) == 1
-    assert "site-iam" in backend.sites
-    backend.fail_iam_rollback = False
-
-    # 2. Bidirectional IAM diff catches dropped principals AND altered conditional bindings (R2-F1)
-    backend.drop_principal_on_iam_restore = True
-    with pytest.raises(gcip_common.GcipCliError, match="live IAP IAM bindings differ"):
-        orch.run_cli(
-            ["teardown", "--state-dir", str(state_dir), "--restore-iam-member", "user:owner@example.com", "--yes"]
-        )
-    backend.drop_principal_on_iam_restore = False
-    backend.alter_condition_on_iam_restore = True
-    with pytest.raises(gcip_common.GcipCliError, match="live IAP IAM bindings differ"):
-        orch.run_cli(
-            ["teardown", "--state-dir", str(state_dir), "--restore-iam-member", "user:owner@example.com", "--yes"]
-        )
-    backend.alter_condition_on_iam_restore = False
-
-    # 3. First non-interactive restore ALWAYS pauses even if --confirm-iam-access-verified is passed prematurely (R3-F3)
-    out_p1 = io.StringIO()
-    assert (
-        orch.run_cli(
-            [
-                "teardown",
-                "--state-dir",
-                str(state_dir),
-                "--restore-iam-member",
-                "user:owner@example.com",
-                "--confirm-iam-access-verified",
-                "--yes",
-            ],
-            stdout_stream=out_p1,
-        )
-        == 0
-    )
-    assert json.loads(out_p1.getvalue())["status"] == "paused_for_iam_verification"
-
-    # Unchanged repeat WITHOUT --confirm-iam-access-verified STILL pauses! (R2-F1)
-    out_p2 = io.StringIO()
-    assert (
-        orch.run_cli(
-            ["teardown", "--state-dir", str(state_dir), "--restore-iam-member", "user:owner@example.com", "--yes"],
-            stdout_stream=out_p2,
-        )
-        == 0
-    )
-    assert json.loads(out_p2.getvalue())["status"] == "paused_for_iam_verification"
-    assert len(backend.tenants) == 1
-
-    # Conflicting rollback mode and add-users / deploy are blocked during pause!
-    with pytest.raises(gcip_common.GcipCliError, match="teardown"):
-        orch.run_cli(["add-users", "--state-dir", str(state_dir), "--password-emails-file", str(pw_file), "--yes"])
-    with pytest.raises(gcip_common.GcipCliError, match="teardown"):
-        orch.run_cli(["deploy", "--state-dir", str(state_dir), "--yes"])
-    with pytest.raises(gcip_common.GcipCliError, match="conflicting --delete-service"):
-        orch.run_cli(["teardown", "--state-dir", str(state_dir), "--delete-service", "--yes"])
-
-    # Missing tenant manifest aborts BEFORE list-users / delete-user / delete-tenant (R3-F4)
-    manifest_file = state_dir / "gcip-manifest.gcip-state.json"
-    saved_manifest = manifest_file.read_text(encoding="utf-8")
-    manifest_file.unlink()
-    backend.calls.clear()
-    with pytest.raises(gcip_common.GcipCliError, match="not found"):
-        orch.run_cli(
-            [
-                "teardown",
-                "--state-dir",
-                str(state_dir),
-                "--restore-iam-member",
-                "user:owner@example.com",
-                "--confirm-iam-access-verified",
-                "--yes",
-            ]
-        )
-    assert not any(c["cmd"][0] == "uv" for c in backend.calls)
-    _write_0600(manifest_file, saved_manifest)
-
-    # Failed delete-tenant aborts before domain/site cleanup, then retry resumes cleanly and completes (R3-F4)
-    backend.fail_delete_tenant_once = True
-    with pytest.raises(gcip_common.GcipCliError, match="INTERNAL"):
-        orch.run_cli(
-            [
-                "teardown",
-                "--state-dir",
-                str(state_dir),
-                "--restore-iam-member",
-                "user:owner@example.com",
-                "--confirm-iam-access-verified",
-                "--yes",
-            ]
-        )
-    assert "site-iam" in backend.sites
-
-    out_done = io.StringIO()
-    assert (
-        orch.run_cli(
-            [
-                "teardown",
-                "--state-dir",
-                str(state_dir),
-                "--restore-iam-member",
-                "user:owner@example.com",
-                "--confirm-iam-access-verified",
-                "--yes",
-            ],
-            stdout_stream=out_done,
-        )
-        == 0
-    )
-    assert json.loads(out_done.getvalue())["status"] == "complete"
-    assert "site-iam" not in backend.sites
-
-    # 4. Terminal completed teardown is a true no-op even if a same-name site is later recreated (R2-F8)
-    backend.sites.add("site-iam")
-    backend.calls.clear()
-    out_noop = io.StringIO()
-    assert (
-        orch.run_cli(
-            ["teardown", "--state-dir", str(state_dir), "--restore-iam-member", "user:owner@example.com", "--yes"],
-            stdout_stream=out_noop,
-        )
-        == 0
-    )
-    assert json.loads(out_noop.getvalue())["status"] == "already_complete"
-    assert backend.calls == []
-    assert "site-iam" in backend.sites
-
-    # Deploy also refuses a completed teardown state dir (requires fresh --state-dir)
-    with pytest.raises(gcip_common.GcipCliError, match="stage='complete'"):
-        orch.run_cli(["deploy", "--state-dir", str(state_dir), "--yes"])
-
-
-def test_service_uid_ownership_replacement_partial_cutover_and_manifest_reconciliation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """R2-F4/F5/F6/F7/F10: UID mismatch, unexpected appearance, partial cutover, decline A -> deploy B, manifest reconcile, OAuth redaction."""
-    pw_file = _write_0600(tmp_path / "pw.txt", "ext@external.example\n")
-    monkeypatch.setattr(orch.shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(orch, "_require_auth_ui_installed", lambda: None)
-
-    # 1. Decline Service A -> ZERO backups/state written -> deploy Service B in same dir (R2-F6)
-    backend_ab = _FakeCloudBackend(service_exists=True)
-    monkeypatch.setattr(orch, "_run_cmd", backend_ab.run_cmd)
-    ab_dir = tmp_path / "ab-dir"
-    with pytest.raises(gcip_common.GcipCliError, match="Aborted"):
-        orch.run_cli(
-            [
-                "deploy",
-                "--state-dir",
-                str(ab_dir),
-                "--project",
-                PROJECT,
-                "--location",
-                "eu",
-                "--app-id",
-                "app-1",
-                "--service",
-                "service-a",
-                "--service-account",
-                VALID_SA,
-                "--site",
-                "site-ab",
-                "--providers",
-                "password",
-                "--password-emails-file",
-                str(pw_file),
-                "--web-api-key",
-                VALID_API_KEY,
-            ],
-            stdin_stream=_FakeTtyStringIO("n\n"),
-        )
-    assert not (ab_dir / "state.json").exists()
-    assert not (ab_dir / "backups").exists()
-
-    assert (
-        orch.run_cli(
-            [
-                "deploy",
-                "--state-dir",
-                str(ab_dir),
-                "--project",
-                PROJECT,
-                "--location",
-                "eu",
-                "--app-id",
-                "app-1",
-                "--service",
-                "service-b",
-                "--service-account",
-                VALID_SA,
-                "--site",
-                "site-ab",
-                "--providers",
-                "password",
-                "--password-emails-file",
-                str(pw_file),
-                "--web-api-key",
-                VALID_API_KEY,
-                "--yes",
-            ]
-        )
-        == 0
-    )
-
-    # Stray unbound backup without state.json is rejected with ZERO cloud writes (R2-F6)
-    stray_dir = tmp_path / "stray-dir"
-    (stray_dir / "backups").mkdir(parents=True, mode=0o700)
-    os.chmod(stray_dir, 0o700)
-    os.chmod(stray_dir / "backups", 0o700)
-    _write_0600(stray_dir / "backups/iap-iam-backup.json", "{}")
-    backend_ab.calls.clear()
-    with pytest.raises(gcip_common.GcipCliError, match="unbound backup/manifest"):
-        orch.run_cli(
-            [
-                "deploy",
-                "--state-dir",
-                str(stray_dir),
-                "--project",
-                PROJECT,
-                "--location",
-                "eu",
-                "--app-id",
-                "app-1",
-                "--service",
-                "service-b",
-                "--service-account",
-                VALID_SA,
-                "--site",
-                "site-stray",
-                "--providers",
-                "password",
-                "--password-emails-file",
-                str(pw_file),
-                "--web-api-key",
-                VALID_API_KEY,
-                "--yes",
-            ]
-        )
-    assert backend_ab.calls == []
-
-    # 2. Failed first attempt on absent service -> clean retry binds created UID -> replacement blocked, original deletes (R2-F4)
-    backend_uid = _FakeCloudBackend(service_exists=False, fail_auth_ui_build=True)
-    monkeypatch.setattr(orch, "_run_cmd", backend_uid.run_cmd)
-    uid_dir = tmp_path / "uid-dir"
-    uid_argv = [
-        "deploy",
-        "--state-dir",
-        str(uid_dir),
-        "--project",
-        PROJECT,
-        "--location",
-        "eu",
-        "--app-id",
-        "app-1",
-        "--service-account",
-        VALID_SA,
-        "--site",
-        "site-uid",
-        "--providers",
-        "password",
-        "--password-emails-file",
-        str(pw_file),
-        "--web-api-key",
-        VALID_API_KEY,
-        "--yes",
-    ]
-    with pytest.raises(gcip_common.GcipCliError, match="simulated auth_ui build failure"):
-        orch.run_cli(uid_argv)
-    assert json.loads((uid_dir / "state.json").read_text(encoding="utf-8"))["ownership"]["service_ownership"] == "absent_initially"
-    backend_uid.fail_auth_ui_build = False
-    assert orch.run_cli(uid_argv) == 0
-    uid_doc = json.loads((uid_dir / "state.json").read_text(encoding="utf-8"))
-    assert uid_doc["ownership"]["service_ownership"] == "created"
-    assert uid_doc["ownership"]["service_uid"] == "svc-uid-created-777"
-
-    backend_uid.service_uid = "svc-uid-replaced-999"
-    with pytest.raises(gcip_common.GcipCliError, match="does not match owned UID"):
-        orch.run_cli(["teardown", "--state-dir", str(uid_dir), "--delete-service", "--yes"])
-    assert backend_uid.service_exists is True
-    backend_uid.service_uid = "svc-uid-created-777"
-    assert orch.run_cli(["teardown", "--state-dir", str(uid_dir), "--delete-service", "--yes"]) == 0
-    assert backend_uid.service_exists is False
-
-    # 3. Initial deploy fails after post-create tenant write (read-back 500) -> teardown reconciles manifest & deletes tenant (R2-F7)
-    backend_rb = _FakeCloudBackend(service_exists=False, fail_tenant_readback_once=True)
-    monkeypatch.setattr(orch, "_run_cmd", backend_rb.run_cmd)
-    rb_dir = tmp_path / "rb-dir"
-    with pytest.raises(gcip_common.GcipCliError, match="READBACK_FAIL"):
-        orch.run_cli(
-            [
-                "deploy",
-                "--state-dir",
-                str(rb_dir),
-                "--project",
-                PROJECT,
-                "--location",
-                "eu",
-                "--app-id",
-                "app-1",
-                "--service-account",
-                VALID_SA,
-                "--site",
-                "site-rb",
-                "--providers",
-                "password",
-                "--password-emails-file",
-                str(pw_file),
-                "--web-api-key",
-                VALID_API_KEY,
-                "--yes",
-            ]
-        )
-    assert len(backend_rb.tenants) == 1
-    assert json.loads((rb_dir / "state.json").read_text(encoding="utf-8"))["ownership"]["tenant_id"] == ""
-    out_rb_td = io.StringIO()
-    assert orch.run_cli(["teardown", "--state-dir", str(rb_dir), "--yes"], stdout_stream=out_rb_td) == 0
-    assert json.loads(out_rb_td.getvalue())["tenant_deleted"] is True
-    assert len(backend_rb.tenants) == 0
-
-    # 4. Two-failure monotonic checkpoint test: partial IAP activation + failed retry at auth_ui MUST NOT demote auth_ui_ready (R2-F5/R3-F2)
-    backend_part = _FakeCloudBackend(service_exists=True, fail_gcip_deploy=True, mutate_iap_on_gcip_fail=True)
-    monkeypatch.setattr(orch, "_run_cmd", backend_part.run_cmd)
-    part_dir = tmp_path / "part-dir"
-    part_argv = [
-        "deploy",
-        "--state-dir",
-        str(part_dir),
-        "--project",
-        PROJECT,
-        "--location",
-        "eu",
-        "--app-id",
-        "app-1",
-        "--service-account",
-        VALID_SA,
-        "--site",
-        "site-part",
-        "--providers",
-        "password",
-        "--password-emails-file",
-        str(pw_file),
-        "--web-api-key",
-        VALID_API_KEY,
-        "--yes",
-    ]
-    with pytest.raises(gcip_common.GcipCliError, match="simulated gcip deploy failure"):
-        orch.run_cli(part_argv)
-    # Second attempt fails at auth_ui build; checkpoint.phase MUST stay auth_ui_ready (never demote to users_ready!)
-    backend_part.fail_auth_ui_build = True
-    with pytest.raises(gcip_common.GcipCliError, match="simulated auth_ui build failure"):
-        orch.run_cli(part_argv)
-    assert json.loads((part_dir / "state.json").read_text(encoding="utf-8"))["checkpoint"]["phase"] == "auth_ui_ready"
-    backend_part.calls.clear()
-    with pytest.raises(gcip_common.GcipCliError, match="Ambiguous partial cutover"):
-        orch.run_cli(
-            ["teardown", "--state-dir", str(part_dir), "--restore-iam-member", "user:owner@example.com", "--yes"]
-        )
-    assert not any("clear-iap-gcip" in c["cmd"] for c in backend_part.calls)
-    assert len(backend_part.tenants) == 1
-    assert "site-part" in backend_part.sites
-
-    # Service appearing mid-initial-build aborts immediately before deploy_cloud_run.sh runs (R3-F1)
-    backend_race = _FakeCloudBackend(service_exists=False, appear_service_during_auth_ui=True)
-    monkeypatch.setattr(orch, "_run_cmd", backend_race.run_cmd)
-    race_dir = tmp_path / "race-dir"
-    with pytest.raises(gcip_common.GcipCliError, match="appeared unexpectedly"):
-        orch.run_cli(
-            [
-                "deploy",
-                "--state-dir",
-                str(race_dir),
-                "--project",
-                PROJECT,
-                "--location",
-                "eu",
-                "--app-id",
-                "app-1",
-                "--service-account",
-                VALID_SA,
-                "--site",
-                "site-race",
-                "--providers",
-                "password",
-                "--password-emails-file",
-                str(pw_file),
-                "--web-api-key",
-                VALID_API_KEY,
-                "--yes",
-            ]
-        )
-    assert not any(c["cmd"][0].endswith("deploy_cloud_run.sh") for c in backend_race.calls)
-    # Pre-cutover teardown cleans up tenant/domains/site while retaining the unexpected service (R4-F1)
-    out_race_td = io.StringIO()
-    assert orch.run_cli(["teardown", "--state-dir", str(race_dir), "--yes"], stdout_stream=out_race_td) == 0
-    assert json.loads(out_race_td.getvalue())["status"] == "complete"
-    assert backend_race.service_exists is True
-    assert len(backend_race.tenants) == 0
-    assert "site-race" not in backend_race.sites
-
-    # Clean post-auth_ui deploy failure where neither IAP nor Cloud Run revision changed tears down safely as pre_cutover
-    backend_clean_fail = _FakeCloudBackend(
-        service_exists=True, fail_gcip_deploy=True, mutate_iap_on_gcip_fail=False
-    )
-    monkeypatch.setattr(orch, "_run_cmd", backend_clean_fail.run_cmd)
-    cf_dir = tmp_path / "clean-fail-dir"
-    with pytest.raises(gcip_common.GcipCliError, match="simulated gcip deploy failure"):
-        orch.run_cli(
-            [
-                "deploy",
-                "--state-dir",
-                str(cf_dir),
-                "--project",
-                PROJECT,
-                "--location",
-                "eu",
-                "--app-id",
-                "app-1",
-                "--service-account",
-                VALID_SA,
-                "--site",
-                "site-cf",
-                "--providers",
-                "password",
-                "--password-emails-file",
-                str(pw_file),
-                "--web-api-key",
-                VALID_API_KEY,
-                "--yes",
-            ]
-        )
-    out_cf = io.StringIO()
-    assert orch.run_cli(["teardown", "--state-dir", str(cf_dir), "--yes"], stdout_stream=out_cf) == 0
-    assert json.loads(out_cf.getvalue())["status"] == "complete"
-    assert backend_clean_fail.service_exists is True
-
-    # 5. Real OAuth stdin failure redacts secret from error and never persists secret to state.json (R2-F10)
-    backend_idp = _FakeCloudBackend(service_exists=False, fail_google_idp=True)
-    monkeypatch.setattr(orch, "_run_cmd", backend_idp.run_cmd)
-    idp_dir = tmp_path / "idp-fail"
-    raw_secret = "GOCSPX-ultra-secret-oauth-99999"
-    with pytest.raises(gcip_common.GcipCliError) as exc_info:
-        orch.run_cli(
-            [
-                "deploy",
-                "--state-dir",
-                str(idp_dir),
-                "--project",
-                PROJECT,
-                "--location",
-                "eu",
-                "--app-id",
-                "app-1",
-                "--service-account",
-                VALID_SA,
-                "--site",
-                "site-idp",
-                "--providers",
-                "password,google.com",
-                "--oauth-client-id",
-                VALID_OAUTH_CLIENT,
-                "--oauth-secret-stdin",
-                "--password-emails-file",
-                str(pw_file),
-                "--web-api-key",
-                VALID_API_KEY,
-                "--yes",
-            ],
-            stdin_stream=io.StringIO(raw_secret),
-        )
-    assert raw_secret not in str(exc_info.value)
-    assert raw_secret not in (idp_dir / "state.json").read_text(encoding="utf-8")
-
-
-def test_ingress_live_iam_drift_missing_prereqs_and_validation_guards(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """R2-F6/F8/F10: Ingress gate, live IAM drift, missing jq/node_modules, interactive add-users, validation."""
-    pw_file = _write_0600(tmp_path / "pw.txt", "ext@external.example\n")
-
-    # Missing jq rejected before any cloud writes
-    monkeypatch.setattr(orch.shutil, "which", lambda name: None if name == "jq" else f"/usr/bin/{name}")
-    with pytest.raises(gcip_common.GcipCliError, match="jq"):
-        orch.run_cli(["deploy", "--state-dir", str(tmp_path / "no-jq"), "--yes"])
-
-    # Missing cloudbank/auth_ui/node_modules/.bin/{tsc,vite} rejected before any cloud writes (even if node_modules/ exists)
-    monkeypatch.setattr(orch.shutil, "which", lambda name: f"/usr/bin/{name}")
-    fake_auth_ui = tmp_path / "partial-auth-ui"
-    (fake_auth_ui / "node_modules").mkdir(parents=True)
-    monkeypatch.setattr(orch, "AUTH_UI_DIR", fake_auth_ui)
-    with pytest.raises(gcip_common.GcipCliError, match="npm ci"):
-        orch.run_cli(["deploy", "--state-dir", str(tmp_path / "no-nm"), "--yes"])
-
-    monkeypatch.setattr(orch, "_require_auth_ui_installed", lambda: None)
-
-    # Restrictive org ingress policy blocks before any state write
-    backend_ing = _FakeCloudBackend(
-        service_exists=False,
-        ingress_policy={"listPolicy": {"allowedValues": ["internal", "internal-and-cloud-load-balancing"]}},
-    )
-    monkeypatch.setattr(orch, "_run_cmd", backend_ing.run_cmd)
-    ing_dir = tmp_path / "ing-fail"
-    with pytest.raises(gcip_common.GcipCliError, match="allowedIngress"):
-        orch.run_cli(
-            [
-                "deploy",
-                "--state-dir",
-                str(ing_dir),
-                "--project",
-                PROJECT,
-                "--location",
-                "eu",
-                "--app-id",
-                "app-1",
-                "--service-account",
-                VALID_SA,
-                "--site",
-                "site-ing",
-                "--providers",
-                "password",
-                "--password-emails-file",
-                str(pw_file),
-                "--web-api-key",
-                VALID_API_KEY,
-                "--yes",
-            ]
-        )
-    assert not (ing_dir / "state.json").exists()
-
-    # Unexpected service appearance before first write fails closed (R2-F4)
-    backend_app = _FakeCloudBackend(service_exists=False, fail_auth_ui_build=True)
-    monkeypatch.setattr(orch, "_run_cmd", backend_app.run_cmd)
-    app_dir = tmp_path / "app-dir"
-    with pytest.raises(gcip_common.GcipCliError, match="simulated auth_ui build failure"):
-        orch.run_cli(
-            [
-                "deploy",
-                "--state-dir",
-                str(app_dir),
-                "--project",
-                PROJECT,
-                "--location",
-                "eu",
-                "--app-id",
-                "app-1",
-                "--service-account",
-                VALID_SA,
-                "--site",
-                "site-app",
-                "--providers",
-                "password",
-                "--password-emails-file",
-                str(pw_file),
-                "--web-api-key",
-                VALID_API_KEY,
-                "--yes",
-            ]
-        )
-    backend_app.fail_auth_ui_build = False
-    backend_app.service_exists = True
-    with pytest.raises(gcip_common.GcipCliError, match="appeared unexpectedly"):
-        orch.run_cli(
-            [
-                "deploy",
-                "--state-dir",
-                str(app_dir),
-                "--project",
-                PROJECT,
-                "--location",
-                "eu",
-                "--app-id",
-                "app-1",
-                "--service-account",
-                VALID_SA,
-                "--site",
-                "site-app",
-                "--providers",
-                "password",
-                "--password-emails-file",
-                str(pw_file),
-                "--web-api-key",
-                VALID_API_KEY,
-                "--yes",
-            ]
-        )
-
-    # Interactive add-users prompts for new delta even with existing roster and stops on empty input
-    backend_live = _FakeCloudBackend(service_exists=True)
-    monkeypatch.setattr(orch, "_run_cmd", backend_live.run_cmd)
-    live_dir = tmp_path / "live-dir"
-    assert (
-        orch.run_cli(
-            [
-                "deploy",
-                "--state-dir",
-                str(live_dir),
-                "--project",
-                PROJECT,
-                "--location",
-                "eu",
-                "--app-id",
-                "app-1",
-                "--service-account",
-                VALID_SA,
-                "--site",
-                "site-live",
-                "--providers",
-                "password",
-                "--password-emails-file",
-                str(pw_file),
-                "--web-api-key",
-                VALID_API_KEY,
-                "--yes",
-            ]
-        )
-        == 0
-    )
-    backend_live.calls.clear()
-    with pytest.raises(gcip_common.GcipCliError, match="No new reviewer emails"):
-        orch.run_cli(["add-users", "--state-dir", str(live_dir)], stdin_stream=_FakeTtyStringIO("\n"))
-    assert backend_live.calls == []
-
-    # Live IAM drift caught on redeploy despite clean backup
-    backend_live.live_run_invokers = ["allUsers"]
-    with pytest.raises(gcip_common.GcipCliError, match="allUsers"):
-        orch.run_cli(["deploy", "--state-dir", str(live_dir), "--yes"])
-
-    # Shared validation parity with deploy_cloud_run.sh
-    with pytest.raises(gcip_common.GcipCliError, match="gserviceaccount.com"):
-        orch.run_cli(
-            [
-                "deploy",
-                "--state-dir",
-                str(tmp_path / "bad-sa"),
-                "--project",
-                PROJECT,
-                "--location",
-                "eu",
-                "--app-id",
-                "app-1",
-                "--service-account",
-                "alice@example.com",
-                "--site",
-                "site-ok",
-                "--providers",
-                "password",
-                "--password-emails-file",
-                str(pw_file),
-                "--web-api-key",
-                VALID_API_KEY,
-                "--yes",
-            ]
-        )
-    with pytest.raises(gcip_common.GcipCliError, match="distinct secrets"):
-        orch.run_cli(
-            [
-                "deploy",
-                "--state-dir",
-                str(tmp_path / "dup-maps"),
-                "--project",
-                PROJECT,
-                "--location",
-                "eu",
-                "--app-id",
-                "app-1",
-                "--service-account",
-                VALID_SA,
-                "--site",
-                "site-ok",
-                "--providers",
-                "password",
-                "--password-emails-file",
-                str(pw_file),
-                "--maps-static-api-key-secret",
-                "same-secret",
-                "--maps-static-signing-secret",
-                "same-secret",
-                "--web-api-key",
-                VALID_API_KEY,
-                "--yes",
-            ]
-        )
-    with pytest.raises(gcip_common.GcipCliError, match="strictly exceed --max-sessions"):
-        orch.run_cli(
-            [
-                "deploy",
-                "--state-dir",
-                str(tmp_path / "bad-conc"),
-                "--project",
-                PROJECT,
-                "--location",
-                "eu",
-                "--app-id",
-                "app-1",
-                "--service-account",
-                VALID_SA,
-                "--site",
-                "site-ok",
-                "--providers",
-                "password",
-                "--password-emails-file",
-                str(pw_file),
-                "--concurrency",
-                "10",
-                "--max-sessions",
-                "10",
-                "--web-api-key",
-                VALID_API_KEY,
-                "--yes",
-            ]
-        )
-    with pytest.raises(gcip_common.GcipCliError, match="Refusing forbidden CLI flag"):
-        orch.run_cli(["deploy", "--state-dir", str(tmp_path / "f"), "--email", "a@b.com"])
-
-    # Invalid --tenant-id on a fresh state directory fails BEFORE state write or cloud calls (R3-F5)
-    fresh_bad_tid = tmp_path / "fresh-bad-tid"
-    backend_live.calls.clear()
-    with pytest.raises(gcip_common.GcipCliError, match="Invalid"):
-        orch.run_cli(
-            [
-                "deploy",
-                "--state-dir",
-                str(fresh_bad_tid),
-                "--project",
-                PROJECT,
-                "--location",
-                "eu",
-                "--app-id",
-                "app-1",
-                "--service-account",
-                VALID_SA,
-                "--site",
-                "site-ok",
-                "--tenant-id",
-                "bad/tenant!",
-                "--providers",
-                "password",
-                "--password-emails-file",
-                str(pw_file),
-                "--web-api-key",
-                VALID_API_KEY,
-                "--yes",
-            ]
-        )
-    assert not (fresh_bad_tid / "state.json").exists()
-    assert backend_live.calls == []
-
-    assert stat.S_IMODE(os.lstat(live_dir / "state.json").st_mode) == 0o600
-
-
-def test_hosting_adoption_historical_google_redirect_adopted_tenant_and_corepack(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """R2-F4/F8: Hosting adoption guard, deferred redirect confirmation, live domain absence, adopted tenant, corepack."""
-    pw_file = _write_0600(tmp_path / "pw.txt", "reviewer@external.example\n")
-    monkeypatch.setattr(orch, "_require_auth_ui_installed", lambda: None)
-    monkeypatch.setattr(
-        orch.shutil,
-        "which",
-        lambda name: (
-            "/usr/bin/corepack"
-            if name == "corepack"
-            else (f"/usr/bin/{name}" if name in ("gcloud", "uv", "jq") else None)
-        ),
-    )
-
-    # 1. Preexisting Hosting site refused without --adopt-existing-site; retained when adopted; adopted tenant retained
-    backend_pre = _FakeCloudBackend(
-        service_exists=False,
-        initial_sites=["existing-site"],
-        preexisting_tenants={
-            "adopted-tid": {
-                "name": f"projects/{PROJECT}/tenants/adopted-tid",
-                "displayName": "shared-team-tenant",
-            }
-        },
-    )
-    backend_pre.accounts["adopted-tid"]["uid-pre"] = {
-        "localId": "uid-pre",
-        "email": "existing-team-user@example.com",
-        "emailVerified": True,
+        "etag": "BwPre01=",
     }
-    monkeypatch.setattr(orch, "_run_cmd", backend_pre.run_cmd)
-    pre_state = tmp_path / "pre-state"
-    with pytest.raises(gcip_common.GcipCliError, match="--adopt-existing-site"):
-        orch.run_cli(
-            [
-                "deploy",
-                "--state-dir",
-                str(pre_state),
-                "--project",
-                PROJECT,
-                "--location",
-                "eu",
-                "--app-id",
-                "app-1",
-                "--service-account",
-                VALID_SA,
-                "--site",
-                "existing-site",
-                "--tenant-id",
-                "adopted-tid",
-                "--providers",
-                "password",
-                "--password-emails-file",
-                str(pw_file),
-                "--web-api-key",
-                VALID_API_KEY,
-                "--yes",
-            ]
-        )
+    stack.set_cloud_state(service_exists=True, iap_iam_policy=baseline_policy)
 
-    assert (
-        orch.run_cli(
-            [
-                "deploy",
-                "--state-dir",
-                str(pre_state),
-                "--project",
-                PROJECT,
-                "--location",
-                "eu",
-                "--app-id",
-                "app-1",
-                "--service-account",
-                VALID_SA,
-                "--site",
-                "existing-site",
-                "--adopt-existing-site",
-                "--tenant-id",
-                "adopted-tid",
-                "--providers",
-                "password",
-                "--password-emails-file",
-                str(pw_file),
-                "--web-api-key",
-                VALID_API_KEY,
-                "--yes",
-            ]
-        )
-        == 0
-    )
-    assert any(c["cmd"][:3] == ["corepack", "npm", "run"] for c in backend_pre.calls)
-    out_td = io.StringIO()
-    assert (
-        orch.run_cli(
-            ["teardown", "--state-dir", str(pre_state), "--delete-service", "--yes"],
-            stdout_stream=out_td,
-        )
-        == 0
-    )
-    td_res = json.loads(out_td.getvalue())
-    assert td_res["tenant_deleted"] is False
-    assert td_res["hosting_site_deleted"] is False
-    assert "existing-site" in backend_pre.sites
-    assert "uid-pre" in backend_pre.accounts["adopted-tid"]
+    state_dir = tmp_path / "state"
+    pw_file = _write_0600(tmp_path / "pw.txt", ["alice@example.com"])
+    goog_file = _write_0600(tmp_path / "goog.txt", ["bob@gmail.com"])
+    stack.run(_base_deploy_args(state_dir, pw_file, goog_file))
 
-    # 2. Created site with historical Google config -> retained pending -> deferred redirect confirm completes
-    backend_hist = _FakeCloudBackend(service_exists=False)
-    monkeypatch.setattr(orch, "_run_cmd", backend_hist.run_cmd)
-    hist_state = tmp_path / "hist-state"
-    assert (
-        orch.run_cli(
+    assert (state_dir / "iap-iam-backup.gcip-state.json").is_file()
+    saved_state = json.loads((state_dir / "deployment.gcip-state.json").read_text(encoding="utf-8"))
+    assert saved_state["service_ownership"] == "preexisting"
+
+    # Refuses --delete-service on preexisting service BEFORE clearing IAP (F14)
+    with pytest.raises(gcip_common.GcipCliError, match="Refusing --delete-service on preexisting"):
+        stack.run(["teardown", "--state-dir", str(state_dir), "--delete-service", "--yes"])
+    assert stack.iap_settings["accessSettings"]["gcipSettings"]["tenantIds"] == ["cloudbank-t01"]
+
+    # Refuses absent, conditional-only, domain, and public principals BEFORE clearing IAP (F13)
+    for bad_member, pattern in (
+        ("user:contractor@example.com", "unconditional roles/iap.httpsResourceAccessor"),
+        ("user:stranger@example.com", "unconditional roles/iap.httpsResourceAccessor"),
+        ("domain:example.com", "single user:, group:, or serviceAccount:"),
+        ("allUsers", "Public or placeholder IAP principal"),
+    ):
+        with pytest.raises(gcip_common.GcipCliError, match=pattern):
+            stack.run(["teardown", "--state-dir", str(state_dir), "--restore-iam-member", bad_member, "--yes"])
+        assert stack.iap_settings["accessSettings"]["gcipSettings"]["tenantIds"] == ["cloudbank-t01"]
+
+    # Valid unconditional principal restores exact baseline policy and rolls back to IAM mode (F13)
+    td = stack.run(
+        ["teardown", "--state-dir", str(state_dir), "--restore-iam-member", "user:owner@example.com", "--yes"]
+    )
+    assert td["service_deleted"] is False
+    assert td["tenant_deleted"] is True
+    assert td["hosting_site_deleted"] is False
+    assert stack.read_cloud_state()["service_exists"] is True
+    assert stack.latest_env_yaml()["PROXY_IAP_AUTH_MODE"] == "iam"
+
+    # Final release-hosting NEVER deletes the restored Cloud Run service or touches tenants (F10)
+    calls_before_rel = len(stack.cmd_calls())
+    rel = stack.run(["release-hosting", "--state-dir", str(state_dir), "--confirm-oauth-redirect-removed", "--yes"])
+    assert rel["hosting_site_deleted"] is True
+    assert stack.read_cloud_state()["service_exists"] is True
+    new_cmds = stack.cmd_calls()[calls_before_rel:]
+    assert not any(c[:4] == ["gcloud", "run", "services", "delete"] for c in new_cmds)
+    assert any("hosting:sites:delete" in c for c in new_cmds)
+
+
+def test_iam_rollback_missing_backup_and_post_restore_drift_abort_before_tenant_delete(
+    tmp_path: Path,
+) -> None:
+    """Verify missing iap-iam-backup.json aborts before IAP clear and post-restore IAM drift aborts before tenant deletion (F13)."""
+    stack = _FakeCloudStack(tmp_path)
+    stack.set_cloud_state(
+        service_exists=True,
+        iap_iam_policy={"bindings": [{"role": "roles/iap.httpsResourceAccessor", "members": ["user:owner@example.com"]}]},
+    )
+    state_dir = tmp_path / "state"
+    pw_file = _write_0600(tmp_path / "pw.txt", ["alice@example.com"])
+    goog_file = _write_0600(tmp_path / "goog.txt", ["bob@gmail.com"])
+    stack.run(_base_deploy_args(state_dir, pw_file, goog_file))
+
+    # 1. Missing backup refuses BEFORE clearing live IAP
+    backup = state_dir / "iap-iam-backup.gcip-state.json"
+    backup_bytes = backup.read_text(encoding="utf-8")
+    backup.unlink()
+    with pytest.raises(gcip_common.GcipCliError, match="Missing pre-cutover"):
+        stack.run(["teardown", "--state-dir", str(state_dir), "--restore-iam-member", "user:owner@example.com", "--yes"])
+    assert stack.iap_settings["accessSettings"]["gcipSettings"]["tenantIds"] == ["cloudbank-t01"]
+
+    # 2. Restored backup present, but live IAM policy drifts after rollback -> aborts BEFORE deleting tenant/users
+    backup.write_text(backup_bytes, encoding="utf-8")
+    backup.chmod(0o600)
+    stack.set_cloud_state(drift_iap_iam_after_binding=True)
+    with pytest.raises(gcip_common.GcipCliError, match="drifted from reviewed baseline"):
+        stack.run(["teardown", "--state-dir", str(state_dir), "--restore-iam-member", "user:owner@example.com", "--yes"])
+    assert "cloudbank-t01" in stack.tenants
+    assert len(stack.accounts["cloudbank-t01"]) == 2
+
+
+def test_adopt_existing_site_ownership_verified_before_gcip_writes(tmp_path: Path) -> None:
+    """Verify --adopt-existing-site rejects missing and foreign-project sites with zero GCIP mutations (F8)."""
+    stack = _FakeCloudStack(tmp_path)
+    pw_file = _write_0600(tmp_path / "pw.txt", ["alice@example.com"])
+    goog_file = _write_0600(tmp_path / "goog.txt", ["bob@gmail.com"])
+
+    # Missing site
+    with pytest.raises(gcip_common.GcipCliError, match="not found in project"):
+        stack.run([*_base_deploy_args(tmp_path / "s1", pw_file, goog_file), "--adopt-existing-site"])
+    assert stack.rest_mutations == []
+    assert stack.tenants == {}
+
+    # Foreign-project site with matching site ID
+    stack.set_cloud_state(hosting_sites=["projects/other-foreign-proj/sites/cloudbank-auth"])
+    with pytest.raises(gcip_common.GcipCliError, match="not found in project"):
+        stack.run([*_base_deploy_args(tmp_path / "s2", pw_file, goog_file), "--adopt-existing-site"])
+    assert stack.rest_mutations == []
+    assert stack.tenants == {}
+
+    # Owned same-project site succeeds and is retained on teardown & refused on release-hosting
+    stack.set_cloud_state(hosting_sites=[f"projects/{PROJECT}/sites/cloudbank-auth"])
+    state_dir = tmp_path / "s3"
+    stack.run([*_base_deploy_args(state_dir, pw_file, goog_file), "--adopt-existing-site"])
+    td = stack.run(["teardown", "--state-dir", str(state_dir), "--delete-service", "--confirm-oauth-redirect-removed", "--yes"])
+    assert td["hosting_site_deleted"] is False
+    assert f"projects/{PROJECT}/sites/cloudbank-auth" in stack.read_cloud_state()["hosting_sites"]
+    with pytest.raises(gcip_common.GcipCliError, match="adopted/reused Hosting site"):
+        stack.run(["release-hosting", "--state-dir", str(state_dir), "--confirm-oauth-redirect-removed", "--yes"])
+
+
+def test_preflight_refusals_and_secret_distinctness_cause_zero_cloud_writes(tmp_path: Path) -> None:
+    """Verify F9 secret distinctness and F15 preflight/provider-alignment checks fail before any writes."""
+    stack = _FakeCloudStack(tmp_path)
+    pw_file = _write_0600(tmp_path / "pw.txt", ["alice@example.com"])
+    goog_file = _write_0600(tmp_path / "goog.txt", ["bob@gmail.com"])
+
+    refusal_cases: list[tuple[list[str], str]] = [
+        # F9: OAuth secret reused as Maps key or signing secret
+        (
+            [*_base_deploy_args(tmp_path / "r1", pw_file, goog_file), "--maps-static-api-key-secret", "oauth-web-secret"],
+            "must be distinct secrets",
+        ),
+        (
             [
-                "deploy",
-                "--state-dir",
-                str(hist_state),
-                "--project",
-                PROJECT,
-                "--location",
-                "eu",
-                "--app-id",
-                "app-1",
-                "--service-account",
-                VALID_SA,
-                "--site",
-                "created-site",
-                "--providers",
-                "password,google.com",
-                "--oauth-client-id",
-                VALID_OAUTH_CLIENT,
-                "--oauth-secret-name",
+                *_base_deploy_args(tmp_path / "r2", pw_file, goog_file),
+                "--maps-static-api-key-secret",
+                "maps-key",
+                "--maps-static-signing-secret",
                 "oauth-web-secret",
-                "--password-emails-file",
-                str(pw_file),
-                "--web-api-key",
-                VALID_API_KEY,
-                "--yes",
+            ],
+            "must be distinct secrets",
+        ),
+        # F15: placeholder app-id, invalid cxas-role, non-HTTPS extra-hosts, short/synthetic API key
+        (
+            [
+                "deploy", "--state-dir", str(tmp_path / "r3"), "--project", PROJECT, "--location", "eu",
+                "--app-id", "<your-app-id>", "--service-account", VALID_SA, "--site", "cloudbank-auth",
+                "--providers", "password", "--password-emails-file", str(pw_file), "--web-api-key", VALID_API_KEY, "--yes",
+            ],
+            "Set real gcp_project_id",
+        ),
+        (
+            [*_base_deploy_args(tmp_path / "r4", pw_file, goog_file), "--cxas-role", "not-a-role"],
+            "Invalid --cxas-role",
+        ),
+        (
+            [*_base_deploy_args(tmp_path / "r5", pw_file, goog_file), "--extra-hosts", "http://bad.example.com"],
+            "Non-HTTPS",
+        ),
+        (
+            [
+                "deploy", "--state-dir", str(tmp_path / "r6"), "--project", PROJECT, "--location", "eu",
+                "--app-id", APP_ID, "--service-account", VALID_SA, "--site", "cloudbank-auth",
+                "--providers", "password", "--password-emails-file", str(pw_file), "--web-api-key", "short12345", "--yes",
+            ],
+            "20-128 URL-safe characters",
+        ),
+        # F15: strict provider/email-file alignment
+        (
+            [
+                "deploy", "--state-dir", str(tmp_path / "r7"), "--project", PROJECT, "--location", "eu",
+                "--app-id", APP_ID, "--service-account", VALID_SA, "--site", "cloudbank-auth",
+                "--providers", "password", "--password-emails-file", str(pw_file),
+                "--google-emails-file", str(goog_file), "--web-api-key", VALID_API_KEY, "--yes",
+            ],
+            "Refusing --google-emails-file when 'google.com' provider is disabled",
+        ),
+        (
+            [
+                "deploy", "--state-dir", str(tmp_path / "r8"), "--project", PROJECT, "--location", "eu",
+                "--app-id", APP_ID, "--service-account", VALID_SA, "--site", "cloudbank-auth",
+                "--providers", "google.com", "--oauth-client-id", VALID_OAUTH_CLIENT,
+                "--oauth-secret-name", "oauth-web-secret", "--password-emails-file", str(pw_file),
+                "--google-emails-file", str(goog_file), "--web-api-key", VALID_API_KEY, "--yes",
+            ],
+            "Refusing --password-emails-file when 'password' provider is disabled",
+        ),
+        # F11: explicit blank deny file fails closed
+        (
+            [*_base_deploy_args(tmp_path / "r9", pw_file, goog_file), "--iap-denied-emails-file", ""],
+            "must not be blank",
+        ),
+        # Site == project refused
+        (
+            [
+                "deploy", "--state-dir", str(tmp_path / "r10"), "--project", PROJECT, "--location", "eu",
+                "--app-id", APP_ID, "--service-account", VALID_SA, "--site", PROJECT,
+                "--providers", "password", "--password-emails-file", str(pw_file), "--web-api-key", VALID_API_KEY, "--yes",
+            ],
+            "dedicated secondary Firebase Hosting site",
+        ),
+        # F29: synthetic CI site and project fail closed BEFORE any cloud writes (matching auth_ui_cli.mjs)
+        (
+            [
+                "deploy", "--state-dir", str(tmp_path / "r11"), "--project", PROJECT, "--location", "eu",
+                "--app-id", APP_ID, "--service-account", VALID_SA, "--site", "cloudbank-auth-ci",
+                "--providers", "password", "--password-emails-file", str(pw_file), "--web-api-key", VALID_API_KEY, "--yes",
+            ],
+            "synthetic CI placeholder",
+        ),
+        (
+            [
+                "deploy", "--state-dir", str(tmp_path / "r12"), "--project", "cloudbank-ci-project", "--location", "eu",
+                "--app-id", APP_ID, "--service-account", VALID_SA, "--site", "cloudbank-auth",
+                "--providers", "password", "--password-emails-file", str(pw_file), "--web-api-key", VALID_API_KEY, "--yes",
+            ],
+            "synthetic CI placeholder",
+        ),
+    ]
+    for argv, expected in refusal_cases:
+        with pytest.raises(gcip_common.GcipCliError, match=expected):
+            stack.run(argv)
+    assert stack.rest_mutations == []
+    assert stack.tenants == {}
+    assert not any("hosting:sites:create" in c or "builds" in c for c in stack.cmd_calls())
+
+    # Public roles/run.invoker (allUsers) on preexisting service aborts BEFORE any site/tenant/user/build mutations (F15)
+    stack.set_cloud_state(
+        service_exists=True,
+        run_iam_policy={"bindings": [{"role": "roles/run.invoker", "members": ["allUsers"]}]},
+    )
+    with pytest.raises(gcip_common.GcipCliError, match="allUsers"):
+        stack.run(_base_deploy_args(tmp_path / "r_pub", pw_file, goog_file))
+    assert stack.rest_mutations == []
+    assert stack.tenants == {}
+    assert not any("hosting:sites:create" in c or "builds" in c for c in stack.cmd_calls())
+
+
+def test_ephemeral_policy_traffic_consent_state_dir_reuse_and_google_retry(tmp_path: Path) -> None:
+    """Verify F12 uncommitted grant isolation, Google retry handling, state-dir reuse guard, and F16 traffic consent."""
+    stack = _FakeCloudStack(tmp_path)
+    state_dir = tmp_path / "state"
+    pw_file = _write_0600(tmp_path / "pw.txt", ["alice@example.com"])
+    goog_file = _write_0600(tmp_path / "goog.txt", ["bob@gmail.com"])
+    stack.run(_base_deploy_args(state_dir, pw_file, goog_file))
+
+    # 0. Interactive cancellation on add-users leaves state untouched and performs zero provisioning (F12)
+    cancelled_file = _write_0600(tmp_path / "cancelled.txt", ["cancelled@example.com"])
+
+    class _FakeTty(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    with pytest.raises(gcip_common.GcipCliError, match="Aborted: adding 1 reviewer"):
+        driver.run_cli(
+            ["add-users", "--state-dir", str(state_dir), "--password-emails-file", str(cancelled_file)],
+            cloudbank_dir=stack.cb_dir,
+            env=stack.env(),
+            stdin_stream=_FakeTty("n\n"),
+            stdout_stream=io.StringIO(),
+            deploy_log_stream=io.StringIO(),
+            rest_client=stack.rest_client(),
+        )
+    assert "cancelled@example.com" not in json.loads((state_dir / "deployment.gcip-state.json").read_text(encoding="utf-8"))["allowed_emails"]
+
+    # 1. Rollout fails on post-deploy stale split without --route-all-traffic AFTER Google user A was pre-provisioned (F12, F16)
+    goog_a = _write_0600(tmp_path / "goog-a.txt", ["goog-a@gmail.com"])
+    stack.set_cloud_state(deploy_causes_split=True)
+    with pytest.raises(gcip_common.GcipCliError, match="--route-all-traffic"):
+        stack.run(["add-users", "--state-dir", str(state_dir), "--google-emails-file", str(goog_a), "--yes"])
+
+    # State record MUST NOT contain failed goog-a@gmail.com!
+    saved = json.loads((state_dir / "deployment.gcip-state.json").read_text(encoding="utf-8"))
+    assert "goog-a@gmail.com" not in saved["allowed_emails"]
+
+    # 2. Unrelated add-users for B succeeds with --route-all-traffic and NEVER leaks failed A (F12)
+    pw_b = _write_0600(tmp_path / "pw-b.txt", ["pw-b@example.com"])
+    stack.run(
+        [
+            "add-users",
+            "--state-dir",
+            str(state_dir),
+            "--password-emails-file",
+            str(pw_b),
+            "--route-all-traffic",
+            "--yes",
+        ]
+    )
+    env_b = stack.latest_env_yaml()
+    assert "pw-b@example.com" in env_b["PROXY_IAP_ALLOWED_EMAILS"]
+    assert "goog-a@gmail.com" not in env_b["PROXY_IAP_ALLOWED_EMAILS"]
+
+    # 3. Retrying add-users for pre-provisioned Google user A succeeds cleanly without collision (F12)
+    stack.run(
+        [
+            "add-users",
+            "--state-dir",
+            str(state_dir),
+            "--google-emails-file",
+            str(goog_a),
+            "--route-all-traffic",
+            "--yes",
+        ]
+    )
+    assert "goog-a@gmail.com" in stack.latest_env_yaml()["PROXY_IAP_ALLOWED_EMAILS"]
+
+    # 4. Colliding a Google add-users against an existing password account STILL fails closed!
+    with pytest.raises(gcip_common.GcipCliError, match="Refusing collision"):
+        stack.run(["add-users", "--state-dir", str(state_dir), "--google-emails-file", str(pw_file), "--yes"])
+
+    # 5. Reusing populated state_dir for any re-deploy fails closed (F12, F19, F20, F21)
+    with pytest.raises(gcip_common.GcipCliError, match="non-empty --state-dir"):
+        stack.run([*_base_deploy_args(state_dir, pw_file, goog_file), "--service", "other-svc"])
+
+    # 6. Pinned traffic on preexisting service blocks teardown --restore-iam-member BEFORE clearing IAP unless --route-all-traffic (F16)
+    stack2 = _FakeCloudStack(tmp_path / "t2")
+    stack2.set_cloud_state(
+        service_exists=True,
+        iap_iam_policy={"bindings": [{"role": "roles/iap.httpsResourceAccessor", "members": ["user:owner@example.com"]}]},
+    )
+    s2_dir = tmp_path / "t2_state"
+    stack2.run(_base_deploy_args(s2_dir, pw_file, goog_file))
+    stack2.set_cloud_state(
+        pinned_split=True,
+        spec_traffic=[{"revisionName": "cloudbank-00000", "percent": 100}],
+        traffic=[{"revisionName": "cloudbank-00000", "percent": 100}],
+    )
+    with pytest.raises(gcip_common.GcipCliError, match="--route-all-traffic"):
+        stack2.run(["teardown", "--state-dir", str(s2_dir), "--restore-iam-member", "user:owner@example.com", "--yes"])
+    # Live IAP was NOT cleared when traffic consent was missing!
+    assert stack2.iap_settings["accessSettings"]["gcipSettings"]["tenantIds"] == ["cloudbank-t01"]
+    td_ok = stack2.run(
+        [
+            "teardown",
+            "--state-dir",
+            str(s2_dir),
+            "--restore-iam-member",
+            "user:owner@example.com",
+            "--route-all-traffic",
+            "--yes",
+        ]
+    )
+    assert td_ok["status"] == "completed"
+
+
+def test_teardown_schema_manifest_project_number_and_live_iap_mismatch_guards(tmp_path: Path) -> None:
+    """Verify F14 strict state schema validation, manifest binding, project number, and live IAP target checks."""
+    stack = _FakeCloudStack(tmp_path)
+    state_dir = tmp_path / "state"
+    pw_file = _write_0600(tmp_path / "pw.txt", ["alice@example.com"])
+    goog_file = _write_0600(tmp_path / "goog.txt", ["bob@gmail.com"])
+    stack.run(_base_deploy_args(state_dir, pw_file, goog_file))
+
+    state_path = state_dir / "deployment.gcip-state.json"
+    orig_state = json.loads(state_path.read_text(encoding="utf-8"))
+    manifest_path = state_dir / "gcip-manifest.gcip-state.json"
+    orig_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    # 1. Malformed / missing required fields in deployment.gcip-state.json fail closed (F11, F14)
+    bad_state = dict(orig_state)
+    del bad_state["denied_emails"]
+    state_path.write_text(json.dumps(bad_state), encoding="utf-8")
+    with pytest.raises(gcip_common.GcipCliError, match="denied_emails"):
+        stack.run(["add-users", "--state-dir", str(state_dir), "--password-emails-file", str(pw_file), "--yes"])
+    state_path.write_text(json.dumps(orig_state), encoding="utf-8")
+
+    # 2. Mismatched tenant_id in manifest aborts BEFORE clearing IAP, deleting service, OR removing domains (F14)
+    bad_manifest = {**orig_manifest, "tenant_id": "other-tenant-99"}
+    manifest_path.write_text(json.dumps(bad_manifest), encoding="utf-8")
+    with pytest.raises(gcip_common.GcipCliError, match="does not match deployment state"):
+        stack.run(["teardown", "--state-dir", str(state_dir), "--delete-service", "--yes"])
+    assert stack.iap_settings["accessSettings"]["gcipSettings"]["tenantIds"] == ["cloudbank-t01"]
+    assert stack.read_cloud_state()["service_exists"] is True
+    assert "cloudbank-auth.web.app" in stack.config["authorizedDomains"]
+    manifest_path.write_text(json.dumps(orig_manifest), encoding="utf-8")
+
+    # 3. Live project number mismatch aborts BEFORE any mutations (F14)
+    stack.set_cloud_state(project_number="999999999999")
+    with pytest.raises(gcip_common.GcipCliError, match="Live project number"):
+        stack.run(["teardown", "--state-dir", str(state_dir), "--delete-service", "--yes"])
+    assert stack.read_cloud_state()["service_exists"] is True
+    stack.set_cloud_state(project_number=PROJECT_NUMBER)
+
+    # 4. Live IAP gcipSettings pointing at a DIFFERENT tenant aborts BEFORE clearing IAP or deleting service (F14)
+    stack.iap_settings["accessSettings"]["gcipSettings"]["tenantIds"] = ["different-tenant-77"]
+    with pytest.raises(gcip_common.GcipCliError, match="does not match this state directory"):
+        stack.run(["teardown", "--state-dir", str(state_dir), "--delete-service", "--yes"])
+    assert stack.iap_settings["accessSettings"]["gcipSettings"]["tenantIds"] == ["different-tenant-77"]
+    assert stack.read_cloud_state()["service_exists"] is True
+
+    # 5. Forbidden CLI flags never echo secrets and state dir inside cloudbank/ is refused
+    secret = "private.user@example.com"
+    with pytest.raises(gcip_common.GcipCliError) as exc_flag:
+        driver.run_cli(["deploy", f"--email={secret}"])
+    assert secret not in str(exc_flag.value)
+    with pytest.raises(gcip_common.GcipCliError, match="inside Cloud Run build context"):
+        driver._ensure_state_dir(str(CLOUDBANK_ROOT / "bad-state"))
+
+
+def test_clean_state_dir_guards_google_retry_edge_cases_and_hosting_delete_recovery(
+    tmp_path: Path,
+) -> None:
+    """Verify F19/F20/F21 clean state-dir enforcement, F22 strict Google retry checks, and F23 Hosting delete recovery."""
+    stack = _FakeCloudStack(tmp_path)
+    state_dir = tmp_path / "state_active"
+    pw_file = _write_0600(tmp_path / "pw.txt", ["alice@example.com"])
+    goog_file = _write_0600(tmp_path / "goog.txt", ["bob@gmail.com"])
+    stack.run([*_base_deploy_args(state_dir, pw_file, goog_file), "--iap-allowed-domains", "example.org"])
+
+    # F20: revoke without --disable-accounts -> repeating deploy on same state_dir is refused (denies stay intact!)
+    rev_file = _write_0600(tmp_path / "rev.txt", ["alice@example.com"])
+    stack.run(["revoke-users", "--state-dir", str(state_dir), "--emails-file", str(rev_file), "--yes"])
+    calls_before = len(stack.cmd_calls())
+    with pytest.raises(gcip_common.GcipCliError, match="non-empty --state-dir"):
+        stack.run([*_base_deploy_args(state_dir, pw_file, goog_file), "--iap-allowed-domains", "example.org"])
+    # F19: Google -> password-only downgrade redeploy on same state_dir is also refused!
+    with pytest.raises(gcip_common.GcipCliError, match="non-empty --state-dir"):
+        stack.run(
+            [
+                "deploy", "--state-dir", str(state_dir), "--project", PROJECT, "--location", "eu",
+                "--app-id", APP_ID, "--service-account", VALID_SA, "--site", "cloudbank-auth",
+                "--providers", "password", "--password-emails-file", str(pw_file),
+                "--web-api-key", VALID_API_KEY, "--yes",
             ]
         )
-        == 0
-    )
-    # Redeploy password-only -> google_idp_ever_configured stays True
-    assert orch.run_cli(["deploy", "--state-dir", str(hist_state), "--providers", "password", "--yes"]) == 0
+    assert len(stack.cmd_calls()) == calls_before
+    assert "alice@example.com" in json.loads((state_dir / "deployment.gcip-state.json").read_text(encoding="utf-8"))["denied_emails"]
 
-    out_ret = io.StringIO()
-    assert (
-        orch.run_cli(
-            ["teardown", "--state-dir", str(hist_state), "--delete-service", "--yes"],
-            stdout_stream=out_ret,
-        )
-        == 0
-    )
-    assert json.loads(out_ret.getvalue())["status"] == "hosting_retained_pending"
-    assert "created-site" in backend_hist.sites
+    # F21: leftover manifest or IAM backup from an incomplete run refuses deploy with zero writes
+    for leftover_name in ("gcip-manifest.gcip-state.json", "iap-iam-backup.gcip-state.json"):
+        stale_dir = tmp_path / f"stale_{leftover_name}"
+        stale_dir.mkdir(mode=0o700)
+        stale_dir.chmod(0o700)
+        _write_0600(stale_dir / leftover_name, ["{}"])
+        with pytest.raises(gcip_common.GcipCliError, match="non-empty --state-dir"):
+            stack.run(_base_deploy_args(stale_dir, pw_file, goog_file))
+    assert len(stack.cmd_calls()) == calls_before
 
-    # Live domain still present blocks deletion even with --confirm-oauth-redirect-removed
-    backend_hist.config["authorizedDomains"].append("created-site.web.app")
-    out_still = io.StringIO()
-    assert (
-        orch.run_cli(
-            [
-                "teardown",
-                "--state-dir",
-                str(hist_state),
-                "--delete-service",
-                "--confirm-oauth-redirect-removed",
-                "--yes",
-            ],
-            stdout_stream=out_still,
-        )
-        == 0
-    )
-    assert json.loads(out_still.getvalue())["hosting_site_deleted"] is False
+    # F22: Google placeholder retry rejects verified providerless accounts and malformed providerUserInfo
+    stack.accounts["cloudbank-t01"]["uid-verified-noprov"] = {
+        "localId": "uid-verified-noprov",
+        "email": "verified-noprov@gmail.com",
+        "emailVerified": True,
+        "disabled": False,
+        "providerUserInfo": [],
+    }
+    stack.accounts["cloudbank-t01"]["uid-malformed-prov"] = {
+        "localId": "uid-malformed-prov",
+        "email": "malformed-prov@gmail.com",
+        "emailVerified": False,
+        "disabled": False,
+        "providerUserInfo": [{}],
+    }
+    for email in ("verified-noprov@gmail.com", "malformed-prov@gmail.com"):
+        f = _write_0600(tmp_path / f"{email}.txt", [email])
+        with pytest.raises(gcip_common.GcipCliError, match="Refusing collision"):
+            stack.run(["add-users", "--state-dir", str(state_dir), "--google-emails-file", str(f), "--yes"])
 
-    # Remove live domain and pass --confirm-oauth-redirect-removed -> deletes created site and marks complete
-    backend_hist.config["authorizedDomains"].remove("created-site.web.app")
-    out_del = io.StringIO()
-    assert (
-        orch.run_cli(
-            [
-                "teardown",
-                "--state-dir",
-                str(hist_state),
-                "--delete-service",
-                "--confirm-oauth-redirect-removed",
-                "--yes",
-            ],
-            stdout_stream=out_del,
-        )
-        == 0
+    # F23: Failed Hosting delete during password-only teardown still persists teardown_complete=True,
+    # allowing clean release-hosting retry with zero Cloud Run / IAP / tenant reissues!
+    stack_pw = _FakeCloudStack(tmp_path / "pw_only")
+    s_pw = tmp_path / "state_pw_only"
+    stack_pw.run(
+        [
+            "deploy", "--state-dir", str(s_pw), "--project", PROJECT, "--location", "eu",
+            "--app-id", APP_ID, "--service-account", VALID_SA, "--site", "cloudbank-pw",
+            "--providers", "password", "--password-emails-file", str(pw_file),
+            "--web-api-key", VALID_API_KEY, "--yes",
+        ]
     )
-    del_res = json.loads(out_del.getvalue())
-    assert del_res["status"] == "complete"
-    assert del_res["hosting_site_deleted"] is True
-    assert "created-site" not in backend_hist.sites
-    # Deleted tenant_id must NOT be rehydrated from the old manifest on deferred Hosting resume (R3-F6)
-    assert json.loads((hist_state / "state.json").read_text(encoding="utf-8"))["ownership"]["tenant_id"] == ""
+    stack_pw.set_cloud_state(fail_next_hosting_delete=True)
+    with pytest.raises(gcip_common.GcipCliError, match="hosting:sites:delete"):
+        stack_pw.run(["teardown", "--state-dir", str(s_pw), "--delete-service", "--yes"])
+
+    saved_pw = json.loads((s_pw / "deployment.gcip-state.json").read_text(encoding="utf-8"))
+    assert saved_pw["teardown_complete"] is True
+    assert saved_pw["hosting_site_deleted"] is False
+    assert stack_pw.read_cloud_state()["service_exists"] is False
+    assert stack_pw.tenants == {}
+
+    cmds_before = len(stack_pw.cmd_calls())
+    rest_before = len(stack_pw.rest_mutations)
+    rel = stack_pw.run(["release-hosting", "--state-dir", str(s_pw), "--yes"])
+    assert rel["hosting_site_deleted"] is True
+    assert len(stack_pw.rest_mutations) == rest_before
+    new_cmds = stack_pw.cmd_calls()[cmds_before:]
+    assert len(new_cmds) == 1 and "hosting:sites:delete" in new_cmds[0]

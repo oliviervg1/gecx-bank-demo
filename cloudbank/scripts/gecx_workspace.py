@@ -28,9 +28,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import sys
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 CONFIG_FILENAME = "gecx-config.json"
 EXAMPLE_CONFIG_FILENAME = "gecx-config.example.json"
@@ -41,6 +44,78 @@ APP_ID_ENV_VAR = "CLOUDBANK_APP_ID"
 MAPS_MCP_SA_ENV_VAR = "CLOUDBANK_MAPS_MCP_SERVICE_ACCOUNT"
 DEFAULT_CATALOG_MODE = "sample_demo"
 VALID_CATALOG_MODES = frozenset({"sample_demo", "partner_pilot"})
+
+_DEDICATED_SA_EMAIL_RE = re.compile(
+    r"\A[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+\.gserviceaccount\.com\Z"
+)
+# User-managed GCP service account email (standard and domain-scoped projects).
+_USER_MANAGED_SA_EMAIL_RE = re.compile(
+    r"\A[a-z][a-z0-9-]{4,28}[a-z0-9]@"
+    r"[a-z][a-z0-9-]{4,28}[a-z0-9]"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*"
+    r"\.iam\.gserviceaccount\.com\Z"
+)
+
+
+def confirm_action(
+    action: str,
+    *,
+    assume_yes: bool,
+    stdin_stream: TextIO | None = None,
+    prompt: str | None = None,
+    non_interactive_error: str | None = None,
+    abort_error: str | None = None,
+    error_cls: type[Exception] = RuntimeError,
+) -> None:
+    """Require ``--yes`` or interactive ``y``/``yes`` TTY confirmation for an action."""
+    if assume_yes:
+        return
+    stream = stdin_stream if stdin_stream is not None else sys.stdin
+    if not stream.isatty():
+        raise error_cls(
+            non_interactive_error
+            or f"{action} requires --yes in non-interactive mode"
+        )
+    sys.stderr.write(prompt or f"Confirm {action}? [y/N]: ")
+    sys.stderr.flush()
+    reply = stream.readline().strip().lower()
+    if reply not in ("y", "yes"):
+        raise error_cls(abort_error or f"Aborted: {action}")
+
+
+def validate_dedicated_service_account(
+    sa_email: str,
+    *,
+    require_iam_domain: bool = False,
+    label: str = "--service-account",
+    error_cls: type[Exception] = ValueError,
+) -> str:
+    """Validate a dedicated non-default GCP service account email."""
+    raw = sa_email or ""
+    if any(ch in raw for ch in ("\r", "\n", "\t")):
+        raise error_cls(f"{label} must not contain control characters")
+    cleaned = raw.strip()
+    if not cleaned or "<" in cleaned or ">" in cleaned:
+        raise error_cls(
+            f"{label} is required and must be a dedicated least-privilege service account"
+        )
+    lower = cleaned.lower()
+    if lower.endswith("-compute@developer.gserviceaccount.com") or lower.endswith(
+        "@appspot.gserviceaccount.com"
+    ):
+        raise error_cls(
+            f"Refusing default Compute Engine or App Engine service account for {label}; "
+            f"create and pass a dedicated {label}"
+        )
+    pattern = _USER_MANAGED_SA_EMAIL_RE if require_iam_domain else _DEDICATED_SA_EMAIL_RE
+    if not pattern.fullmatch(cleaned):
+        expected = (
+            "<account-id>@<project-id>.iam.gserviceaccount.com"
+            if require_iam_domain
+            else "*@*.gserviceaccount.com"
+        )
+        raise error_cls(f"Invalid {label} email (expected {expected})")
+    return cleaned
 
 
 def resolve_workspace_root(
@@ -166,29 +241,34 @@ def find_config(explicit: str | os.PathLike[str] | None = None) -> Path:
     )
 
 
-def load_workspace(config_path: str | os.PathLike[str] | None = None) -> Workspace:
+def load_workspace(
+    config_path: str | os.PathLike[str] | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> Workspace:
     """Read workspace configuration with ``CLOUDBANK_*`` environment overrides."""
     path = find_config(config_path)
     data = json.loads(path.read_text(encoding="utf-8"))
     root = path.parent
+    source_env = os.environ if env is None else env
 
     def resolved_required(key: str, default: str) -> Path:
         value = str(data.get(key) or default)
         return (root / value).resolve()
 
     project_id = (
-        os.environ.get(PROJECT_ID_ENV_VAR, "").strip()
+        source_env.get(PROJECT_ID_ENV_VAR, "").strip()
         or str(data["gcp_project_id"]).strip()
     )
     location = (
-        os.environ.get(LOCATION_ENV_VAR, "").strip()
+        source_env.get(LOCATION_ENV_VAR, "").strip()
         or str(data["location"]).strip()
     )
     prod_app_id = (
-        os.environ.get(APP_ID_ENV_VAR, "").strip()
+        source_env.get(APP_ID_ENV_VAR, "").strip()
         or str(data["deployed_app_id"]).strip()
     )
-    raw_env_maps_sa = os.environ.get(MAPS_MCP_SA_ENV_VAR)
+    raw_env_maps_sa = source_env.get(MAPS_MCP_SA_ENV_VAR)
     if raw_env_maps_sa is not None and raw_env_maps_sa != "":
         maps_mcp_service_account = raw_env_maps_sa
     else:
@@ -227,3 +307,47 @@ def add_config_argument(parser: argparse.ArgumentParser) -> None:
             f"nearest {CONFIG_FILENAME} or {EXAMPLE_CONFIG_FILENAME})."
         ),
     )
+
+
+def _print_shell_vars(config_path: str | None = None) -> int:
+    """Print resolved config path and core workspace values, one per line, for shell scripts."""
+    cfg_file = find_config(config_path)
+    ws = load_workspace(cfg_file)
+    display_cfg = (
+        cfg_file.name if cfg_file.parent == Path.cwd().resolve() else str(cfg_file)
+    )
+    fields = (
+        display_cfg,
+        ws.project_id,
+        ws.location,
+        ws.prod_app_id,
+        ws.app_name,
+        ws.maps_mcp_service_account,
+    )
+    for value in fields:
+        if "\n" in value or "\r" in value:
+            raise ValueError("Workspace configuration values must not contain newlines")
+        print(value)
+    # Trailing sentinel prevents Bash command substitution $(...) from stripping an empty final field.
+    print("__END__")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint exposing workspace loading to shell scripts without repeated forks."""
+    parser = argparse.ArgumentParser(prog="gecx_workspace.py")
+    add_config_argument(parser)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("shell-vars", help="Print resolved workspace fields, one per line.")
+    args = parser.parse_args(argv)
+    if args.command == "shell-vars":
+        return _print_shell_vars(args.config)
+    return 1
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (FileNotFoundError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None

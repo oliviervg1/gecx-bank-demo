@@ -122,7 +122,7 @@ def assist_rewards(
 
 The public `main` branch keeps `cloudbank/shared/rewards_merchants.json` strictly Cloudbank-branded with `catalog_mode: "sample_demo"` (enforced by `make hygiene`). To run a private customer pilot with partner-supplied independent businesses without modifying code, isolate both Git history and cloud infrastructure carefully:
 
-> Important: A local Git branch alone does NOT isolate the shared production CXAS application, Cloud Run service, or IAP audience. Always deploy a partner pilot to a dedicated private CXAS app UUID (in a separate private GCP project or a dedicated `dev_deployed_app_id` app target), pass that exact same app UUID explicitly to both CXAS push and Cloud Run `--app-id` (because `deploy_cloud_run.sh` defaults to `deployed_app_id`, never `dev_deployed_app_id`), deploy a fresh Cloud Run `--service`, and confirm an explicitly restricted IAP audience. Remember that building the web container embeds `cloudbank/shared/rewards_merchants.json` into `cloudbank/web/dist`, so every IAP-authorized browser user can read the active partner catalogue.
+> Important: A local Git branch alone does NOT isolate the shared production CXAS application, Cloud Run service, or IAP audience. Always deploy a partner pilot to a dedicated private CXAS app UUID (in a separate private GCP project or a dedicated `dev_deployed_app_id` app target), pass that exact same app UUID explicitly to both CXAS push and Cloud Run `--app-id` (because `deploy_cloud_run.py` defaults to `deployed_app_id`, never `dev_deployed_app_id`), deploy a fresh Cloud Run `--service`, and confirm an explicitly restricted IAP audience. Remember that building the web container embeds `cloudbank/shared/rewards_merchants.json` into `cloudbank/web/dist`, so every IAP-authorized browser user can read the active partner catalogue.
 
 > Never commit or publish ANY partner-populated file to public Git branches or pull requests: keep `cloudbank/shared/rewards_merchants.json`, generated `assist_rewards/python_code.py`, generated `google_maps` fake `python_code.py`, `rewards_agent/instruction.txt`, `evals/goldens/rewards_journeys.yaml`, and compiled `cloudbank/web/dist` artifacts strictly inside your private pilot copy or private repository.
 
@@ -188,7 +188,7 @@ SA_EMAIL="cloudbank-pilot-sa@${PILOT_PROJECT_ID}.iam.gserviceaccount.com"
 STATIC_KEY_SECRET="cloudbank-pilot-maps-static-key"
 IAP_MEMBERS="user:pilot-reviewer@example.com"
 
-./cloudbank/scripts/deploy_cloud_run.sh \
+(cd cloudbank && uv run --locked python scripts/deploy_cloud_run.py \
   --project "${PILOT_PROJECT_ID}" \
   --location "${PILOT_LOCATION}" \
   --app-id "${PILOT_APP_ID}" \
@@ -197,7 +197,7 @@ IAP_MEMBERS="user:pilot-reviewer@example.com"
   --service-account "${SA_EMAIL}" \
   --maps-static-api-key-secret "${STATIC_KEY_SECRET}" \
   --iap-members "${IAP_MEMBERS}" \
-  --yes
+  --yes)
 
 gcloud iap web get-iam-policy \
   --project="${PILOT_PROJECT_ID}" \

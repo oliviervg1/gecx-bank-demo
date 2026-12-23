@@ -224,7 +224,8 @@ def test_ensure_tenant_journals_delta_survives_tenant_failure_and_preserves_conc
         "auth-site.web.app",
         "cloudbank-123.europe-west1.run.app",
     ]
-    assert partial_manifest["pending_authorized_domains"] == []
+    assert "pending_authorized_domains" not in partial_manifest
+    assert "consumed_authorized_domains" not in partial_manifest
     assert "concurrent-other.web.app" in state["config"]["authorizedDomains"]
 
     out = io.StringIO()
@@ -1307,3 +1308,198 @@ def test_cross_step_validator_parity_with_proxy_iap() -> None:
         gcip_common.parse_provider_csv("password,")
     with pytest.raises(gcip_common.GcipCliError, match="Invalid domain entry"):
         gcip_common.parse_domain_csv("example.com,")
+
+
+def test_rejected_domain_patch_reconciles_uncommitted_intent_and_rejects_legacy_pending(
+    tmp_path: Path,
+) -> None:
+    """Verify rejected PATCH reverts uncommitted domains, retries reconcile live state, and legacy pending fails closed."""
+    project = "demo-bank-proj"
+    backup_file = tmp_path / "backup.gcip-state.json"
+    manifest_file = tmp_path / "manifest.gcip-state.json"
+    patch_behavior = {"mode": "reject_400"}
+    state: dict[str, Any] = {
+        "config": {
+            "name": f"projects/{project}/config",
+            "multiTenant": {"allowTenants": True},
+            "signIn": {"allowDuplicateEmails": False},
+            "authorizedDomains": ["localhost"],
+        },
+        "tenants": {},
+    }
+
+    def responder(req: _RecordedRequest) -> _FakeResponse:
+        if req.url == f"https://identitytoolkit.googleapis.com/v2/projects/{project}/config":
+            if req.method == "GET":
+                return _FakeResponse(200, json.loads(json.dumps(state["config"])))
+            if req.method == "PATCH":
+                if patch_behavior["mode"] == "reject_400":
+                    return _FakeResponse(400, {"error": {"status": "INVALID_ARGUMENT", "message": "BAD_DOMAIN"}})
+                if patch_behavior["mode"] == "network_timeout":
+                    raise requests.ConnectionError("transient network drop")
+                assert req.json_body is not None
+                state["config"]["authorizedDomains"] = list(req.json_body["authorizedDomains"])
+                return _FakeResponse(200, json.loads(json.dumps(state["config"])))
+        if req.url == f"https://identitytoolkit.googleapis.com/v2/projects/{project}/tenants":
+            if req.method == "GET":
+                return _FakeResponse(200, {"tenants": list(state["tenants"].values())})
+            if req.method == "POST":
+                assert req.json_body is not None
+                tenant = {"name": f"projects/{project}/tenants/t-ok-01", **req.json_body}
+                state["tenants"]["t-ok-01"] = tenant
+                return _FakeResponse(200, tenant)
+        if req.url == f"https://identitytoolkit.googleapis.com/v2/projects/{project}/tenants/t-ok-01":
+            if req.method == "GET":
+                return _FakeResponse(200, state["tenants"]["t-ok-01"])
+            if req.method == "PATCH":
+                assert req.json_body is not None
+                state["tenants"]["t-ok-01"].update(req.json_body)
+                return _FakeResponse(200, state["tenants"]["t-ok-01"])
+        raise AssertionError(f"Unexpected {req.method} {req.url}")
+
+    client, _ = _make_client(responder, project)
+
+    # 1. Definite HTTP 400 rejection reverts uncommitted 'a.example.com' from the manifest immediately.
+    with pytest.raises(gcip_rest.GcipApiError):
+        gcip.run_cli(
+            [
+                "ensure-tenant",
+                "--project",
+                project,
+                "--authorized-domains",
+                "a.example.com",
+                "--backup-file",
+                str(backup_file),
+                "--manifest-file",
+                str(manifest_file),
+            ],
+            client=client,
+        )
+    assert json.loads(manifest_file.read_text(encoding="utf-8"))["added_authorized_domains"] == []
+
+    # 2. Ambiguous network drop preserves 'a.example.com' for crash safety, then a retry for 'b.example.com'
+    #    reconciles against live config (where 'a.example.com' is absent) so 'a.example.com' is dropped.
+    patch_behavior["mode"] = "network_timeout"
+    with pytest.raises(gcip_common.GcipCliError, match="HTTP request failed"):
+        gcip.run_cli(
+            [
+                "ensure-tenant",
+                "--project",
+                project,
+                "--authorized-domains",
+                "a.example.com",
+                "--backup-file",
+                str(backup_file),
+                "--manifest-file",
+                str(manifest_file),
+            ],
+            client=client,
+        )
+    assert json.loads(manifest_file.read_text(encoding="utf-8"))["added_authorized_domains"] == ["a.example.com"]
+
+    patch_behavior["mode"] = "ok"
+    out = io.StringIO()
+    assert gcip.run_cli(
+        [
+            "ensure-tenant",
+            "--project",
+            project,
+            "--authorized-domains",
+            "b.example.com",
+            "--backup-file",
+            str(backup_file),
+            "--manifest-file",
+            str(manifest_file),
+        ],
+        client=client,
+        stdout_stream=out,
+    ) == 0
+    assert json.loads(manifest_file.read_text(encoding="utf-8"))["added_authorized_domains"] == ["b.example.com"]
+
+    # Another deployment later adds 'a.example.com'; our teardown must remove ONLY 'b.example.com' and preserve 'a.example.com'.
+    state["config"]["authorizedDomains"].append("a.example.com")
+    out_rem = io.StringIO()
+    assert gcip.run_cli(
+        [
+            "remove-authorized-domains",
+            "--project",
+            project,
+            "--manifest-file",
+            str(manifest_file),
+            "--yes",
+        ],
+        client=client,
+        stdout_stream=out_rem,
+    ) == 0
+    assert state["config"]["authorizedDomains"] == ["localhost", "a.example.com"]
+
+    # 3. Non-empty legacy pending_authorized_domains fails closed before any mutation.
+    legacy_manifest = tmp_path / "legacy.gcip-state.json"
+    gcip_common.write_private_json(
+        legacy_manifest,
+        {
+            "project": project,
+            "tenant_id": "t-ok-01",
+            "tenant_ownership": "created",
+            "added_authorized_domains": [],
+            "pending_authorized_domains": ["stale-pending.web.app"],
+        },
+    )
+    with pytest.raises(gcip_common.GcipCliError, match="legacy 'pending_authorized_domains'"):
+        gcip.run_cli(
+            [
+                "remove-authorized-domains",
+                "--project",
+                project,
+                "--manifest-file",
+                str(legacy_manifest),
+                "--yes",
+            ],
+            client=client,
+        )
+
+
+def test_run_subprocess_requires_capture_for_sensitive_values_and_redacts_child_output() -> None:
+    """Verify run_subprocess rejects uncaptured sensitive calls, redacts stderr, and hides stdout on failure."""
+    secret = "super-secret-oauth-value"
+    with pytest.raises(ValueError, match="requires capture=True"):
+        gcip_common.run_subprocess(
+            [sys.executable, "-c", "print('ok')"],
+            capture=False,
+            sensitive_values=(secret,),
+        )
+
+    # Failing child that prints secret to stdout and stderr must not leak secret in raised error.
+    with pytest.raises(gcip_common.GcipCliError) as exc_info:
+        gcip_common.run_subprocess(
+            [
+                sys.executable,
+                "-c",
+                "import sys; s = sys.stdin.read(); sys.stdout.write('OUT_' + 'MARKER=' + s); "
+                "sys.stderr.write('ERR secret=' + s + ' alice@example.com'); sys.exit(2)",
+            ],
+            stdin_text=secret,
+            capture=True,
+            sensitive_values=(secret,),
+        )
+    msg = str(exc_info.value)
+    assert secret not in msg
+    assert "alice@example.com" not in msg
+    assert "OUT_MARKER" not in msg
+    assert "[REDACTED]" in msg
+    assert "[REDACTED_EMAIL]" in msg
+
+    # Failing child emitting secret ONLY on stdout must not dump stdout into error detail.
+    with pytest.raises(gcip_common.GcipCliError) as exc_stdout_only:
+        gcip_common.run_subprocess(
+            [
+                sys.executable,
+                "-c",
+                "import sys; s = sys.stdin.read(); sys.stdout.write('TOK_' + 'LEAK=' + s); sys.exit(3)",
+            ],
+            stdin_text=secret,
+            capture=True,
+            sensitive_values=(secret,),
+        )
+    assert secret not in str(exc_stdout_only.value)
+    assert "TOK_LEAK" not in str(exc_stdout_only.value)

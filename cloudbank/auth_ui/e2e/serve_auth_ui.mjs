@@ -16,8 +16,12 @@ import { readFileSync, statSync } from 'node:fs'
 import { dirname, extname, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { CI_OUT_DIR, CI_PASSWORD_ONLY_OUT_DIR, CI_SYNTHETIC_ENV } from '../scripts/build_ci.mjs'
-import { renderHostingConfig } from '../scripts/render_hosting_config.mjs'
+import {
+  CI_OUT_DIR,
+  CI_PASSWORD_ONLY_OUT_DIR,
+  CI_SYNTHETIC_ENV,
+  renderHostingConfig,
+} from '../scripts/auth_ui_cli.mjs'
 
 const pkgDir = dirname(dirname(fileURLToPath(import.meta.url)))
 const authPort = Number.parseInt(process.env.CLOUDBANK_AUTH_UI_E2E_PORT ?? '4174', 10) || 4174

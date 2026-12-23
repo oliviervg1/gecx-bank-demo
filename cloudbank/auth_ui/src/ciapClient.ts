@@ -268,69 +268,62 @@ export function startCiapAuthentication(
 
 export type StartAuthFn = (config: AuthUiConfig, callbacks: AuthUiCallbacks) => unknown
 
-export interface AuthSessionController {
-  subscribe(callbacks: AuthUiCallbacks): () => void
+export interface AuthSnapshot {
+  readonly loading: boolean
+  readonly status: 'loading' | 'signin' | 'signedout' | 'error'
+  readonly session: SignInSession | null
+  readonly error: FriendlyError | null
 }
 
-export function createCiapAuthController(
-  config: AuthUiConfig,
-  startAuth: StartAuthFn = startCiapAuthentication,
-): AuthSessionController {
-  const subscribers = new Set<AuthUiCallbacks>()
-  let started = false
-  let loading = true
-  let status: 'loading' | 'signin' | 'signedout' | 'error' = 'loading'
-  let currentSession: SignInSession | null = null
-  let currentError: FriendlyError | null = null
+interface SharedAuthEntry {
+  snapshot: AuthSnapshot
+  listeners: Set<(snapshot: AuthSnapshot) => void>
+}
 
-  const broadcastCallbacks: AuthUiCallbacks = {
-    onLoadingChange(nextLoading) {
-      loading = nextLoading
-      for (const sub of subscribers) sub.onLoadingChange(nextLoading)
-    },
-    onSignInReady(session) {
-      loading = false
-      status = 'signin'
-      currentSession = session
-      currentError = null
-      for (const sub of subscribers) sub.onSignInReady(session)
-    },
-    onSignedOut() {
-      loading = false
-      status = 'signedout'
-      currentSession = null
-      currentError = null
-      for (const sub of subscribers) sub.onSignedOut()
-    },
-    onError(error) {
-      loading = false
-      status = 'error'
-      currentError = error
-      for (const sub of subscribers) sub.onError(error)
-    },
+// StrictMode-safe singleton guard keyed by (startAuth, config) so gcip-iap
+// Authentication.start() runs once per session and replays coherent state on remount.
+const activeAuthSessions = new WeakMap<StartAuthFn, WeakMap<AuthUiConfig, SharedAuthEntry>>()
+
+export function subscribeCiapAuth(
+  config: AuthUiConfig,
+  listener: (snapshot: AuthSnapshot) => void,
+  startAuth: StartAuthFn = startCiapAuthentication,
+): () => void {
+  let byConfig = activeAuthSessions.get(startAuth)
+  if (!byConfig) {
+    byConfig = new WeakMap()
+    activeAuthSessions.set(startAuth, byConfig)
+  }
+  const existing = byConfig.get(config)
+  if (existing) {
+    existing.listeners.add(listener)
+    listener(existing.snapshot)
+    return () => {
+      existing.listeners.delete(listener)
+    }
   }
 
-  return {
-    subscribe(callbacks: AuthUiCallbacks): () => void {
-      subscribers.add(callbacks)
-      if (!started) {
-        started = true
-        startAuth(config, broadcastCallbacks)
-      } else {
-        // Replay coherent terminal/ready status FIRST, then current loading flag so an
-        // in-flight progress state is not clobbered by onSignInReady's setBusy(false).
-        if (status === 'signin' && currentSession) {
-          callbacks.onSignInReady(currentSession)
-        } else if (status === 'signedout') {
-          callbacks.onSignedOut()
-        } else if (status === 'error' && currentError) {
-          callbacks.onError(currentError)
-        }
-        callbacks.onLoadingChange(loading)
-      }
-      return () => {
-        subscribers.delete(callbacks)
-      }
-    },
+  const current: SharedAuthEntry = {
+    snapshot: { loading: true, status: 'loading', session: null, error: null },
+    listeners: new Set([listener]),
+  }
+  byConfig.set(config, current)
+  const emit = (patch: Partial<AuthSnapshot>) => {
+    current.snapshot = { ...current.snapshot, ...patch }
+    for (const fn of current.listeners) fn(current.snapshot)
+  }
+  try {
+    startAuth(config, {
+      onLoadingChange: (loading) => emit({ loading }),
+      onSignInReady: (session) => emit({ loading: false, status: 'signin', session, error: null }),
+      onSignedOut: () => emit({ loading: false, status: 'signedout', session: null, error: null }),
+      onError: (error) => emit({ loading: false, status: 'error', error }),
+    })
+  } catch (err) {
+    byConfig.delete(config)
+    throw err
+  }
+  return () => {
+    current.listeners.delete(listener)
   }
 }
