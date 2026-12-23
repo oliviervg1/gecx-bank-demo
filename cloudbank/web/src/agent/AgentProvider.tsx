@@ -12,7 +12,6 @@ import { MAX_CLIENT_TEXT_CHARS, type UiViewStatePayload } from './protocol'
 import type {
   ConversationTurn,
   LocationStatus,
-  SessionMachineState,
   SessionPhase,
 } from './sessionMachine'
 import {
@@ -28,20 +27,12 @@ import { useBankingViewState } from './BankingViewStateProvider'
 
 export { PTT_MIC_IDLE_RELEASE_MS, getIapSignOutHref, parseAuthMode, type AuthMode }
 
-export type ConnState = 'idle' | 'connecting' | 'ready' | 'error'
-export type MicState = 'idle' | 'listening' | 'held' | 'speaking' | 'muted'
-
 export interface AgentContextValue {
   phase: SessionPhase
-  connState: ConnState
-  micState: MicState
   sessionId: string | null
   turns: ConversationTurn[]
   activeAgentName: string
   latestUiState: UiViewStatePayload | null
-  latestUiTier: 1 | 2 | 3 | null
-  transcript: string | null
-  agentText: string | null
   errorMessage: string | null
   sessionExpiredMessage?: string | null
   micDenied: boolean
@@ -59,7 +50,6 @@ export interface AgentContextValue {
   setSpacebarShortcutEnabled?: (enabled: boolean) => void
   beginTalking: () => Promise<void>
   endTalking: () => void
-  startMic: () => Promise<void>
   stopMic: () => void
   submitText: (text: string) => void
   reconnect: () => void
@@ -68,42 +58,6 @@ export interface AgentContextValue {
 }
 
 export const AgentContext = createContext<AgentContextValue | null>(null)
-
-function deriveConnState(state: SessionMachineState): ConnState {
-  switch (state.phase) {
-    case 'connecting':
-      return 'connecting'
-    case 'error':
-      return state.micDenied && state.sessionId !== null ? 'ready' : 'error'
-    case 'ready':
-    case 'capturing':
-    case 'thinking':
-    case 'agentSpeaking':
-    case 'drainingFarewell':
-      return 'ready'
-    case 'disconnected':
-    case 'paused':
-    case 'ended':
-      return 'idle'
-  }
-}
-
-function deriveMicState(state: SessionMachineState, pushToTalk: boolean): MicState {
-  if (state.micDenied) return 'muted'
-  if (state.phase === 'capturing') return pushToTalk ? 'held' : 'listening'
-  if (state.phase === 'agentSpeaking' || state.phase === 'drainingFarewell') return 'speaking'
-  return 'idle'
-}
-
-function latestTurnText(turns: ConversationTurn[], role: 'user' | 'assistant'): string | null {
-  for (let i = turns.length - 1; i >= 0; i--) {
-    const turn = turns[i]
-    if (turn && turn.role === role && turn.text) {
-      return turn.text
-    }
-  }
-  return null
-}
 
 export function AgentProvider({
   children,
@@ -203,20 +157,13 @@ export function AgentProvider({
     runtime.clearBrowserLocation()
   }, [runtime])
 
-  const value = useMemo<AgentContextValue>(() => {
-    const connState = deriveConnState(machineState)
-    const micState = deriveMicState(machineState, runtime.pushToTalk)
-    return {
+  const value = useMemo<AgentContextValue>(
+    () => ({
       phase: machineState.phase,
-      connState,
-      micState,
       sessionId: machineState.sessionId,
       turns: machineState.turns,
       activeAgentName: machineState.activeAgentName,
       latestUiState: machineState.latestUiState,
-      latestUiTier: machineState.latestUiTier,
-      transcript: latestTurnText(machineState.turns, 'user'),
-      agentText: latestTurnText(machineState.turns, 'assistant'),
       errorMessage: machineState.errorMessage,
       sessionExpiredMessage: machineState.sessionExpiredMessage,
       micDenied: machineState.micDenied,
@@ -234,14 +181,13 @@ export function AgentProvider({
       setSpacebarShortcutEnabled,
       beginTalking,
       endTalking,
-      startMic: beginTalking,
       stopMic,
       submitText,
       reconnect,
       reloadPage,
       disconnect,
-    }
-  }, [
+    }),
+    [
     machineState,
     authMode,
     runtime.pushToTalk,

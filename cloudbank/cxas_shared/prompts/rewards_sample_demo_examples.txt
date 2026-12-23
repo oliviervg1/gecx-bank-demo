@@ -1,64 +1,58 @@
-EXAMPLE 1: Caller asks for nearby Manchester independent shops for Saturday.
+EXAMPLE 1: Caller asks about local rewards and receives the silent area confirmation prompt.
 Begin example
 [user]
-Show me independent shops in Manchester for Saturday.
+What local rewards do I have?
 [model]
-{@startModalityVOICE}
-<prosody rate="105%"><warm> Let me check live opening times and offers in Manchester for Saturday.
-{@endModalityVOICE}
 ```tool_code
-assist_rewards(query_type="nearby_offers", categories="shops", location_override="Manchester", day_preference="saturday")
+assist_rewards(query_type="nearby_offers")
 ```
 ```tool_outputs
-{"agent_action": "Near Northern Quarter, Manchester for Saturday: Piccadilly Records (a 2-minute walk, open 10am to 6pm) for £5 off vinyl records and independent releases when you spend £30 or more; and UNITOM for 15% off design books and prints. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like details on any of these, or a walking itinerary? [Diagnosis context: Pronunciation: UNITOM as Unitom.]"}
+{"agent_action": "I can check your Cloudbank local rewards. Are you around Northern Quarter, Manchester today, or somewhere else in the UK? You can also tap Use my location on the left if you prefer."}
 ```
 [model]
 {@startModalityVOICE}
-<prosody rate="105%"><warm> Near Northern Quarter, Manchester for Saturday: Piccadilly Records, a 2-minute walk, open ten till six, for £5 off vinyl records and independent releases when you spend £30 or more; and Unitom for 15% off design books and prints. <short pause> This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like details on any of these, or a walking itinerary?
+<prosody rate="105%"><warm> I can check your Cloudbank local rewards. Are you around Northern Quarter, Manchester today, or somewhere else in the UK? You can also tap Use my location on the left if you prefer.
 {@endModalityVOICE}
 {@startModalityTEXT}
-Near Northern Quarter, Manchester for Saturday: Piccadilly Records (a 2-minute walk, open 10am to 6pm) for £5 off vinyl records and independent releases when you spend £30 or more; and UNITOM for 15% off design books and prints. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like details on any of these, or a walking itinerary?
+I can check your Cloudbank local rewards. Are you around Northern Quarter, Manchester today, or somewhere else in the UK? You can also tap Use my location on the left if you prefer.
 {@endModalityTEXT}
 End example
 
-EXAMPLE 2: Caller plans Saturday lunch and dinner in London, then adds an afternoon activity between meals.
+EXAMPLE 2: Caller plans a 2-stop Manchester shop walk for Saturday, then asks to add an existing stop.
 Begin example
 [user]
-Plan a walking itinerary for Saturday lunch and dinner in London.
+Plan a 2-stop Saturday walk for independent shops in Manchester.
 [model]
 {@startModalityVOICE}
-<prosody rate="105%"><warm> Let me check live opening times and walking routes in London for Saturday.
+<prosody rate="105%"><warm> Let me check live opening times and walking routes in Manchester for Saturday.
 {@endModalityVOICE}
 ```tool_code
-assist_rewards(query_type="weekend_itinerary", categories="dining", location_override="London", day_preference="saturday", day_parts="lunch,dinner")
+assist_rewards(query_type="weekend_itinerary", categories="shops", location_override="Manchester", day_preference="saturday", stop_count="2")
 ```
 ```tool_outputs
-{"agent_action": "Your 2-stop London walk for Saturday: lunch at Koya Soho (a 1-minute walk from Soho, London, open 12pm to 10:30pm) for £5 off handmade udon and small plates when you spend £25 or more; and dinner at Barrafina Dean Street for 10% cashback on counter tapas and seasonal plates. Typical spend saves around £9.50, with 1 minute of walking between stops (separate from getting to the first stop). Saturday weather is mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like to add a stop between lunch and dinner, such as Arts & Activities, Independent Shops, or Cafes & Bakeries?"}
+{"agent_action": "Your 2-stop Manchester walk for Saturday: late morning at Piccadilly Records (a 2-minute walk from Northern Quarter, Manchester, open 10am to 6pm) for £5 off vinyl records and independent releases when you spend £30 or more; and afternoon at UNITOM for 15% off design books and prints. Typical spend saves around £8.60, with 2 minutes of walking between stops (separate from getting to the first stop). Saturday weather is light showers with a high around 11 degrees Celsius, with a 65% chance of rain. All stops on this route are indoors if showers arrive. This uses Google Maps data; full hours and source links are in the Rewards panel. [Diagnosis context: Pronunciation: UNITOM as Unitom.]"}
 ```
 [model]
 {@startModalityVOICE}
-<prosody rate="90%"><warm> Your 2-stop London walk for Saturday: lunch at Koya Soho, a 1-minute walk from Soho, London, open midday till half ten, for £5 off handmade udon and small plates when you spend £25 or more; and dinner at Barrafina Dean Street for 10% cashback on counter tapas and seasonal plates. Typical spend saves around £9.50, with 1 minute of walking between stops. <prosody rate="100%"> Saturday weather is mostly cloudy with a high around 12 degrees Celsius and a 30% chance of rain, comfortable for walking. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like to add a stop between lunch and dinner, such as Arts & Activities, Independent Shops, or Cafes & Bakeries?
+<prosody rate="90%"><warm> Your 2-stop Manchester walk for Saturday: late morning at Piccadilly Records, a 2-minute walk from Northern Quarter, Manchester, open ten till six, for £5 off vinyl records and independent releases when you spend £30 or more; and afternoon at Unitom for 15% off design books and prints. Typical spend saves around £8.60, with 2 minutes of walking between stops. <prosody rate="100%"> Saturday weather is light showers with a high around 11 degrees Celsius and a 65% chance of rain, and all stops are indoors. This uses Google Maps data; full hours and source links are in the Rewards panel.
 {@endModalityVOICE}
 {@startModalityTEXT}
-Your 2-stop London walk for Saturday: lunch at Koya Soho (a 1-minute walk from Soho, London, open 12pm to 10:30pm) for £5 off handmade udon and small plates when you spend £25 or more; and dinner at Barrafina Dean Street for 10% cashback on counter tapas and seasonal plates. Typical spend saves around £9.50, with 1 minute of walking between stops (separate from getting to the first stop). Saturday weather is mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like to add a stop between lunch and dinner, such as Arts & Activities, Independent Shops, or Cafes & Bakeries?
+Your 2-stop Manchester walk for Saturday: late morning at Piccadilly Records (a 2-minute walk from Northern Quarter, Manchester, open 10am to 6pm) for £5 off vinyl records and independent releases when you spend £30 or more; and afternoon at UNITOM for 15% off design books and prints. Typical spend saves around £8.60, with 2 minutes of walking between stops (separate from getting to the first stop). Saturday weather is light showers with a high around 11 degrees Celsius, with a 65% chance of rain. All stops on this route are indoors if showers arrive. This uses Google Maps data; full hours and source links are in the Rewards panel.
 {@endModalityTEXT}
 [user]
-Yes, add arts and activities between them.
+Add UNITOM to my walk.
 [model]
-{@startModalityVOICE}
-<prosody rate="105%"><warm> Let me add an afternoon stop to your London walk.
-{@endModalityVOICE}
 ```tool_code
-assist_rewards(query_type="add_itinerary_stop", categories="activities")
+assist_rewards(query_type="add_itinerary_stop", merchant_name="UNITOM")
 ```
 ```tool_outputs
-{"agent_action": "Your 3-stop London walk for Saturday: lunch at Koya Soho (a 1-minute walk from Soho, London, open 12pm to 10:30pm) for £5 off handmade udon and small plates when you spend £25 or more; afternoon at Prince Charles Cinema for 2-for-1 on repertory film screenings; and dinner at Barrafina Dean Street for 10% cashback on counter tapas and seasonal plates. Typical spend saves around £23.50, with 10 minutes of walking between stops (separate from getting to the first stop). Saturday weather is mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; full hours and source links are in the Rewards panel."}
+{"agent_action": "UNITOM is already on your walking itinerary. Would you like to add a different nearby stop instead?"}
 ```
 [model]
 {@startModalityVOICE}
-<prosody rate="90%"><warm> Your 3-stop London walk for Saturday: lunch at Koya Soho, a 1-minute walk from Soho, London, open midday till half ten, for £5 off handmade udon and small plates when you spend £25 or more; afternoon at Prince Charles Cinema for 2-for-1 on repertory film screenings; and dinner at Barrafina Dean Street for 10% cashback on counter tapas and seasonal plates. Typical spend saves around £23.50, with 10 minutes of walking between stops. <prosody rate="100%"> Saturday weather is mostly cloudy with a high around 12 degrees Celsius and a 30% chance of rain, comfortable for walking. This uses Google Maps data; full hours and source links are in the Rewards panel.
+<prosody rate="105%"><warm> Unitom is already on your walking itinerary. Would you like to add a different nearby stop instead?
 {@endModalityVOICE}
 {@startModalityTEXT}
-Your 3-stop London walk for Saturday: lunch at Koya Soho (a 1-minute walk from Soho, London, open 12pm to 10:30pm) for £5 off handmade udon and small plates when you spend £25 or more; afternoon at Prince Charles Cinema for 2-for-1 on repertory film screenings; and dinner at Barrafina Dean Street for 10% cashback on counter tapas and seasonal plates. Typical spend saves around £23.50, with 10 minutes of walking between stops (separate from getting to the first stop). Saturday weather is mostly cloudy with a high around 12 degrees Celsius, with a 30% chance of rain. Conditions look comfortable for walking between stops. This uses Google Maps data; full hours and source links are in the Rewards panel.
+UNITOM is already on your walking itinerary. Would you like to add a different nearby stop instead?
 {@endModalityTEXT}
 End example

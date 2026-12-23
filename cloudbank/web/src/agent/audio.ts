@@ -5,7 +5,6 @@ export const INPUT_SAMPLE_RATE = TARGET_SAMPLE_RATE
 export const OUTPUT_SAMPLE_RATE = 24000
 export const TRAILING_SILENCE_INTERVAL_MS = 100
 export const MAX_TRAILING_SILENCE_MS = 2500
-const FLUSH_REPLY_FALLBACK_MS = 25
 
 export function float32ToPcm16Base64(samples: Float32Array): string {
   const buf = new ArrayBuffer(samples.length * 2)
@@ -116,10 +115,11 @@ export interface AudioCapture {
   notifyServerReaction(): void
 }
 
-function resolveAudioContextCtor(): typeof AudioContext | null {
-  if (typeof AudioContext === 'function') return AudioContext
-  const webkit = (globalThis as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-  return typeof webkit === 'function' ? webkit : null
+function requireAudioContextCtor(): typeof AudioContext {
+  if (typeof AudioContext !== 'function') {
+    throw new Error('Web Audio API is unavailable in this browser.')
+  }
+  return AudioContext
 }
 
 export async function createAudioCapture(
@@ -146,16 +146,11 @@ export async function createAudioCapture(
     throw new DOMException('Audio capture aborted during getUserMedia', 'AbortError')
   }
 
-  const Ctx = resolveAudioContextCtor()
-  if (!Ctx) {
-    stream.getTracks().forEach((t) => t.stop())
-    throw new Error('Web Audio API is unavailable in this browser.')
-  }
-
   let ctx: AudioContext | null = null
   let source: MediaStreamAudioSourceNode
   let node: AudioWorkletNode
   try {
+    const Ctx = requireAudioContextCtor()
     ctx = new Ctx()
     await ctx.audioWorklet.addModule(pcmCaptureWorkletUrl)
     if (opts.signal?.aborted) {
@@ -174,19 +169,10 @@ export async function createAudioCapture(
   let muted = opts.startMuted ?? false
   let stopped = false
   let awaitingFlushForSilence = false
-  let flushFallbackTimer: ReturnType<typeof setTimeout> | null = null
 
   const trailingSilence = createTrailingSilenceController((silenceB64) => {
     if (!stopped) onFrame(silenceB64)
   })
-
-  function clearPendingFlushSilence() {
-    awaitingFlushForSilence = false
-    if (flushFallbackTimer !== null) {
-      clearTimeout(flushFallbackTimer)
-      flushFallbackTimer = null
-    }
-  }
 
   function applyTrackEnabled() {
     for (const t of stream.getAudioTracks()) t.enabled = !muted
@@ -200,7 +186,7 @@ export async function createAudioCapture(
     for (const cleanupTrack of trackEndCleanups.splice(0)) {
       cleanupTrack()
     }
-    clearPendingFlushSilence()
+    awaitingFlushForSilence = false
     trailingSilence.cancelTrailingSilence()
     node.disconnect()
     source.disconnect()
@@ -215,24 +201,10 @@ export async function createAudioCapture(
   }
 
   for (const track of stream.getAudioTracks()) {
-    const trackRecord = track as MediaStreamTrack & {
-      addEventListener?: (type: string, cb: () => void) => void
-      removeEventListener?: (type: string, cb: () => void) => void
-      onended?: (() => void) | null
-    }
-    if (typeof trackRecord.addEventListener === 'function') {
-      trackRecord.addEventListener('ended', handleTrackEnded)
-      trackEndCleanups.push(() => {
-        trackRecord.removeEventListener?.('ended', handleTrackEnded)
-      })
-    } else {
-      trackRecord.onended = handleTrackEnded
-      trackEndCleanups.push(() => {
-        if (trackRecord.onended === handleTrackEnded) {
-          trackRecord.onended = null
-        }
-      })
-    }
+    track.addEventListener('ended', handleTrackEnded)
+    trackEndCleanups.push(() => {
+      track.removeEventListener('ended', handleTrackEnded)
+    })
   }
 
   node.port.onmessage = (
@@ -245,10 +217,6 @@ export async function createAudioCapture(
       !(payload instanceof Float32Array) &&
       payload.type === 'flushed'
     ) {
-      if (flushFallbackTimer !== null) {
-        clearTimeout(flushFallbackTimer)
-        flushFallbackTimer = null
-      }
       if (payload.samples.length > 0) {
         onFrame(float32ToPcm16Base64(payload.samples))
       }
@@ -276,7 +244,7 @@ export async function createAudioCapture(
     },
     setMuted(next: boolean) {
       if (!next) {
-        clearPendingFlushSilence()
+        awaitingFlushForSilence = false
         trailingSilence.cancelTrailingSilence()
       }
       if (muted === next) return
@@ -290,26 +258,17 @@ export async function createAudioCapture(
       if (stopped) return
       muted = true
       applyTrackEnabled()
-      clearPendingFlushSilence()
       trailingSilence.cancelTrailingSilence()
       awaitingFlushForSilence = true
       try {
         node.port.postMessage({ type: 'flush' })
-        // Fallback in case a minimal test stub has a no-op postMessage that never replies 'flushed'.
-        flushFallbackTimer = setTimeout(() => {
-          flushFallbackTimer = null
-          if (awaitingFlushForSilence && !stopped) {
-            awaitingFlushForSilence = false
-            trailingSilence.beginTrailingSilence()
-          }
-        }, FLUSH_REPLY_FALLBACK_MS)
       } catch {
         awaitingFlushForSilence = false
         trailingSilence.beginTrailingSilence()
       }
     },
     notifyServerReaction() {
-      clearPendingFlushSilence()
+      awaitingFlushForSilence = false
       trailingSilence.cancelTrailingSilence()
     },
   }
@@ -331,10 +290,7 @@ const DRAIN_DEBOUNCE_MS = 120
 
 export function createAudioPlayer(opts: AudioPlayerOptions = {}): AudioPlayer {
   const { onIdle, onError } = opts
-  const Ctx = resolveAudioContextCtor()
-  if (!Ctx) {
-    throw new Error('Web Audio API is unavailable in this browser.')
-  }
+  const Ctx = requireAudioContextCtor()
   // Open at native hardware sampleRate so OS audio drivers never reject 24000 Hz;
   // AudioBufferSourceNode natively resamples 24000 Hz AudioBuffers to ctx.sampleRate.
   const ctx = new Ctx()

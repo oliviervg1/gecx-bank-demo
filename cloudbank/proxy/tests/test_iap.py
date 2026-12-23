@@ -20,7 +20,7 @@ from iap_helpers import (
     generate_p256_keypair,
     sign_es256_jwt,
 )
-from proxy import iap, main
+from proxy import config, iap, main
 
 _PROJECT_ID = "demo-bank-proj"
 _MIXED_TENANT = "cloudbank-ExtDemo-AbC12"
@@ -230,22 +230,22 @@ def test_startup_validation_enforces_gcip_invariants(monkeypatch: pytest.MonkeyP
     _set_gcip_env(monkeypatch)
     monkeypatch.delenv("PROXY_IAP_AUDIENCE", raising=False)
     with pytest.raises(RuntimeError, match="PROXY_IAP_AUDIENCE"):
-        main.validate_runtime_security_config()
+        config.validate_runtime_security_config()
 
     # GCIP mode with explicit empty PROXY_IAP_ALLOWED_PROVIDERS fails closed
     _set_gcip_env(monkeypatch, allowed_providers="")
     with pytest.raises(RuntimeError, match="PROXY_IAP_ALLOWED_PROVIDERS"):
-        main.validate_runtime_security_config()
+        config.validate_runtime_security_config()
 
     # IAM mode with GCIP env vars fails closed
     _set_iam_env(monkeypatch)
     monkeypatch.setenv("PROXY_IAP_ALLOWED_EMAILS", "reviewer@partner.example")
     with pytest.raises(RuntimeError, match="PROXY_IAP_ALLOWED_EMAILS"):
-        main.validate_runtime_security_config()
+        config.validate_runtime_security_config()
 
     # Valid GCIP startup succeeds
     _set_gcip_env(monkeypatch)
-    main.validate_runtime_security_config()
+    config.validate_runtime_security_config()
 
 
 # -- GCIP token verification (wire shapes, providers, prefix case, overlaps, null/omitted) --

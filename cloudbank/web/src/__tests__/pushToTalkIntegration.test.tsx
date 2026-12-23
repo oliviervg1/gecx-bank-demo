@@ -10,8 +10,18 @@ import {
 import { BankingViewStateProvider } from '../agent/BankingViewStateProvider'
 import { PersonaProvider } from '../personas/PersonaProvider'
 
-let tracks: Array<{ enabled: boolean; stop: ReturnType<typeof vi.fn>; onended?: (() => void) | null }> = []
-let workletPort: { onmessage: ((e: { data: Float32Array }) => void) | null } | null = null
+interface FakeTrack {
+  enabled: boolean
+  stop: ReturnType<typeof vi.fn>
+  addEventListener: ReturnType<typeof vi.fn>
+  removeEventListener: ReturnType<typeof vi.fn>
+}
+let tracks: FakeTrack[] = []
+let workletPort: {
+  onmessage:
+    | ((e: { data: Float32Array | { type: 'flushed'; samples: Float32Array } }) => void)
+    | null
+} | null = null
 let sockets: FakeSocket[] = []
 let audioContextsCreated = 0
 
@@ -52,7 +62,9 @@ const originals = {
 }
 
 beforeEach(() => {
-  tracks = [{ enabled: true, stop: vi.fn(), onended: null }]
+  tracks = [
+    { enabled: true, stop: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() },
+  ]
   workletPort = null
   sockets = []
   audioContextsCreated = 0
@@ -83,11 +95,22 @@ beforeEach(() => {
   }
   class WorkletNodeStub {
     port: {
-      onmessage: ((e: { data: Float32Array }) => void) | null
+      onmessage:
+        | ((e: { data: Float32Array | { type: 'flushed'; samples: Float32Array } }) => void)
+        | null
       postMessage: (msg: unknown) => void
-    } = { onmessage: null, postMessage: vi.fn() }
+    }
     constructor() {
-      workletPort = this.port
+      const selfPort: WorkletNodeStub['port'] = {
+        onmessage: null,
+        postMessage: vi.fn((msg: unknown) => {
+          if (typeof msg === 'object' && msg !== null && (msg as { type?: string }).type === 'flush') {
+            selfPort.onmessage?.({ data: { type: 'flushed', samples: new Float32Array(0) } })
+          }
+        }),
+      }
+      this.port = selfPort
+      workletPort = selfPort
     }
     disconnect() {}
   }
@@ -130,7 +153,6 @@ function Probe() {
   return (
     <div>
       <span data-testid="phase">{a.phase}</span>
-      <span data-testid="mic">{a.micState}</span>
       <span data-testid="ptt">{String(a.pushToTalk)}</span>
       <button data-testid="begin" onClick={() => void a.beginTalking()}>
         begin
@@ -211,7 +233,7 @@ describe('push-to-talk over the wire', () => {
         await Promise.resolve()
         await Promise.resolve()
       })
-      expect(screen.getByTestId('mic').textContent).toBe('held')
+      expect(screen.getByTestId('phase').textContent).toBe('capturing')
       expect(tracks[0]!.enabled).toBe(true)
       expect(sentSilence(ws)).toBe(false)
 
@@ -221,7 +243,7 @@ describe('push-to-talk over the wire', () => {
       })
       expect(tracks[0]!.enabled).toBe(false)
       expect(sentSilence(ws)).toBe(true)
-      expect(screen.getByTestId('mic').textContent).toBe('idle')
+      expect(screen.getByTestId('phase').textContent).toBe('thinking')
 
       await act(async () => {
         vi.advanceTimersByTime(PTT_MIC_IDLE_RELEASE_MS + 100)
@@ -269,21 +291,21 @@ describe('push-to-talk over the wire', () => {
       ws.deliver({ type: 'audio', data: 'AAAA' })
       await Promise.resolve()
     })
-    expect(screen.getByTestId('mic').textContent).toBe('speaking')
+    expect(screen.getByTestId('phase').textContent).toBe('agentSpeaking')
 
     await act(async () => {
       fireEvent.click(screen.getByTestId('begin'))
       await Promise.resolve()
       await Promise.resolve()
     })
-    expect(screen.getByTestId('mic').textContent).toBe('held')
+    expect(screen.getByTestId('phase').textContent).toBe('capturing')
 
     await act(async () => {
       ws.deliver({ type: 'audio', data: 'AAAA' })
       ws.deliver({ type: 'audio', data: 'AAAA' })
       await Promise.resolve()
     })
-    expect(screen.getByTestId('mic').textContent).toBe('held')
+    expect(screen.getByTestId('phase').textContent).toBe('capturing')
     expect(sentSilence(ws)).toBe(false)
   })
 })
@@ -301,7 +323,7 @@ describe('?ptt=0: continuous listening mode round-trip', () => {
         await Promise.resolve()
         await Promise.resolve()
       })
-      expect(screen.getByTestId('mic').textContent).toBe('listening')
+      expect(screen.getByTestId('phase').textContent).toBe('capturing')
       expect(sentSilence(ws)).toBe(false)
 
       // Agent starts speaking -> half-duplex mute engages.
@@ -309,15 +331,14 @@ describe('?ptt=0: continuous listening mode round-trip', () => {
         ws.deliver({ type: 'audio', data: 'AAAA' })
         ws.deliver({ type: 'turn_complete', turnIndex: 1 })
       })
-      expect(screen.getByTestId('mic').textContent).toBe('speaking')
+      expect(screen.getByTestId('phase').textContent).toBe('agentSpeaking')
       expect(sentSilence(ws)).toBe(true)
 
-      // Player finishes draining -> continuous mode returns to capturing ('listening'), NOT 'idle'!
+      // Player finishes draining -> continuous mode returns to capturing, NOT ready!
       await act(async () => {
         vi.advanceTimersByTime(300)
       })
       expect(screen.getByTestId('phase').textContent).toBe('capturing')
-      expect(screen.getByTestId('mic').textContent).toBe('listening')
       expect(sentSilence(ws)).toBe(false)
 
       // Clicking stopMic turns off the microphone cleanly.
@@ -325,7 +346,6 @@ describe('?ptt=0: continuous listening mode round-trip', () => {
         fireEvent.click(screen.getByTestId('stop'))
       })
       expect(screen.getByTestId('phase').textContent).toBe('ready')
-      expect(screen.getByTestId('mic').textContent).toBe('idle')
       expect(tracks[0]!.stop).toHaveBeenCalledTimes(1)
     } finally {
       vi.useRealTimers()

@@ -1,4 +1,5 @@
 import math
+from collections.abc import Callable
 from datetime import date
 from typing import Any
 
@@ -145,23 +146,30 @@ def _unclear_reset_home_response() -> dict[str, str]:
 # END GROUP: core
 
 # BEGIN GROUP: spoke_pivot
+_DEFAULT_SPOKE_PASS_LIMIT = 4
+
+
 def _stage_spoke_transfer(
     target_agent: str,
     label: str,
     *,
     clear_handoff: bool = False,
-    pass_limit: int = 4,
+    pass_limit: int = _DEFAULT_SPOKE_PASS_LIMIT,
+    on_stage: Callable[[], None] | None = None,
+    action: str = "",
 ) -> dict[str, str]:
-    """Guard pass count and stage target_agent for silent cross-spoke routing."""
+    """Guard pass count, run optional on_stage cleanup, and stage target_agent silently."""
     if int(context.state.get("pass_count") or "0") > pass_limit:
         return {
             "agent_action": f"Sure, tell me what you'd like to check on your {label}."
         }
+    if on_stage is not None:
+        on_stage()
     context.state["unclear_count"] = "0"
     if clear_handoff:
         context.state["handoff_context"] = {}
     context.state["target_agent"] = target_agent
-    return {"agent_action": f"Customer wants to explore {label}."}
+    return {"agent_action": action or f"Customer wants to explore {label}."}
 # END GROUP: spoke_pivot
 
 # BEGIN GROUP: money_gbp

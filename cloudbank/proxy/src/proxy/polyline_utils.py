@@ -18,7 +18,6 @@ Imported directly by ``proxy.maps_static_url`` and bundled into
 ``assist_rewards/python_function/python_code.py`` by ``cloudbank/scripts/sync_shared.py``.
 """
 
-import math
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
@@ -72,14 +71,6 @@ def _is_valid_polyline_chars(
     return all(0x3F <= ord(ch) <= 0x7E for ch in raw_poly)
 
 
-def _round_e5(coord: float) -> int:
-    """Convert a finite degree coordinate to nearest integer 1e5 units without round()."""
-    scaled = coord * 100000.0
-    if scaled >= 0.0:
-        return int(math.floor(scaled + 0.5))
-    return -int(math.floor(-scaled + 0.5))
-
-
 def _decode_polyline_e5(
     encoded: str, max_chars: int = _MAX_RAW_POLYLINE_CHARS
 ) -> list[tuple[int, int]]:
@@ -121,16 +112,6 @@ def _decode_polyline_e5(
     return points
 
 
-def _decode_polyline(
-    encoded: str, max_chars: int = _MAX_RAW_POLYLINE_CHARS
-) -> list[tuple[float, float]]:
-    """Decode a Google encoded polyline into (lat, lng) degree pairs, or []."""
-    pts_e5 = _decode_polyline_e5(encoded, max_chars)
-    if not pts_e5:
-        return []
-    return [(lat_e5 / 100000.0, lng_e5 / 100000.0) for lat_e5, lng_e5 in pts_e5]
-
-
 def _encode_signed_varint(delta: int) -> str:
     """Encode one signed integer coordinate delta in Google polyline varint format."""
     val = ~(delta << 1) if delta < 0 else (delta << 1)
@@ -157,25 +138,6 @@ def _encode_polyline_e5(points_e5: list[tuple[int, int]]) -> str:
         prev_lat = lat_e5
         prev_lng = lng_e5
     return "".join(out)
-
-
-def _encode_polyline(points: list[tuple[float, float]]) -> str:
-    """Encode finite (lat, lng) degree waypoints into a Google encoded polyline."""
-    if len(points) < 2:
-        return ""
-    pts_e5: list[tuple[int, int]] = []
-    for lat, lng in points:
-        if (
-            not math.isfinite(lat)
-            or not math.isfinite(lng)
-            or lat < -90.0
-            or lat > 90.0
-            or lng < -180.0
-            or lng > 180.0
-        ):
-            return ""
-        pts_e5.append((_round_e5(lat), _round_e5(lng)))
-    return _encode_polyline_e5(pts_e5)
 
 
 def _point_segment_dist_sq(

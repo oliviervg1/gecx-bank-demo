@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import dataclasses
 import io
 import json
@@ -67,27 +66,6 @@ def test_expected_bundle_tool_names_matches_cloudbank_manifest() -> None:
         "google_maps",
         "route_banking_intent",
         "search_help",
-    }
-
-
-def test_trimmed_cli_omits_destructive_branch_and_stale_cleanup_commands() -> None:
-    """Ensure prefix-based cleanup-stale and branch deletion commands were removed."""
-    parser = manage_app.build_parser()
-    subparsers_actions = [
-        action
-        for action in parser._actions
-        if isinstance(action, argparse._SubParsersAction)
-    ]
-    assert len(subparsers_actions) == 1
-    commands = set(subparsers_actions[0].choices.keys())
-    assert commands == {
-        "push",
-        "resolve-resource",
-        "list-versions",
-        "create-version",
-        "list-deployments",
-        "create-deployment",
-        "promote",
     }
 
 

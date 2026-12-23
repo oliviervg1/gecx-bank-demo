@@ -5,9 +5,6 @@
   "deployed_app_id": "<your-deployed-app-uuid>",
   "maps_mcp_service_account": "<your-maps-mcp-service-account>",
   "app_dir": "cxas_app/",
-  "model": "gemini-composite-v2",
-  "modality": "audio",
-  "default_channel": "audio",
   "default_language_code": "en-GB",
   "goldens_dir": "evals/goldens",
   "simulations_dir": "evals/simulations"

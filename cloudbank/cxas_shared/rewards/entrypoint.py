@@ -103,11 +103,6 @@ _CATEGORY_SPOKEN_NAMES: dict[str, str] = {
 }
 
 
-_LEGACY_CATEGORY_MAP: dict[str, tuple[str, ...]] = {
-    "food_and_drink": ("coffee_and_bakery", "dining"),
-}
-
-
 _GENERIC_VENUE_TOKENS = frozenset(
     {
         "the",
@@ -306,45 +301,10 @@ def assist_rewards(
             _clean_text_input(merchant_name),
         )
     except Exception as exc:
-        file_name, line_no = _deepest_traceback_location(exc)
-        logger.error(
-            "assist_rewards failed (%s at %s:%d)",
-            type(exc).__name__,
-            file_name,
-            line_no,
-        )
+        logger.error("assist_rewards failed (%s)", type(exc).__name__)
         return {
             "agent_action": "I'm sorry, I ran into a temporary issue checking local rewards. Please try asking again in a moment."
         }
-
-
-_ALLOWED_MCP_ERROR_CODES = frozenset(
-    {
-        "CANCELLED",
-        "UNKNOWN",
-        "INVALID_ARGUMENT",
-        "DEADLINE_EXCEEDED",
-        "NOT_FOUND",
-        "ALREADY_EXISTS",
-        "PERMISSION_DENIED",
-        "RESOURCE_EXHAUSTED",
-        "FAILED_PRECONDITION",
-        "ABORTED",
-        "OUT_OF_RANGE",
-        "UNIMPLEMENTED",
-        "INTERNAL",
-        "UNAVAILABLE",
-        "DATA_LOSS",
-        "UNAUTHENTICATED",
-        "BAD_REQUEST",
-        "UNAUTHORIZED",
-        "FORBIDDEN",
-        "TOO_MANY_REQUESTS",
-        "SERVICE_UNAVAILABLE",
-        "GATEWAY_TIMEOUT",
-        "TIMEOUT",
-    }
-)
 
 
 _PRECIP_TYPE_MAP: dict[str, str] = {

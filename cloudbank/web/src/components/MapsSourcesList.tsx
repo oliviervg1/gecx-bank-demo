@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { ExternalLink } from 'lucide-react'
-import { isAllowedMapsAttributionUrl, type MapsSourceItem } from '../agent/protocol'
+import { isAllowedGoogleMapsUrl, type MapsSourceItem } from '../agent/protocol'
 
 interface MapsSourcesListProps {
   sources: readonly MapsSourceItem[]
@@ -19,7 +19,7 @@ export function MapsSourcesList({
     const seen = new Set<string>()
     const out: MapsSourceItem[] = []
     for (const src of sources) {
-      if (!isAllowedMapsAttributionUrl(src.uri) || seen.has(src.uri)) continue
+      if (!isAllowedGoogleMapsUrl(src.uri, { allowSearch: true }) || seen.has(src.uri)) continue
       seen.add(src.uri)
       out.push(src)
     }

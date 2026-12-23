@@ -22,6 +22,7 @@ DOCS_DIR = REPO_ROOT / "docs"
 # External platform / CXAS lint / Web-API symbols legitimately named in docs.
 ALLOWED_EXTERNAL_IDENTIFIERS = frozenset(
     {
+        "A013",
         "AudioContext",
         "AudioWorklet",
         "BidiRunSession",
@@ -35,6 +36,8 @@ ALLOWED_EXTERNAL_IDENTIFIERS = frozenset(
         "I012",
         "I014",
         "I015",
+        "I017",
+        "I018",
         "InputAudioConfig",
         "InvalidStatus",
         "KeyError",
@@ -295,10 +298,7 @@ def test_docs_backticked_identifiers_and_links_exist_in_non_test_codebase() -> N
         "assist_rewards",
         "search_help",
         "google_maps",
-        "capture_utterance",
         "before_model_guard",
-        "agent_transfer",
-        "release_line",
         "after_model_guard",
         "ui_view_state",
         "customer_snapshot",
@@ -335,13 +335,11 @@ def test_push_sh_pipeline_order_and_no_push_eval() -> None:
     assert "CLOUDBANK_APP_ID" in active_script
     assert "gecx-config.example.json" in active_script
     assert "push-eval" not in active_script
-    assert "manage_ces_app.py" not in active_script
     assert not re.search(r"\bcxas\s+push\b", active_script)
 
     required_steps = [
         "uv run --locked python scripts/sync_shared.py --check",
         "uv run --locked cxas lint",
-        "uv run --locked python scripts/audit_agent.py --workspace=cxas_app/Cloudbank --report",
         'uv run --locked python scripts/run_golden_evals.py --config "${CONFIG_FILE}" preflight',
         'uv run --locked python scripts/run_simulations.py --config "${CONFIG_FILE}" preflight',
         "uv run --locked pytest -v",

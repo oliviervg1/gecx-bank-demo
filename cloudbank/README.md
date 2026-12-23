@@ -27,10 +27,10 @@ Every agent pairs a concise slot-extraction `instruction.txt` with a single expo
 
 ```mermaid
 flowchart TD
-    In["Caller Turn"] --> Pre["before_model_callback: before_model_guard<br/>(hide internal tools, track pass_count, silent transfer, Tier 1 UI)"]
+    In["Caller Turn"] --> Pre["before_model_callback: before_model_guard<br/>(hide internal tools, track pass_count, silent transfer, partial UI)"]
     Pre --> LLM["gemini-composite-v2<br/>(instruction.txt + global_instruction.txt)"]
     LLM --> Ctrl["Single Exposed Python Controller<br/>(exact integer math + state + ui_view_state)"]
-    Ctrl --> PrePost["Post-Tool before_model_guard<br/>(hide returned controller; emit farewell, transfer, OR Tier 1 partial JSON)"]
+    Ctrl --> PrePost["Post-Tool before_model_guard<br/>(hide returned controller; emit farewell, transfer, OR partial UI JSON)"]
     PrePost -->|"call_complete == true"| EndOut["Terminal Output<br/>(closing agent_action + optional UI JSON + Part.from_end_session)"]
     PrePost -->|"target_agent != ''"| Dest["Destination Agent<br/>(Part.from_agent_transfer)"]
     PrePost -->|"Same-agent reply"| Speech["Post-Tool Spoken Synthesis"]
@@ -72,18 +72,18 @@ sequenceDiagram
         B-->>B: Clear target_agent, return Part.from_agent_transfer(target)
         Note over B,T: Destination agent runs its own controller pass immediately
     else Same-agent UI update (seq > ui_emitted_seq)
-        B-->>P: Tier 1 partial=True Part.from_json(ui_view_state)
+        B-->>P: Primary partial=True Part.from_json(ui_view_state)
         P-->>U: ServerUiState (left-hand tab updates immediately)
         B->>M: Continue to post-tool speech pass (controller hidden)
         M->>A: Final spoken response
         A-->>P: Strip forbidden calls & [Diagnosis context], defense-in-depth end_session
-        P-->>U: TTS Audio + Sanitized Text + TurnComplete (Tier 3 fallback)
+        P-->>U: TTS Audio + Sanitized Text + TurnComplete (diagnosticInfo fallback)
     end
 ```
 
 | Order | Hook | Callback Path (synced from `cxas_shared/callbacks/` across all 5 agents) | Purpose |
 | :--- | :--- | :--- | :--- |
-| **1** | `before_model_callbacks` | `before_model_callbacks/before_model_guard/python_code.py` | Isolates `hide_tool` calls (`end_session`, `transfer_to_agent`, plus post-tool `returned_tool`), short-circuits after `call_complete == "released"`, completes latched post-tool farewells (`call_complete == "true"`) directly with closing text + optional live UI JSON + `Part.from_end_session` without a Pass 2 LLM call, checks `pass_count <= 8` before Tier 1 return, validates `target_agent` against `_ALLOWED_AGENTS` for silent `Part.from_agent_transfer`, serializes `json.dumps(view)` before stamping `ui_emitted_seq` on Tier 1 `partial=True` `Part.from_json`, and fails closed on unexpected errors. |
+| **1** | `before_model_callbacks` | `before_model_callbacks/before_model_guard/python_code.py` | Isolates `hide_tool` calls (`end_session`, `transfer_to_agent`, plus post-tool `returned_tool`), short-circuits after `call_complete == "released"`, completes latched post-tool farewells (`call_complete == "true"`) directly with closing text + optional live UI JSON + `Part.from_end_session` without a Pass 2 LLM call, checks `pass_count <= 8` before primary partial return, validates `target_agent` against `_ALLOWED_AGENTS` for silent `Part.from_agent_transfer`, serializes `json.dumps(view)` before stamping `ui_emitted_seq` on primary `partial=True` `Part.from_json`, and fails closed on unexpected errors. |
 | **2** | `after_model_callbacks[0]` | `after_model_callbacks/after_model_guard/python_code.py` | Unified post-model guard: skips `llm_response.partial` streaming chunks and already-released farewells, strips forbidden `transfer_to_agent`, `end_session`, and `search_help` calls even in mixed multi-call responses, strips case-insensitive `[Diagnosis context: ...]` notes (including voice pronunciation hints) and closed/unclosed `<untrusted_web_snippet>` blocks, inserts a safe spoken fallback when all visible text is removed, and provides defense-in-depth `Part.from_end_session` attachment when `call_complete == "true"`. |
 
 ## 4. Session State Contract (`app.json` `variableDeclarations`)
@@ -101,7 +101,7 @@ All `OBJECT` variables declare `{"type": "OBJECT", "required": []}` with no `pro
 | `target_agent` | `STRING` | All 5 controllers | `before_model_guard` | Next agent ID for silent callback transfer (`""` once consumed). |
 | `handoff_context` | `OBJECT` | `assist_everyday_banking` | `assist_savings`, `assist_mortgages` | One-shot `{from_agent, vendor, freed_monthly_pence}` preserved across Everyday Banking / Savings / Mortgages hops; explicitly cleared to `{}` on `REWARDS` pivots (alongside spoke pending flags), `Home`/`Profile` navigation, or local consumption. |
 | `ui_view_state` | `OBJECT` | All 5 controllers | `before_model_guard`, `relay.py` | Monotonic `{seq, page, ...}` screen state (including per-merchant `anomaly_by_vendor` and rewards map/itinerary fields) synchronised to React. |
-| `ui_emitted_seq` | `STRING` | `before_model_guard` | `before_model_guard` | Highest `ui_view_state.seq` emitted by Tier 1 (`"0"` initial). |
+| `ui_emitted_seq` | `STRING` | `before_model_guard` | `before_model_guard` | Highest `ui_view_state.seq` emitted by `before_model_guard` (primary `partial=True` or farewell JSON parts, `"0"` initial). |
 | `unclear_count` | `STRING` | All 5 controllers | All 5 controllers | Shared 2-strike counter (`"0"` / `"1"`, resets to `"0"` and clears pending flags on Strike 2 without hanging up). |
 | `everyday_state` | `OBJECT` | `assist_everyday_banking` | `assist_everyday_banking` | Tracks `pending_anomaly_vendor`, `anomaly_by_vendor`, `pending_redirect_offer` (`{vendor, monthly_pence}` or `{}`), `last_discussed_subscription`. |
 | `mortgage_state` | `OBJECT` | `assist_mortgages` | `assist_mortgages` | Tracks `pending_savings_pivot` for renter deposit-timeline follow-up turns. |
@@ -131,7 +131,7 @@ flowchart LR
     Rewards --> WebRewards["web/src/data/rewardsCatalog.ts"]
     PolyUtils["proxy/src/proxy/polyline_utils.py"] --> SyncShared
     PolyUtils --> ProxyMaps
-    Tags["shared/composite_v2_tags.json"] --> Audit["scripts/audit_agent.py"]
+    Tags["shared/composite_v2_tags.json"] --> PyTest
     Tags --> ProxyRelay
     Parity["shared/parity_vectors.json"] --> PyParity["tests/test_parity_vectors.py"]
     Parity --> TsParity["web/src/__tests__/parityVectors.test.ts"]
@@ -141,10 +141,10 @@ flowchart LR
 
 | Layer | Command | What It Verifies |
 | :--- | :--- | :--- |
-| **1. Sync, Static Lint & Voice Audit** | `sync_shared.py --check`, `cxas lint`, `audit_agent.py`, `ruff check .`, `pyright` | Shared callback/eval sync, schema/prompt/callback rules (`T012`, `E001`-`E011`), `0` warnings, Ruff & Pyright checks, Composite v2 readiness. |
+| **1. Sync & Static Lint** | `sync_shared.py --check`, `cxas lint`, `ruff check .`, `pyright` | Shared callback/eval sync, schema/prompt/callback and Composite v2 voice lint rules (`A013`, `I017`, `I018`, `T012`, `E001`-`E011`), `0` warnings, Ruff & Pyright checks. |
 | **2. Offline Python & Proxy Suites** | `uv run --locked pytest -v` (`cloudbank/` & `proxy/`) | Byte-identical callbacks, AST helper parity, `protobuf.Struct` coercion, controller state matrix, server-owned personas, `ws_protocol.schema.json`, loopback/host/semaphore guards, mutual `iam`/`gcip` IAP JWT isolation, and offline `manage_gcip_users.py` / `deploy_gcip_iap.py` / `deploy_cloud_run.sh` pipelines. |
 | **3. Web & Auth UI Unit, Parity & Build Suites** | `npm test && npm run typecheck && npm run lint && npm run build` (`web/`) and `npm run build:ci` (`auth_ui/`) | Bundled TypeScript `AudioWorklet` resampling, `sessionMachine.ts` (`ptt` & `continuous`), `/api/auth/ping` & `IapSignOutLink`, exact parity vectors, React 19 + Tailwind v4 6-tab UI sync, `gcip-iap` tenant/provider validation, and zero-warning ESLint. |
-| **4. Live Proxy & Auth UI Playwright + axe-core E2E** | `make e2e` (`web/` & `auth_ui/`) | Real Chromium over Vite preview + direct `PROXY_STATIC_DIR` single-origin `proxy.main` (local, token, and hosted `gcip` modes) + loopback `BidiRunSession` test server, plus built `auth_ui` Firebase Hosting CSP/login/signout E2E: Tier 1 UI sync, strict HTTP CSP (`0` violations), `AudioWorklet` voice capture, `GoAway` resume, viewport `<Toast>`, keyboard/voice floor modes, and `0` WCAG 2.1 AA violations. |
+| **4. Live Proxy & Auth UI Playwright + axe-core E2E** | `make e2e` (`web/` & `auth_ui/`) | Real Chromium over Vite preview + direct `PROXY_STATIC_DIR` single-origin `proxy.main` (local, token, and hosted `gcip` modes) + loopback `BidiRunSession` test server, plus built `auth_ui` Firebase Hosting CSP/login/signout E2E: primary UI sync, strict HTTP CSP (`0` violations), `AudioWorklet` voice capture, `GoAway` resume, viewport `<Toast>`, keyboard/voice floor modes, and `0` WCAG 2.1 AA violations. |
 | **5. Platform NAIVE Goldens & Client-Side Simulations** | `python scripts/run_golden_evals.py sync <target>` / `run <target>`; `python scripts/run_simulations.py preflight` / `run <target> [FAKE\|REAL]` | Multi-segment NAIVE golden turn ordering (`toolCall -> agentResponse -> agentTransfer`) validated offline via `preflight`, scoped-synced by exact active managed golden names (filtering `sample_demo_only` in non-`sample_demo` mode), and executed by `run_golden_evals.py` from `evals/goldens/`; goal-oriented `SimulationEvals` scenarios in `evals/simulations/` validated offline via `run_simulations.py preflight` (zero RPCs) and executed client-side via `run_simulations.py run` (creating live CES sessions even in `FAKE` mode and sending traces to Vertex AI Gemini `global` for judging, without mutating remote CES evaluation resources). |
 
 ### DO / DO NOT Cheatsheet

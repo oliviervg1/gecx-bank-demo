@@ -1,6 +1,7 @@
 import calendar
 import logging
 import math
+from collections.abc import Callable
 from datetime import date
 from typing import Any, Literal
 
@@ -239,23 +240,30 @@ def _unclear_reset_home_response() -> dict[str, str]:
 
 
 # BEGIN GROUP: spoke_pivot
+_DEFAULT_SPOKE_PASS_LIMIT = 4
+
+
 def _stage_spoke_transfer(
     target_agent: str,
     label: str,
     *,
     clear_handoff: bool = False,
-    pass_limit: int = 4,
+    pass_limit: int = _DEFAULT_SPOKE_PASS_LIMIT,
+    on_stage: Callable[[], None] | None = None,
+    action: str = "",
 ) -> dict[str, str]:
-    """Guard pass count and stage target_agent for silent cross-spoke routing."""
+    """Guard pass count, run optional on_stage cleanup, and stage target_agent silently."""
     if int(context.state.get("pass_count") or "0") > pass_limit:
         return {
             "agent_action": f"Sure, tell me what you'd like to check on your {label}."
         }
+    if on_stage is not None:
+        on_stage()
     context.state["unclear_count"] = "0"
     if clear_handoff:
         context.state["handoff_context"] = {}
     context.state["target_agent"] = target_agent
-    return {"agent_action": f"Customer wants to explore {label}."}
+    return {"agent_action": action or f"Customer wants to explore {label}."}
 # END GROUP: spoke_pivot
 
 
@@ -593,23 +601,9 @@ def _next_payment_label(
 
 def _format_iso_month_year(iso_date: str) -> str:
     """Format valid YYYY-MM-DD as 'D Month YYYY' without timezone conversion."""
-    parts = iso_date.strip().split("-")
-    if (
-        len(parts) == 3
-        and len(parts[0]) == 4
-        and len(parts[1]) == 2
-        and len(parts[2]) == 2
-        and all(p.isdigit() for p in parts)
-    ):
-        year = int(parts[0])
-        month = int(parts[1])
-        day = int(parts[2])
-        if 2000 <= year <= 2100:
-            try:
-                date(year, month, day)
-                return f"{day} {_MONTH_NAMES[month - 1]} {year}"
-            except ValueError:
-                pass
+    parsed = _parse_iso_date_strict(iso_date, min_year=2000, max_year=2100)
+    if parsed is not None:
+        return f"{parsed.day} {_MONTH_NAMES[parsed.month - 1]} {parsed.year}"
     return iso_date
 
 
@@ -830,13 +824,15 @@ def _handle_switch_intent(switch_intent: str) -> dict:
             "REWARDS": ("rewards_agent", "local partner rewards"),
         }
         target, label = targets[switch_intent]
-        if int(context.state.get("pass_count") or "0") > 4:
-            return _stage_spoke_transfer(
-                target, label, clear_handoff=(switch_intent == "REWARDS")
-            )
-        context.state["mortgage_state"] = {}
+
+        def _clear_mortgage_state() -> None:
+            context.state["mortgage_state"] = {}
+
         return _stage_spoke_transfer(
-            target, label, clear_handoff=(switch_intent == "REWARDS")
+            target,
+            label,
+            clear_handoff=(switch_intent == "REWARDS"),
+            on_stage=_clear_mortgage_state,
         )
 
     return _handle_unclear()

@@ -49,23 +49,12 @@ export const OFFSET_TO_PERIOD: Record<0 | 1 | 2, SpendingPeriod> = {
 
 const ISO_DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/
 
-function pad2(n: number): string {
-  return n < 10 ? `0${n}` : `${n}`
-}
-
 function monthNameAt(zeroBasedMonth: number): string {
   return MONTH_NAMES[zeroBasedMonth] ?? 'January'
 }
 
 function shortMonthNameAt(zeroBasedMonth: number): string {
   return SHORT_MONTH_NAMES[zeroBasedMonth] ?? 'Jan'
-}
-
-export function formatIsoDate(date: Date): string {
-  const y = date.getFullYear()
-  const m = date.getMonth() + 1
-  const d = date.getDate()
-  return `${y}-${pad2(m)}-${pad2(d)}`
 }
 
 export function isValidIsoCalendarDate(raw: string): boolean {
@@ -98,13 +87,6 @@ export function parseDemoDateComponents(demoDate: string): {
     }
   }
   return { year: 2026, month: 11, day: 24 }
-}
-
-/**
- * Default anchored demo date: the 24th of `now`'s local calendar month (valid in all 12 months).
- */
-export function defaultDemoDateForNow(now: Date = new Date()): string {
-  return formatIsoDate(new Date(now.getFullYear(), now.getMonth(), 24))
 }
 
 export function readDemoDateFromSearch(

@@ -50,11 +50,6 @@
         "lastUiSeq": {
           "type": ["integer", "null"],
           "minimum": 0
-        },
-        "clientVersion": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 100
         }
       }
     },
@@ -220,7 +215,7 @@
     "ServerUiState": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "state", "tier"],
+      "required": ["type", "state"],
       "properties": {
         "type": {
           "type": "string",
@@ -228,10 +223,6 @@
         },
         "state": {
           "$ref": "#/definitions/ui_view_state"
-        },
-        "tier": {
-          "type": "integer",
-          "enum": [1, 2, 3]
         }
       }
     },

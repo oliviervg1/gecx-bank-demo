@@ -15,9 +15,9 @@ from conftest import FakeUpstream
 from proxy import relay as relay_mod
 from proxy.protocol import (
     MAX_CLIENT_FRAME_BYTES,
-    AudioFrame,
     BinaryFrameError,
     BrowserDisconnectError,
+    ClientAudio,
     ClientStart,
     ClientStop,
     ClientText,
@@ -28,8 +28,6 @@ from proxy.relay import (
     SILENCE_100MS_16KHZ_BYTES,
     Relay,
     is_allowed_citation_url,
-    is_allowed_maps_attribution_url,
-    is_allowed_maps_link_url,
     sanitize_server_text,
 )
 
@@ -92,7 +90,7 @@ async def test_relays_config_variables_ready_audio_text_and_transcript(
         persona_variables={"persona_id": "chloe", "first_name": "Chloe"},
     )
     task = asyncio.create_task(
-        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        relay.run(start=ClientStart(type="start", persona="chloe"))
     )
     try:
         cfg = await fake_upstream.recv_from_proxy()
@@ -106,7 +104,7 @@ async def test_relays_config_variables_ready_audio_text_and_transcript(
         vars_frame = await fake_upstream.recv_from_proxy()
         assert vars_frame["realtimeInput"]["variables"]["first_name"] == "Chloe"
 
-        await browser.push(AudioFrame(data=PCM_CHUNK_A).model_dump_json())
+        await browser.push(ClientAudio(data=PCM_CHUNK_A).model_dump_json())
         assert (
             await fake_upstream.recv_from_proxy()
         )["realtimeInput"]["audio"] == PCM_CHUNK_A
@@ -120,13 +118,14 @@ async def test_relays_config_variables_ready_audio_text_and_transcript(
         await browser.push('{"type":"audio","data":"AAAA"}')  # 3 decoded bytes -> odd PCM16
         await browser.push('{"type":"tool_response","id":"1","response":{}}')
         await browser.push('{"type":"start","persona":"david"}')
-        await browser.push(AudioFrame(data=PCM_CHUNK_B).model_dump_json())
+        await browser.push(ClientAudio(data=PCM_CHUNK_B).model_dump_json())
         next_upstream = await fake_upstream.recv_from_proxy()
         assert next_upstream == {"realtimeInput": {"audio": PCM_CHUNK_B}}
         assert browser.closed is False
 
-        # Odd-byte upstream audio is also dropped safely
-        await fake_upstream.inject({"sessionOutput": {"audio": "AAAA"}})
+        # Empty upstream audio is dropped while valid TTS audio forwards without hot-path b64decode
+        await fake_upstream.inject({"sessionOutput": {"audio": ""}})
+        await fake_upstream.inject({"sessionOutput": {"audio": PCM_CHUNK_A}})
         await fake_upstream.inject(
             {"recognitionResult": {"transcript": "Hello there", "isFinal": True}}
         )
@@ -150,7 +149,9 @@ async def test_relays_config_variables_ready_audio_text_and_transcript(
             {"type": "error", "message": "invalid audio frame", "field": "data"},
             {"type": "error", "message": "unknown client message", "field": "type"},
         ]
-        assert not any(m["type"] == "audio" for m in msgs)
+        assert [m for m in msgs if m["type"] == "audio"] == [
+            {"type": "audio", "data": PCM_CHUNK_A}
+        ]
         assert {"type": "transcript", "text": "Hello there", "isFinal": True} in msgs
         assert {"type": "interrupt"} in msgs
         assert {
@@ -176,7 +177,7 @@ async def test_five_malformed_client_frames_disconnect_with_1008(
         session_id="sess-strikes",
     )
     task = asyncio.create_task(
-        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        relay.run(start=ClientStart(type="start", persona="chloe"))
     )
     await fake_upstream.recv_from_proxy()
 
@@ -215,7 +216,6 @@ async def test_session_resume_skips_variable_reseeding_and_honors_last_ui_seq(
                 persona="chloe",
                 sessionId=sid,
                 lastUiSeq=4,
-                clientVersion=3,
             )
         )
     )
@@ -224,7 +224,7 @@ async def test_session_resume_skips_variable_reseeding_and_honors_last_ui_seq(
         assert first_frame["config"]["session"].endswith(f"/sessions/{sid}")
 
         # Next client frame must immediately be audio (no realtimeInput.variables sent on resume)
-        await browser.push(AudioFrame(data=PCM_CHUNK_A).model_dump_json())
+        await browser.push(ClientAudio(data=PCM_CHUNK_A).model_dump_json())
         second_frame = await fake_upstream.recv_from_proxy()
         assert second_frame == {"realtimeInput": {"audio": PCM_CHUNK_A}}
 
@@ -264,7 +264,7 @@ async def test_session_resume_skips_variable_reseeding_and_honors_last_ui_seq(
         msgs = browser.parsed_messages()
         ui_msgs = [m for m in msgs if m["type"] == "ui_state"]
         assert ui_msgs == [
-            {"type": "ui_state", "tier": 1, "state": {"seq": 5, "page": "savings"}}
+            {"type": "ui_state", "state": {"seq": 5, "page": "savings"}}
         ]
         # turnIndex=0 is preserved (not treated as falsy None)
         tc_msgs = [m for m in msgs if m["type"] == "turn_complete"]
@@ -302,7 +302,7 @@ async def test_idle_watchdog_ignores_ambient_audio_and_empty_transcripts_and_enf
         max_idle_seconds=0.16,
     )
     task = asyncio.create_task(
-        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        relay.run(start=ClientStart(type="start", persona="chloe"))
     )
     cfg = await fake_upstream.recv_from_proxy()
     assert "config" in cfg
@@ -311,7 +311,7 @@ async def test_idle_watchdog_ignores_ambient_audio_and_empty_transcripts_and_enf
     assert keepalive_frame == {"realtimeInput": {"audio": SILENCE_100MS_16KHZ_B64}}
 
     for _ in range(4):
-        await browser.push(AudioFrame(data=PCM_CHUNK_A).model_dump_json())
+        await browser.push(ClientAudio(data=PCM_CHUNK_A).model_dump_json())
         await fake_upstream.inject({"recognitionResult": {"transcript": "   "}})
         await fake_upstream.inject({"sessionOutput": {}})
         await asyncio.sleep(0.03)
@@ -338,7 +338,7 @@ async def test_idle_watchdog_ignores_ambient_audio_and_empty_transcripts_and_enf
         max_session_seconds=0.14,
     )
     life_task = asyncio.create_task(
-        relay_life.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        relay_life.run(start=ClientStart(type="start", persona="chloe"))
     )
     await upstream_life.recv_from_proxy()
     for _ in range(3):
@@ -540,10 +540,10 @@ async def test_three_tier_ui_state_extraction_float_seq_coercion_and_session_res
         session_id="sess-a",
     )
     task = asyncio.create_task(
-        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        relay.run(start=ClientStart(type="start", persona="chloe"))
     )
     try:
-        # Tier 1 partial payload (seq=1) -> emitted once with tier=1
+        # Primary partial payload (seq=1) -> emitted once without tier field
         await fake_upstream.inject(
             {
                 "sessionOutput": {
@@ -557,7 +557,7 @@ async def test_three_tier_ui_state_extraction_float_seq_coercion_and_session_res
                 }
             }
         )
-        # Duplicate seq=1 in Tier 2 payload and Tier 3 updatedVariables on turnCompleted -> deduplicated
+        # Duplicate seq=1 in completed primary payload and fallback updatedVariables -> deduplicated
         await fake_upstream.inject(
             {
                 "sessionOutput": {
@@ -599,7 +599,7 @@ async def test_three_tier_ui_state_extraction_float_seq_coercion_and_session_res
             {"sessionOutput": {"text": "<warm><positive> <throat-clearing>"}}
         )
 
-        # Turn 2: Tier 1/2 absent, Tier 3 ignored when turn_completed=False
+        # Turn 2: primary payload absent, fallback diagnosticInfo ignored when turn_completed=False
         await fake_upstream.inject(
             {
                 "session_output": {
@@ -677,7 +677,6 @@ async def test_three_tier_ui_state_extraction_float_seq_coercion_and_session_res
         assert ui_msgs == [
             {
                 "type": "ui_state",
-                "tier": 1,
                 "state": {
                     "seq": 1,
                     "page": "spending",
@@ -688,7 +687,6 @@ async def test_three_tier_ui_state_extraction_float_seq_coercion_and_session_res
             },
             {
                 "type": "ui_state",
-                "tier": 3,
                 "state": {
                     "seq": 3,
                     "page": "savings",
@@ -718,7 +716,7 @@ async def test_three_tier_ui_state_extraction_float_seq_coercion_and_session_res
         session_id="sess-b",
     )
     task_b = asyncio.create_task(
-        relay_b.run(start=ClientStart(type="start", persona="david", clientVersion=3))
+        relay_b.run(start=ClientStart(type="start", persona="david"))
     )
     try:
         await upstream_b.inject(
@@ -745,7 +743,7 @@ async def test_forwards_filtered_search_suggestions_and_drains_farewell_audio_be
         session_id="sess-farewell",
     )
     task = asyncio.create_task(
-        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        relay.run(start=ClientStart(type="start", persona="chloe"))
     )
     try:
         await fake_upstream.inject(
@@ -798,6 +796,7 @@ async def test_forwards_filtered_search_suggestions_and_drains_farewell_audio_be
             {
                 "sessionOutput": {
                     "audio": chunk2,
+                    "payload": {"seq": 4, "page": "home"},
                     "turnCompleted": True,
                     "endSession": {},
                 }
@@ -818,9 +817,21 @@ async def test_forwards_filtered_search_suggestions_and_drains_farewell_audio_be
             }
         ]
 
+        # Fresh completed primary farewell payload (with no diagnosticInfo copy) emits once before turn_complete and end
+        ui_indices = [i for i, m in enumerate(msgs) if m["type"] == "ui_state"]
+        assert len(ui_indices) == 1
+        ui_idx = ui_indices[0]
+        assert msgs[ui_idx] == {
+            "type": "ui_state",
+            "state": {"seq": 4, "page": "home"},
+        }
+        farewell_tc_idx = [
+            i for i, m in enumerate(msgs) if m["type"] == "turn_complete"
+        ][-1]
         end_indices = [i for i, m in enumerate(msgs) if m["type"] == "end"]
         assert len(end_indices) == 1
         end_idx = end_indices[0]
+        assert ui_idx < farewell_tc_idx < end_idx
         audio_indices = [
             i
             for i, m in enumerate(msgs)
@@ -871,7 +882,7 @@ async def test_held_end_session_flushed_when_upstream_drops_with_connection_clos
         session_id="sess-drop",
     )
     with pytest.raises(websockets.exceptions.ConnectionClosedError):
-        await relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        await relay.run(start=ClientStart(type="start", persona="chloe"))
 
     assert relay.ended_cleanly is True
     msgs = browser.parsed_messages()
@@ -894,7 +905,7 @@ async def test_emits_server_end_from_diagnostic_tool_call_or_released_variable(
         session_id="sess-diag-tc",
     )
     task_tc = asyncio.create_task(
-        relay_tc.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        relay_tc.run(start=ClientStart(type="start", persona="chloe"))
     )
     try:
         await fake_upstream.inject({"sessionOutput": {"audio": chunk, "turnIndex": 1}})
@@ -944,7 +955,7 @@ async def test_emits_server_end_from_diagnostic_tool_call_or_released_variable(
         session_id="sess-diag-var",
     )
     task_var = asyncio.create_task(
-        relay_var.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        relay_var.run(start=ClientStart(type="start", persona="chloe"))
     )
     try:
         await upstream_var.inject({"sessionOutput": {"audio": chunk, "turnIndex": 1}})
@@ -993,7 +1004,7 @@ async def test_relay_task_group_propagates_external_cancellation_cleanly(
         session_id="sess-cancel",
     )
     task = asyncio.create_task(
-        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        relay.run(start=ClientStart(type="start", persona="chloe"))
     )
     await fake_upstream.recv_from_proxy()
     task.cancel()
@@ -1012,7 +1023,7 @@ async def test_relay_task_group_propagates_external_cancellation_cleanly(
         session_id="sess-cancel-active",
     )
     active_task = asyncio.create_task(
-        active_relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        active_relay.run(start=ClientStart(type="start", persona="chloe"))
     )
     await active_upstream.recv_from_proxy()
     await asyncio.sleep(0.01)
@@ -1046,7 +1057,7 @@ async def test_relay_child_failure_preserves_zero_caller_cancelling_count() -> N
     assert caller.cancelling() == 0
 
     with pytest.raises(BinaryFrameError):
-        await relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        await relay.run(start=ClientStart(type="start", persona="chloe"))
 
     assert caller.cancelling() == 0
     assert upstream.closed is True
@@ -1075,7 +1086,7 @@ async def test_client_location_direct_forwarding_revocation_bypass_and_zero_coor
     )
     caplog.set_level(logging.DEBUG)
     task = asyncio.create_task(
-        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        relay.run(start=ClientStart(type="start", persona="chloe"))
     )
     try:
         await upstream.recv_from_proxy()  # initial config
@@ -1105,7 +1116,7 @@ async def test_client_location_direct_forwarding_revocation_bypass_and_zero_coor
         await browser.push(
             json.dumps({"type": "location", "lat": 53.796812, "lng": -1.544249, "grantId": 2})
         )
-        await browser.push(AudioFrame(data=PCM_CHUNK_A).model_dump_json())
+        await browser.push(ClientAudio(data=PCM_CHUNK_A).model_dump_json())
         await browser.push(json.dumps({"type": "text", "text": "Where can I use my offers?"}))
         assert (await upstream.recv_from_proxy())["realtimeInput"]["variables"]["customer_location"] == {
             "lat": 53.797,
@@ -1148,7 +1159,7 @@ async def test_client_location_direct_forwarding_revocation_bypass_and_zero_coor
         # never increments strikes, and preserves FIFO ordering for subsequent audio and text!
         await browser.push(json.dumps({"type": "location", "lat": None, "lng": None}))
         await browser.push(json.dumps({"type": "location", "lat": None, "lng": None}))
-        await browser.push(AudioFrame(data=PCM_CHUNK_B).model_dump_json())
+        await browser.push(ClientAudio(data=PCM_CHUNK_B).model_dump_json())
         await browser.push(json.dumps({"type": "text", "text": "After clear"}))
         assert await upstream.recv_from_proxy() == {"realtimeInput": {"audio": PCM_CHUNK_B}}
         assert await upstream.recv_from_proxy() == {"realtimeInput": {"text": "After clear"}}
@@ -1205,7 +1216,7 @@ async def test_rejected_location_frame_clears_upstream_immediately_and_survives_
     bad_location_frames = [
         ('{"type":"location","lat":53.482491,"lng":-2.235619}', "location"),
         ('{"type":"location","lat":53.482491,"lng":null}', "location"),
-        ('{"type":"location","lat":99.123456,"lng":-2.235643,"grantId":2}', "lat"),
+        ('{"type":"location","lat":99.123456,"lng":-2.235643,"grantId":2}', "location"),
         ('{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":2,"extra":1}', "location"),
         ('{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":2,"text":"oops"}', "location"),
         ('{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":2,"persona":"chloe"}', "location"),
@@ -1224,7 +1235,7 @@ async def test_rejected_location_frame_clears_upstream_immediately_and_survives_
             session_id=sid,
         )
         task = asyncio.create_task(
-            relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+            relay.run(start=ClientStart(type="start", persona="chloe"))
         )
         try:
             await upstream.recv_from_proxy()  # config
@@ -1271,7 +1282,6 @@ async def test_rejected_location_frame_clears_upstream_immediately_and_survives_
                 type="start",
                 persona="chloe",
                 sessionId=resumed_sid,
-                clientVersion=3,
             )
         )
     )
@@ -1303,7 +1313,7 @@ async def test_rejected_location_frame_clears_upstream_immediately_and_survives_
         location_rate_limit_window_seconds=10.0,
     )
     t_race = asyncio.create_task(
-        relay_race.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        relay_race.run(start=ClientStart(type="start", persona="chloe"))
     )
     try:
         await upstream_race.recv_from_proxy()  # config
@@ -1366,7 +1376,6 @@ async def test_rejected_location_frame_clears_upstream_immediately_and_survives_
                 type="start",
                 persona="chloe",
                 sessionId="sess-delayed-race",
-                clientVersion=3,
             )
         )
     )
@@ -1392,25 +1401,58 @@ async def test_rejected_location_frame_clears_upstream_immediately_and_survives_
 async def test_rewards_ui_state_nested_struct_coercion_and_separate_maps_url_allowlists(
     fake_upstream: FakeUpstream,
 ) -> None:
-    # 1. Dedicated Maps attribution vs Maps deep link vs vendor help citation separation
+    # 1. Dedicated Maps attribution vs Maps deep link (enforced by ui_view_state.schema.json) vs help citations
+    def _accepts_maps_link(uri: str) -> bool:
+        return (
+            relay_mod._normalize_ui_view_state(
+                {
+                    "seq": 1,
+                    "page": "rewards",
+                    "rewards_items": {
+                        "m-1": {
+                            "distance_meters": 100,
+                            "duration_minutes": 2,
+                            "distance_status": "live",
+                            "hours_text": "Open 09:00-17:00",
+                            "hours_status": "verified",
+                            "maps_uri": uri,
+                        }
+                    },
+                }
+            )
+            is not None
+        )
+
+    def _accepts_maps_attr(uri: str) -> bool:
+        return (
+            relay_mod._normalize_ui_view_state(
+                {
+                    "seq": 1,
+                    "page": "rewards",
+                    "maps_sources": [{"title": "Google Maps", "uri": uri, "kind": "place"}],
+                }
+            )
+            is not None
+        )
+
     for ok_link in (
         "https://maps.google.com/?cid=1234567890",
         "https://maps.google.com/maps/place/?q=place_id:ChIJ123",
         "https://www.google.com/maps/dir/?api=1&destination=53.48,-2.23",
         "https://maps.app.goo.gl/abcDEF123456",
     ):
-        assert is_allowed_maps_link_url(ok_link) is True, ok_link
-        assert is_allowed_maps_attribution_url(ok_link) is True, ok_link
+        assert _accepts_maps_link(ok_link) is True, ok_link
+        assert _accepts_maps_attr(ok_link) is True, ok_link
         assert is_allowed_citation_url(ok_link) is False, ok_link
 
     weather_search = "https://www.google.com/search?q=weather+Manchester+UK"
-    assert is_allowed_maps_attribution_url(weather_search) is True
-    assert is_allowed_maps_link_url(weather_search) is False
+    assert _accepts_maps_attr(weather_search) is True
+    assert _accepts_maps_link(weather_search) is False
     assert is_allowed_citation_url(weather_search) is False
 
     assert is_allowed_citation_url("https://help.netflix.com/en/node/407") is True
-    assert is_allowed_maps_attribution_url("https://help.netflix.com/en/node/407") is False
-    assert is_allowed_maps_link_url("https://help.netflix.com/en/node/407") is False
+    assert _accepts_maps_attr("https://help.netflix.com/en/node/407") is False
+    assert _accepts_maps_link("https://help.netflix.com/en/node/407") is False
 
     for bad_maps_url in (
         "http://maps.google.com/?cid=1234567890",
@@ -1419,13 +1461,18 @@ async def test_rewards_ui_state_nested_struct_coercion_and_separate_maps_url_all
         "https://maps.google.com#frag1234567890",
         "https://www.google.com/maps#frag1234567890",
         "https://www.google.com/search#frag1234567890",
+        "https://www.google.com/search?",
         "https://www.google.com/accounts/login?foo=bar",
         "https://www.google.com/maps/../search?q=x",
         "https://www.google.com/maps/%2e%2e/search?q=x",
+        "https://www.google.com/maps/%5csearch?q=x",
+        "https://maps.app.goo.gl/",
+        "https://maps.app.goo.gl/?q=1234567890",
         "https://maps.app.goo.gl?foo=bar1234567890",
         "https://evil.example/maps/?cid=1234567890",
     ):
-        assert is_allowed_maps_attribution_url(bad_maps_url) is False, bad_maps_url
+        assert _accepts_maps_attr(bad_maps_url) is False, bad_maps_url
+        assert _accepts_maps_link(bad_maps_url) is False, bad_maps_url
 
     # 2. Protobuf Struct float coercion inside nested rewards_items, legs, and weather
     browser = FakeBrowser()
@@ -1436,7 +1483,7 @@ async def test_rewards_ui_state_nested_struct_coercion_and_separate_maps_url_all
         session_id="sess-rewards-ui",
     )
     task = asyncio.create_task(
-        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        relay.run(start=ClientStart(type="start", persona="chloe"))
     )
     try:
         await fake_upstream.inject(
@@ -1594,7 +1641,7 @@ async def test_relay_preserves_streaming_newlines_across_split_frames_and_same_i
         session_id="s-stream-nl",
     )
     task = asyncio.create_task(
-        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        relay.run(start=ClientStart(type="start", persona="chloe"))
     )
     try:
         await fake_upstream.recv_from_proxy()
@@ -1684,7 +1731,6 @@ async def test_relay_preserves_streaming_newlines_across_split_frames_and_same_i
                 type="start",
                 persona="chloe",
                 sessionId="s-stream-nl",
-                clientVersion=3,
             )
         )
     )
@@ -1707,53 +1753,10 @@ async def test_relay_preserves_streaming_newlines_across_split_frames_and_same_i
 
 
 @pytest.mark.asyncio
-async def test_relay_rejects_outdated_v1_clients_before_upstream_traffic(
+async def test_relay_direct_grant_id_and_ui_state_schema_coercion_and_privacy(
     fake_upstream: FakeUpstream,
 ) -> None:
-    """Direct Relay.run rejects omitted or v1 clientVersion on both fresh and resumed starts."""
-    for start_msg in (
-        ClientStart(type="start", persona="chloe"),
-        ClientStart(type="start", persona="chloe", clientVersion=1),
-        ClientStart(
-            type="start",
-            persona="chloe",
-            sessionId="3f1c8a2e-9b47-4d6a-8e21-5c7b0d9f4a13",
-            clientVersion=1,
-        ),
-        ClientStart(
-            type="start",
-            persona="chloe",
-            sessionId="3f1c8a2e-9b47-4d6a-8e21-5c7b0d9f4a13",
-            clientVersion=2,
-        ),
-    ):
-        upstream = FakeUpstream()
-        browser = FakeBrowser()
-        relay = Relay(
-            browser=browser,
-            upstream=upstream,
-            app_resource="apps/x",
-            session_id="3f1c8a2e-9b47-4d6a-8e21-5c7b0d9f4a13",
-        )
-        await relay.run(start=start_msg)
-        assert relay.ended_cleanly is True
-        assert browser.closed is True
-        assert browser.close_code == 1008
-        assert upstream.closed is True
-        assert upstream._from_proxy.empty()
-        assert browser.parsed_messages() == [
-            {
-                "type": "session_expired",
-                "message": relay_mod.OUTDATED_CLIENT_MESSAGE,
-            }
-        ]
-
-
-@pytest.mark.asyncio
-async def test_relay_direct_grant_id_and_v3_ui_state_schema_coercion_and_privacy(
-    fake_upstream: FakeUpstream,
-) -> None:
-    """Verify direct (lat, lng, grant_id) forwarding, schema-driven Struct coercion, rejection of legacy rewards_category, and privacy gates."""
+    """Verify direct (lat, lng, grant_id) forwarding, schema-driven Struct coercion, rejection of unknown fields, and privacy gates."""
     browser = FakeBrowser()
     relay = Relay(
         browser=browser,
@@ -1762,7 +1765,7 @@ async def test_relay_direct_grant_id_and_v3_ui_state_schema_coercion_and_privacy
         session_id="sess-v3-grants",
     )
     task = asyncio.create_task(
-        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        relay.run(start=ClientStart(type="start", persona="chloe"))
     )
     try:
         await fake_upstream.recv_from_proxy()
@@ -1843,14 +1846,14 @@ async def test_relay_direct_grant_id_and_v3_ui_state_schema_coercion_and_privacy
                 }
             }
         )
-        # 5. Rejected legacy rewards_category + privacy/type/role/overflow violations
+        # 5. Rejected unknown field + privacy/type/role/overflow violations
         for seq_num, bad_payload in (
             (
                 99,
                 {
                     "page": "rewards",
                     "rewards_view": "nearby",
-                    "rewards_category": "food_and_drink",
+                    "unknown_field": "unexpected",
                 },
             ),
             (
@@ -2001,7 +2004,7 @@ async def test_relay_strips_prosody_and_composite_tags_across_streamed_frame_bou
         session_id="s-stream-prosody",
     )
     task = asyncio.create_task(
-        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        relay.run(start=ClientStart(type="start", persona="chloe"))
     )
     try:
         await fake_upstream.recv_from_proxy()
@@ -2072,7 +2075,7 @@ async def test_relay_stateful_sanitizer_strips_split_tags_blocks_overflow_interr
         on_sanitizer_state_change=lambda st: persisted_state.__setitem__("state", st),
     )
     task = asyncio.create_task(
-        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        relay.run(start=ClientStart(type="start", persona="chloe"))
     )
     try:
         await fake_upstream.recv_from_proxy()
@@ -2148,7 +2151,6 @@ async def test_relay_stateful_sanitizer_strips_split_tags_blocks_overflow_interr
                 type="start",
                 persona="chloe",
                 sessionId="s-split-1",
-                clientVersion=3,
             )
         )
     )
@@ -2220,7 +2222,7 @@ async def test_streaming_sanitizer_repeated_short_prefix_and_deep_diagnosis_resu
     upstream = FakeUpstream()
     relay = Relay(browser=browser, upstream=upstream, app_resource="apps/x", session_id="s-f1")
     task = asyncio.create_task(
-        relay.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        relay.run(start=ClientStart(type="start", persona="chloe"))
     )
     try:
         await browser.wait_for_message("ready")
@@ -2258,7 +2260,7 @@ async def test_streaming_sanitizer_repeated_short_prefix_and_deep_diagnosis_resu
             initial_sanitizer_state=init_state,
         )
         t_res = asyncio.create_task(
-            r_res.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+            r_res.run(start=ClientStart(type="start", persona="chloe"))
         )
         try:
             await b_res.wait_for_message("ready")
@@ -2316,7 +2318,7 @@ async def test_streaming_sanitizer_repeated_short_prefix_and_deep_diagnosis_resu
             initial_sanitizer_state=init_state,
         )
         t_c = asyncio.create_task(
-            r_c.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+            r_c.run(start=ClientStart(type="start", persona="chloe"))
         )
         try:
             await b_c.wait_for_message("ready")
@@ -2350,7 +2352,7 @@ async def test_streaming_sanitizer_repeated_short_prefix_and_deep_diagnosis_resu
         initial_sanitizer_state={"b": "untrusted_web_snippet"},
     )
     t_ws = asyncio.create_task(
-        r_ws.run(start=ClientStart(type="start", persona="chloe", clientVersion=3))
+        r_ws.run(start=ClientStart(type="start", persona="chloe"))
     )
     try:
         await b_ws.wait_for_message("ready")

@@ -1,7 +1,8 @@
 import math
+import re
 from datetime import date, datetime, timedelta
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 
@@ -76,73 +77,37 @@ def _is_within_route_bounds(dist_meters: int, duration_minutes: int) -> bool:
     )
 
 
-def _parse_strict_https_url(raw_url: str) -> tuple[str, str, str] | None:
-    """Validate strict lowercase HTTPS URL aligned character-for-character with ui_view_state.schema.json."""
+# Aligned with shared/ui_view_state.schema.json (safeGoogleMapsHttpsUri / safeMapsAttributionHttpsUri).
+_MAPS_LINK_RE = re.compile(
+    r"^https://(?:maps\.google\.com(?:/|\?|$)|www\.google\.com/maps(?:/|\?|$)|maps\.app\.goo\.gl/[^\s#/?])"
+)
+_MAPS_ATTRIBUTION_RE = re.compile(
+    r"^https://(?:maps\.google\.com(?:/|\?|$)|www\.google\.com/maps(?:/|\?|$)|maps\.app\.goo\.gl/[^\s#/?]|www\.google\.com/search\?[^\s#])"
+)
+_UNSAFE_URL_CHARS_RE = re.compile(r"(?:\.\.|%2[eE]|%5[cC]|\\|[<>\s\x00-\x1f\x7f])")
+
+
+def _matches_maps_url(raw_url: str, pattern: re.Pattern[str]) -> bool:
+    """Validate bounded strict lowercase HTTPS Maps/attribution URL against schema regex."""
     if not isinstance(raw_url, str) or not (24 <= len(raw_url) <= 512):
-        return None
-    if not raw_url.startswith("https://"):
-        return None
-    if any(
-        ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() or ch in "<>\\"
-        for ch in raw_url
-    ):
-        return None
-    low_raw = raw_url.lower()
-    if ".." in raw_url or "%2e" in low_raw:
-        return None
+        return False
+    if _UNSAFE_URL_CHARS_RE.search(raw_url) or not pattern.match(raw_url):
+        return False
     try:
         parsed = urlsplit(raw_url)
     except ValueError:
-        return None
-    if parsed.scheme != "https" or parsed.username is not None or parsed.password is not None:
-        return None
-    # Exact lowercase netloc rejects mixed-case hosts, explicit :443 ports, userinfo, and trailing dots.
-    netloc = parsed.netloc
-    if netloc not in ("maps.google.com", "www.google.com", "maps.app.goo.gl"):
-        return None
-    # Match schema boundary: reject fragment immediately after host or /maps without '/' or '?'.
-    if parsed.fragment and not parsed.query:
-        if netloc == "maps.google.com" and not parsed.path:
-            return None
-        if netloc == "www.google.com" and parsed.path == "/maps":
-            return None
-    for candidate_path in (parsed.path, unquote(parsed.path)):
-        if "\\" in candidate_path or any(seg == ".." for seg in candidate_path.split("/")):
-            return None
-    return netloc, parsed.path, parsed.query
+        return False
+    return parsed.scheme == "https" and parsed.username is None and parsed.password is None
 
 
 def _is_valid_maps_attribution_url(raw_url: str) -> bool:
     """Allow exact Google Maps and Google Search attribution HTTPS URLs matching ui_view_state schema."""
-    parts = _parse_strict_https_url(raw_url)
-    if parts is None:
-        return False
-    host, path, query = parts
-    if host == "maps.google.com":
-        return path == "" or path.startswith("/")
-    if host == "maps.app.goo.gl":
-        return path.startswith("/") and len(path) > 1
-    if host == "www.google.com":
-        if path == "/maps" or path.startswith("/maps/"):
-            return True
-        if path == "/search" and bool(query):
-            return True
-    return False
+    return _matches_maps_url(raw_url, _MAPS_ATTRIBUTION_RE)
 
 
 def _is_valid_google_maps_link(raw_url: str) -> bool:
     """Allow exact Google Maps deep links (never Google Search URLs) for venue buttons."""
-    parts = _parse_strict_https_url(raw_url)
-    if parts is None:
-        return False
-    host, path, _ = parts
-    if host == "maps.google.com":
-        return path == "" or path.startswith("/")
-    if host == "maps.app.goo.gl":
-        return path.startswith("/") and len(path) > 1
-    if host == "www.google.com":
-        return path == "/maps" or path.startswith("/maps/")
-    return False
+    return _matches_maps_url(raw_url, _MAPS_LINK_RE)
 
 
 def _is_valid_polyline(raw_poly: Any) -> bool:

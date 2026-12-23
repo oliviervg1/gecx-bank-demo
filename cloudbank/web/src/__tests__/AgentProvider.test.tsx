@@ -94,7 +94,6 @@ function installWebSocketSpy() {
 function Probe() {
   const {
     phase,
-    connState,
     authExpired,
     authMode,
     errorMessage,
@@ -115,7 +114,6 @@ function Probe() {
   return (
     <div>
       <span data-testid="phase">{phase}</span>
-      <span data-testid="conn">{connState}</span>
       <span data-testid="auth-expired">{authExpired ? 'true' : 'false'}</span>
       <span data-testid="auth-mode">{authMode ?? 'none'}</span>
       <span data-testid="error">{errorMessage ?? ''}</span>
@@ -194,7 +192,6 @@ describe('AgentProvider (sessionMachine integration)', () => {
         spy.instances[0]!.deliver({ type: 'ready', sessionId: 'live-42' })
         spy.instances[0]!.deliver({
           type: 'ui_state',
-          tier: 1,
           state: { seq: 4, page: 'savings', extra_monthly_pence: 4500 },
         })
       })
@@ -301,7 +298,6 @@ describe('AgentProvider (sessionMachine integration)', () => {
         spy.instances[0]!.deliver({ type: 'session_expired', message: 'paused' })
       })
       expect(screen.getByTestId('phase').textContent).toBe('paused')
-      expect(screen.getByTestId('conn').textContent).toBe('idle')
 
       act(() => {
         fireEvent.click(screen.getByText('switch-david'))
@@ -318,7 +314,6 @@ describe('AgentProvider (sessionMachine integration)', () => {
         fireEvent.click(screen.getByText('disconnect'))
       })
       expect(screen.getByTestId('phase').textContent).toBe('disconnected')
-      expect(screen.getByTestId('conn').textContent).toBe('idle')
     } finally {
       spy.restore()
     }
@@ -660,7 +655,6 @@ describe('AgentProvider (sessionMachine integration)', () => {
       act(() => {
         spy.instances[3]!.deliver({
           type: 'ui_state',
-          tier: 1,
           state: {
             seq: 1,
             page: 'rewards',
@@ -693,7 +687,6 @@ describe('AgentProvider (sessionMachine integration)', () => {
       act(() => {
         spy.instances[3]!.deliver({
           type: 'ui_state',
-          tier: 1,
           state: {
             seq: 2,
             page: 'rewards',
@@ -722,7 +715,6 @@ describe('AgentProvider (sessionMachine integration)', () => {
       act(() => {
         spy.instances[3]!.deliver({
           type: 'ui_state',
-          tier: 1,
           state: {
             seq: 3,
             page: 'rewards',
@@ -748,7 +740,6 @@ describe('AgentProvider (sessionMachine integration)', () => {
       act(() => {
         spy.instances[3]!.deliver({
           type: 'ui_state',
-          tier: 1,
           state: {
             seq: 4,
             page: 'rewards',
@@ -781,7 +772,6 @@ describe('AgentProvider (sessionMachine integration)', () => {
       act(() => {
         spy.instances[3]!.deliver({
           type: 'ui_state',
-          tier: 2,
           state: {
             seq: 4,
             page: 'rewards',
@@ -798,7 +788,6 @@ describe('AgentProvider (sessionMachine integration)', () => {
       act(() => {
         spy.instances[3]!.deliver({
           type: 'ui_state',
-          tier: 1,
           state: {
             seq: 5,
             page: 'rewards',
@@ -866,7 +855,6 @@ describe('AgentProvider (sessionMachine integration)', () => {
       act(() => {
         spy.instances[0]!.deliver({
           type: 'ui_state',
-          tier: 1,
           state: {
             seq: 1,
             page: 'rewards',
@@ -1038,7 +1026,6 @@ describe('AgentProvider (sessionMachine integration)', () => {
       act(() => {
         spy.instances[2]!.deliver({
           type: 'ui_state',
-          tier: 1,
           state: {
             seq: 1,
             page: 'rewards',
@@ -1081,7 +1068,6 @@ describe('AgentProvider (sessionMachine integration)', () => {
       act(() => {
         spy.instances[2]!.deliver({
           type: 'ui_state',
-          tier: 1,
           state: {
             seq: 2,
             page: 'rewards',
@@ -1298,8 +1284,12 @@ describe('AgentProvider (sessionMachine integration)', () => {
       disconnect: ReturnType<typeof vi.fn>
     }> = []
     const getUserMedia = vi.fn().mockImplementation(async () => ({
-      getTracks: () => [{ stop: vi.fn(), enabled: true }],
-      getAudioTracks: () => [{ stop: vi.fn(), enabled: true }],
+      getTracks: () => [
+        { stop: vi.fn(), enabled: true, addEventListener: vi.fn(), removeEventListener: vi.fn() },
+      ],
+      getAudioTracks: () => [
+        { stop: vi.fn(), enabled: true, addEventListener: vi.fn(), removeEventListener: vi.fn() },
+      ],
     }))
     Object.defineProperty(navigator, 'mediaDevices', {
       configurable: true,
@@ -1482,8 +1472,22 @@ describe('AgentProvider (sessionMachine integration)', () => {
       configurable: true,
       value: {
         getUserMedia: vi.fn().mockImplementation(async () => ({
-          getTracks: () => [{ stop: vi.fn(), enabled: true }],
-          getAudioTracks: () => [{ stop: vi.fn(), enabled: true }],
+          getTracks: () => [
+            {
+              stop: vi.fn(),
+              enabled: true,
+              addEventListener: vi.fn(),
+              removeEventListener: vi.fn(),
+            },
+          ],
+          getAudioTracks: () => [
+            {
+              stop: vi.fn(),
+              enabled: true,
+              addEventListener: vi.fn(),
+              removeEventListener: vi.fn(),
+            },
+          ],
         })),
       },
     })

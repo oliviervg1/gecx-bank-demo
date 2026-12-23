@@ -9,18 +9,20 @@ from typing import Any
 import pytest
 import referencing
 from jsonschema.validators import validator_for
+from pydantic import TypeAdapter
 
 from conftest import SHARED_DIR
 from proxy import protocol
 from proxy.protocol import (
     MAX_AUDIO_B64_LEN,
-    AudioFrame,
+    ClientAudio,
     ClientLocation,
     ClientMsg,
     ClientProtocolError,
     ClientStart,
     ClientStop,
     ClientText,
+    ServerAudio,
     ServerEnd,
     ServerError,
     ServerGoAway,
@@ -35,10 +37,19 @@ from proxy.protocol import (
     ServerTurnDiagnostics,
     ServerUiState,
     parse_client_msg,
-    parse_server_msg,
-    serialize_client_msg,
     serialize_server_msg,
 )
+
+_SERVER_ADAPTER: TypeAdapter[ServerMsg] = TypeAdapter(ServerMsg)
+
+
+def _serialize_client_msg_for_test(msg: ClientMsg) -> str:
+    if isinstance(msg, ClientLocation):
+        dumped = msg.model_dump(mode="json")
+        if dumped.get("grantId") is None:
+            dumped.pop("grantId", None)
+        return json.dumps(dumped, separators=(",", ":"))
+    return json.dumps(msg.model_dump(mode="json", exclude_none=True), separators=(",", ":"))
 
 WS_PROTOCOL_SCHEMA_PATH = SHARED_DIR / "ws_protocol.schema.json"
 UI_VIEW_STATE_SCHEMA_PATH = SHARED_DIR / "ui_view_state.schema.json"
@@ -90,7 +101,6 @@ def test_legacy_client_tool_messages_and_seed_variables_removed() -> None:
 
 def test_audio_ceiling_enforces_64kib_on_client_and_allows_larger_server_tts() -> None:
     assert MAX_AUDIO_B64_LEN == 87_384
-    assert protocol._MAX_AUDIO_B64_LEN == 87_384
 
     root_schema = json.loads(WS_PROTOCOL_SCHEMA_PATH.read_text(encoding="utf-8"))
     defs = root_schema["definitions"]
@@ -102,21 +112,26 @@ def test_audio_ceiling_enforces_64kib_on_client_and_allows_larger_server_tts() -
     exact_64k_b64 = base64.b64encode(b"\x01\x00" * 32_768).decode("ascii")
     assert len(exact_64k_b64) == 87_384
     parsed_ok = parse_client_msg(json.dumps({"type": "audio", "data": exact_64k_b64}))
-    assert isinstance(parsed_ok, AudioFrame)
+    assert isinstance(parsed_ok, ClientAudio)
 
-    # 65,540 bytes (87,388 base64 chars) exceeds client ceiling and reports clean field error
+    # First over-limit even PCM size (65,538 bytes, still 87,384 base64 chars) and 65,540 bytes (87,388 chars) both fail
+    over_64k_same_b64_len = base64.b64encode(b"\x01\x00" * 32_769).decode("ascii")
+    assert len(over_64k_same_b64_len) == 87_384
     over_64k_b64 = base64.b64encode(b"\x01\x00" * 32_770).decode("ascii")
     assert len(over_64k_b64) == 87_388
-    with pytest.raises(ValueError):
-        AudioFrame(type="audio", data=over_64k_b64)
-    with pytest.raises(ClientProtocolError) as exc_info:
-        parse_client_msg(json.dumps({"type": "audio", "data": over_64k_b64}))
-    assert exc_info.value.client_message == "audio frame exceeds maximum length"
-    assert exc_info.value.field == "data"
+    for oversized in (over_64k_same_b64_len, over_64k_b64):
+        with pytest.raises(ValueError):
+            ClientAudio(type="audio", data=oversized)
+        with pytest.raises(ClientProtocolError) as exc_info:
+            parse_client_msg(json.dumps({"type": "audio", "data": oversized}))
+        assert exc_info.value.client_message == "audio frame exceeds maximum length"
+        assert exc_info.value.field == "data"
 
-    # Server-to-browser 24 kHz TTS chunks larger than 64 KiB remain valid
-    server_tts = parse_server_msg(json.dumps({"type": "audio", "data": over_64k_b64}))
-    assert isinstance(server_tts, AudioFrame)
+    # Server-to-browser 24 kHz TTS chunks larger than 64 KiB construct without base64 decoding overhead
+    server_tts = _SERVER_ADAPTER.validate_json(
+        json.dumps({"type": "audio", "data": over_64k_b64})
+    )
+    assert isinstance(server_tts, ServerAudio)
     assert server_tts.data == over_64k_b64
 
 
@@ -126,7 +141,6 @@ def test_every_client_msg_round_trips_and_validates_against_ws_protocol_schema()
 
     cases: list[ClientMsg] = [
         ClientStart(type="start", persona="chloe"),
-        ClientStart(type="start", persona="chloe", clientVersion=3),
         ClientStart(
             type="start",
             persona="david",
@@ -134,7 +148,6 @@ def test_every_client_msg_round_trips_and_validates_against_ws_protocol_schema()
             demoDate="2026-11-24",
             sessionId="3f1c8a2e-9b47-4d6a-8e21-5c7b0d9f4a13",
             lastUiSeq=4,
-            clientVersion=3,
         ),
         ClientStart(
             type="start",
@@ -142,7 +155,7 @@ def test_every_client_msg_round_trips_and_validates_against_ws_protocol_schema()
             timeOfDay="evening",
             lastUiSeq=0,
         ),
-        AudioFrame(type="audio", data=even_pcm_b64),
+        ClientAudio(type="audio", data=even_pcm_b64),
         ClientText(type="text", text="How much did I spend this month?"),
         ClientLocation(type="location", lat=53.4824, lng=-2.2356, grantId=1),
         ClientLocation(type="location", lat=53, lng=-2, grantId=3),
@@ -151,7 +164,7 @@ def test_every_client_msg_round_trips_and_validates_against_ws_protocol_schema()
     ]
 
     for msg in cases:
-        raw = serialize_client_msg(msg)
+        raw = _serialize_client_msg_for_test(msg)
         decoded = json.loads(raw)
         if isinstance(msg, ClientLocation):
             assert "lat" in decoded and "lng" in decoded
@@ -175,22 +188,20 @@ def test_every_server_msg_round_trips_and_validates_against_ws_protocol_schema()
             {"type": "text", "text": "Hello", "partial": True},
         ),
         (
-            AudioFrame(type="audio", data=even_pcm_b64),
+            ServerAudio(type="audio", data=even_pcm_b64),
             {"type": "audio", "data": even_pcm_b64},
         ),
         (
-            ServerUiState(state={"seq": 1, "page": "home"}, tier=1),
-            {"type": "ui_state", "state": {"seq": 1, "page": "home"}, "tier": 1},
+            ServerUiState(state={"seq": 1, "page": "home"}),
+            {"type": "ui_state", "state": {"seq": 1, "page": "home"}},
         ),
         (
             ServerUiState(
                 state={"seq": 2, "page": "savings", "extra_monthly_pence": 4500},
-                tier=3,
             ),
             {
                 "type": "ui_state",
                 "state": {"seq": 2, "page": "savings", "extra_monthly_pence": 4500},
-                "tier": 3,
             },
         ),
         (
@@ -201,7 +212,6 @@ def test_every_server_msg_round_trips_and_validates_against_ws_protocol_schema()
                     "view": "overview",
                     "anomaly_by_vendor": {"Netflix": "unrecognised"},
                 },
-                tier=1,
             ),
             {
                 "type": "ui_state",
@@ -211,7 +221,6 @@ def test_every_server_msg_round_trips_and_validates_against_ws_protocol_schema()
                     "view": "overview",
                     "anomaly_by_vendor": {"Netflix": "unrecognised"},
                 },
-                "tier": 1,
             },
         ),
         (
@@ -275,7 +284,6 @@ def test_every_server_msg_round_trips_and_validates_against_ws_protocol_schema()
                         },
                     ],
                 },
-                tier=1,
             ),
             {
                 "type": "ui_state",
@@ -338,7 +346,6 @@ def test_every_server_msg_round_trips_and_validates_against_ws_protocol_schema()
                         },
                     ],
                 },
-                "tier": 1,
             },
         ),
         (
@@ -386,7 +393,7 @@ def test_every_server_msg_round_trips_and_validates_against_ws_protocol_schema()
         decoded = json.loads(raw)
         assert decoded == expected
         validator.validate(decoded)
-        round_tripped = parse_server_msg(raw)
+        round_tripped = _SERVER_ADAPTER.validate_json(raw)
         assert round_tripped == msg
 
 
@@ -408,11 +415,7 @@ def test_rejects_malformed_client_frames_and_odd_byte_pcm() -> None:
     with pytest.raises(ValueError):
         parse_client_msg('{"type":"start","persona":"chloe","lastUiSeq":true}')
     with pytest.raises(ValueError):
-        parse_client_msg('{"type":"start","persona":"chloe","clientVersion":0}')
-    with pytest.raises(ValueError):
-        parse_client_msg('{"type":"start","persona":"chloe","clientVersion":101}')
-    with pytest.raises(ValueError):
-        parse_client_msg('{"type":"start","persona":"chloe","clientVersion":true}')
+        parse_client_msg('{"type":"start","persona":"chloe","clientVersion":3}')
     with pytest.raises(ValueError):
         parse_client_msg('{"type":"stop","unexpected":1}')
     with pytest.raises(ValueError):
@@ -451,7 +454,6 @@ def test_rejects_malformed_client_location_frames_without_leaking_coordinates() 
         '{"type":"location","lat":53.482491,"lng":-180.001,"grantId":1}',
         f'{{"type":"location","lat":{huge_int},"lng":-2.235619,"grantId":1}}',
         f'{{"type":"location","lat":53.482491,"lng":-{huge_int},"grantId":1}}',
-        '{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":1,"resetOverride":true}',
         '{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":0}',
         '{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":null}',
         '{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":true}',
@@ -470,22 +472,20 @@ def test_rejects_malformed_client_location_frames_without_leaking_coordinates() 
             assert sensitive not in str(exc)
             assert sensitive not in formatted
 
-    # Model-level ClientLocation errors (missing grantId, mixed null/numeric, unknown key,
-    # including extra keys named after other union branches like `text` or `persona`) must
-    # classify to field="location" while leaf errors preserve their specific field.
+    # All ClientLocation validation errors classify strictly to field="location"
+    # (triggering fail-closed upstream clear), while non-location frames never leak across branches.
     field_expectations = [
         ('{"type":"location","lat":53.482491,"lng":-2.235619}', "location"),
         ('{"type":"location","lat":53.482491,"lng":null}', "location"),
         ('{"type":"location","lat":null,"lng":-2.235619}', "location"),
         ('{"type":"location","lat":null,"lng":null,"grantId":2}', "location"),
-        ('{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":1,"resetOverride":true}', "location"),
         ('{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":1,"extra":1}', "location"),
         ('{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":1,"text":"oops"}', "location"),
         ('{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":1,"persona":"chloe"}', "location"),
-        ('{"type":"location","lat":90.001,"lng":-2.235619,"grantId":1}', "lat"),
-        ('{"type":"location","lat":53.482491,"lng":180.001,"grantId":1}', "lng"),
-        ('{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":0}', "grantId"),
-        ('{"type":"start","persona":"chloe","clientVersion":3,"lat":1}', None),
+        ('{"type":"location","lat":90.001,"lng":-2.235619,"grantId":1}', "location"),
+        ('{"type":"location","lat":53.482491,"lng":180.001,"grantId":1}', "location"),
+        ('{"type":"location","lat":53.482491,"lng":-2.235619,"grantId":0}', "location"),
+        ('{"type":"start","persona":"chloe","lat":1}', None),
     ]
     for raw_frame, expected_field in field_expectations:
         with pytest.raises(ClientProtocolError) as field_exc:

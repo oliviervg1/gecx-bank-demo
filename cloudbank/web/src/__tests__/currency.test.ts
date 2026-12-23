@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest'
-import { formatBps, formatGBPFromPence, formatPence } from '../util/currency'
+import {
+  formatBps,
+  formatGBPFromPence,
+  formatPence,
+  parsePoundsInputToPence,
+} from '../util/currency'
 
 describe('currency & basis-point formatters', () => {
   it('formats integer pence without floating-point drift', () => {
@@ -17,5 +22,13 @@ describe('currency & basis-point formatters', () => {
     expect(formatBps(441)).toBe('4.41%')
     expect(formatBps(389)).toBe('3.89%')
     expect(formatBps(4057)).toBe('40.57%')
+  })
+
+  it('parses pounds strings into clamped non-negative integer pence', () => {
+    expect(parsePoundsInputToPence('45.50')).toBe(4550)
+    expect(parsePoundsInputToPence('0')).toBe(0)
+    expect(parsePoundsInputToPence('-10')).toBe(0)
+    expect(parsePoundsInputToPence('not-a-number')).toBe(0)
+    expect(parsePoundsInputToPence('99999999')).toBe(1_000_000_000)
   })
 })

@@ -18,12 +18,8 @@ import { stripInlineBoldMarkers } from './messageFormatting'
 import {
   FormattedAssistantMessage,
   SearchSuggestionsBlock,
-  buildSandboxedSuggestionDoc,
   buildStarterPrompts,
-  selectTopCitations,
 } from './ConciergeMessage'
-
-export { buildSandboxedSuggestionDoc, buildStarterPrompts, selectTopCitations }
 
 function resolveSpecialistLabel(activeAgentName: string, latestPage?: string): string | null {
   if (activeAgentName === 'everyday_banking_agent' || latestPage === 'spending') {
@@ -41,44 +37,25 @@ function resolveSpecialistLabel(activeAgentName: string, latestPage?: string): s
   return null
 }
 
-function isReloadUpgradePrompt(message: string | null | undefined): boolean {
-  return Boolean(message && /\b(?:reload|refresh|newer version)\b/i.test(message))
-}
-
-function formatPausedDescription(
-  expiredMessage: string | null,
-  pushToTalk: boolean,
-): { isReloadPrompt: boolean; text: string } {
-  if (isReloadUpgradePrompt(expiredMessage) && expiredMessage) {
-    return { isReloadPrompt: true, text: expiredMessage }
-  }
+function formatPausedDescription(expiredMessage: string | null, pushToTalk: boolean): string {
   const continueHint = pushToTalk
     ? 'Hold or select the voice button above, or ask a question below to continue.'
     : 'Select the voice button above or ask a question below to continue.'
   if (expiredMessage) {
     const normalized = expiredMessage.replace(/[.!?]+$/, '')
-    return { isReloadPrompt: false, text: `${normalized}. ${continueHint}` }
+    return `${normalized}. ${continueHint}`
   }
-  return {
-    isReloadPrompt: false,
-    text: `Your concierge session paused after a quiet period. ${continueHint}`,
-  }
+  return `Your concierge session paused after a quiet period. ${continueHint}`
 }
 
-function describePoliteSessionStatus(
-  phase: SessionPhase,
-  pushToTalk: boolean,
-  expiredMessage?: string | null,
-): string {
+function describePoliteSessionStatus(phase: SessionPhase, pushToTalk: boolean): string {
   switch (phase) {
     case 'capturing':
       return pushToTalk ? 'Microphone active. Release to send.' : 'Listening.'
     case 'thinking':
       return 'Thinking…'
     case 'paused':
-      return isReloadUpgradePrompt(expiredMessage) && expiredMessage
-        ? expiredMessage
-        : 'Concierge session paused.'
+      return 'Concierge session paused.'
     case 'ended':
       return 'Concierge session ended.'
     default:
@@ -107,10 +84,10 @@ export function ConciergePanel({ headingLevel = 'h2' }: ConciergePanelProps = {}
   )
   const spacebarEnabled = agent.spacebarShortcutEnabled ?? true
   const isMicBlockedOnly =
-    agent.micDenied && agent.connState !== 'error' && agent.phase !== 'paused'
+    agent.micDenied && !(agent.phase === 'error' && agent.sessionId === null) && agent.phase !== 'paused'
   const isAuthExpired = Boolean(agent.authExpired)
   const expiredMessage = agent.sessionExpiredMessage?.trim() || null
-  const pausedNotice = formatPausedDescription(expiredMessage, agent.pushToTalk)
+  const pausedNoticeText = formatPausedDescription(expiredMessage, agent.pushToTalk)
 
   const handleReloadPage = () => {
     if (agent.reloadPage) {
@@ -121,11 +98,7 @@ export function ConciergePanel({ headingLevel = 'h2' }: ConciergePanelProps = {}
   }
   const isStreaming =
     agent.phase === 'thinking' || agent.turns.some((turn) => turn.partial)
-  const politePhaseAnnouncement = describePoliteSessionStatus(
-    agent.phase,
-    agent.pushToTalk,
-    expiredMessage,
-  )
+  const politePhaseAnnouncement = describePoliteSessionStatus(agent.phase, agent.pushToTalk)
 
   // Announce strictly finalized text-only assistant turns once. Suppress text injection
   // whenever the turn played 24 kHz WebAudio speech (`turn.hadAudio`), and alternate a
@@ -336,32 +309,16 @@ export function ConciergePanel({ headingLevel = 'h2' }: ConciergePanelProps = {}
           ) : agent.phase === 'paused' ? (
             <div
               data-testid="concierge-paused-state"
-              role={pausedNotice.isReloadPrompt ? 'alert' : 'status'}
+              role="status"
               className="h-full flex flex-col justify-center items-start max-w-md py-6"
             >
               <div className="inline-flex items-center gap-1.5 text-[0.75rem] font-semibold text-brand-gold-text mb-2">
-                {pausedNotice.isReloadPrompt ? (
-                  <RefreshCw size={15} aria-hidden="true" />
-                ) : (
-                  <PauseCircle size={15} aria-hidden="true" />
-                )}
-                <span>{pausedNotice.isReloadPrompt ? 'Update available' : 'Session paused'}</span>
+                <PauseCircle size={15} aria-hidden="true" />
+                <span>Session paused</span>
               </div>
               <p className="text-[0.9375rem] text-brand-text leading-relaxed">
-                {pausedNotice.text}
+                {pausedNoticeText}
               </p>
-              {pausedNotice.isReloadPrompt && (
-                <div className="mt-4">
-                  <button
-                    type="button"
-                    onClick={handleReloadPage}
-                    className="min-h-9 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-brand-border-strong bg-[#faf9f6] text-[0.8125rem] font-semibold text-brand-green hover:border-brand-green transition-colors"
-                  >
-                    <RefreshCw size={14} aria-hidden="true" />
-                    <span>Reload page</span>
-                  </button>
-                </div>
-              )}
             </div>
           ) : (
             <div className="h-full flex flex-col justify-center items-start max-w-lg py-6">
@@ -478,26 +435,11 @@ export function ConciergePanel({ headingLevel = 'h2' }: ConciergePanelProps = {}
             ) : agent.phase === 'paused' ? (
               <div
                 data-testid="concierge-paused-banner"
-                role={pausedNotice.isReloadPrompt ? 'alert' : 'status'}
-                className="p-3 rounded-xl border border-brand-divider bg-[#faf9f6] text-[0.8125rem] text-brand-text flex items-center justify-between gap-3"
+                role="status"
+                className="p-3 rounded-xl border border-brand-divider bg-[#faf9f6] text-[0.8125rem] text-brand-text flex items-center gap-2.5"
               >
-                <div className="flex items-center gap-2.5">
-                  {pausedNotice.isReloadPrompt ? (
-                    <RefreshCw size={15} aria-hidden="true" className="text-brand-gold-text shrink-0" />
-                  ) : (
-                    <PauseCircle size={15} aria-hidden="true" className="text-brand-gold-text shrink-0" />
-                  )}
-                  <span>{pausedNotice.text}</span>
-                </div>
-                {pausedNotice.isReloadPrompt && (
-                  <button
-                    type="button"
-                    onClick={handleReloadPage}
-                    className="min-h-8 px-2 font-semibold text-brand-green hover:underline shrink-0"
-                  >
-                    Reload page
-                  </button>
-                )}
+                <PauseCircle size={15} aria-hidden="true" className="text-brand-gold-text shrink-0" />
+                <span>{pausedNoticeText}</span>
               </div>
             ) : (
               agent.phase === 'error' && (

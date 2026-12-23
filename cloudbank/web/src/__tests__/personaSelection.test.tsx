@@ -21,21 +21,15 @@ function setPersonaUrl(persona: string | null) {
 
 const stubAgent: AgentContextValue = {
   phase: 'ready',
-  connState: 'ready',
-  micState: 'idle',
   sessionId: 'sess-1',
   turns: [],
   activeAgentName: 'root_agent',
   latestUiState: null,
-  latestUiTier: null,
-  transcript: null,
-  agentText: null,
   errorMessage: null,
   micDenied: false,
   pushToTalk: true,
   beginTalking: async () => {},
   endTalking: () => {},
-  startMic: async () => {},
   stopMic: () => {},
   submitText: () => {},
   reconnect: () => {},
@@ -94,9 +88,9 @@ describe.each(allFixtures())('persona selection: %s', (persona: Persona, f: Fixt
       persona,
       demoDate: '2026-11-24',
       timeOfDay: 'morning',
-      clientVersion: 3,
     })
     expect('variables' in start).toBe(false)
+    expect('clientVersion' in start).toBe(false)
   })
 
   it('renders MortgagePage appropriately for homeowners vs renter', () => {

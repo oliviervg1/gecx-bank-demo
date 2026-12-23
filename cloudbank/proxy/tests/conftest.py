@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from proxy import main, maps_static_url, relay, static_spa
+from proxy import main, maps_static_url, relay
 
 SHARED_DIR = Path(__file__).resolve().parents[2] / "shared"
 PERSONAS_DIR = SHARED_DIR / "personas"
@@ -68,7 +68,6 @@ def _isolated_proxy_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.delenv("PROXY_ALLOW_TEST_HOSTS", raising=False)
     main.app.state.sessions.reset()
     main.app.state.iap_verifier.clear_cache()
-    static_spa.load_cached_static_bundle.cache_clear()
     maps_static_url.load_rewards_merchants.cache_clear()
     relay._ui_view_schema.cache_clear()
     relay._ui_view_validator.cache_clear()
@@ -77,7 +76,6 @@ def _isolated_proxy_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     yield
     main.app.state.sessions.reset()
     main.app.state.iap_verifier.clear_cache()
-    static_spa.load_cached_static_bundle.cache_clear()
     maps_static_url.load_rewards_merchants.cache_clear()
     relay._ui_view_schema.cache_clear()
     relay._ui_view_validator.cache_clear()

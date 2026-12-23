@@ -124,7 +124,7 @@
     },
     {
       "name": "customer_location",
-      "description": "Opt-in browser geolocation payload and override reset token forwarded by the proxy over BidiRunSession.",
+      "description": "Opt-in session-scoped browser geolocation payload ({lat, lng, source, grant_id}) forwarded by the proxy over BidiRunSession.",
       "schema": { "type": "OBJECT", "required": [] }
     },
     {

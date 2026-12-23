@@ -2,18 +2,11 @@ import { useMemo } from 'react'
 import { useFixture } from '../../data/useFixture'
 import { usePersona } from '../../personas/PersonaProvider'
 import { useBankingViewState } from '../../agent/BankingViewStateProvider'
-import { formatBps, formatGBPFromPence } from '../../util/currency'
+import { formatBps, formatGBPFromPence, parsePoundsInputToPence } from '../../util/currency'
 import { computeSavingsComparison, halfUp } from '../../util/savingsMath'
 import { formatMonthsDuration } from '../../util/mortgageMath'
 
 const EXTRA_PRESETS_PENCE = [0, 4500, 10000, 20000] as const
-
-function parsePoundsInputToPence(raw: string): number {
-  const num = Number(raw)
-  if (!Number.isFinite(num) || num <= 0) return 0
-  const clamped = Math.min(num, 10_000_000)
-  return Math.floor(clamped * 100 + 0.5)
-}
 
 export function SavingsPage() {
   const fixture = useFixture()

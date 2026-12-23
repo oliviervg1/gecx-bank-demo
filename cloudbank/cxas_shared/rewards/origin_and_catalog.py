@@ -122,8 +122,6 @@ def _parse_categories_arg(raw: str) -> tuple[list[str], bool]:
     for tok in tokens:
         if tok in _CATEGORY_DISPLAY_NAMES:
             found.add(tok)
-        elif tok in _LEGACY_CATEGORY_MAP:
-            found.update(_LEGACY_CATEGORY_MAP[tok])
     ordered = [cat for cat in _CANONICAL_CATEGORIES if cat in found]
     return ordered, True
 
@@ -139,8 +137,6 @@ def _coerce_saved_categories(raw: Any) -> list[str]:
     for val in str_vals:
         if val in _CATEGORY_DISPLAY_NAMES:
             found.add(val)
-        elif val in _LEGACY_CATEGORY_MAP:
-            found.update(_LEGACY_CATEGORY_MAP[val])
     return [cat for cat in _CANONICAL_CATEGORIES if cat in found]
 
 

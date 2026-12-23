@@ -60,18 +60,18 @@
       "type": "string",
       "minLength": 24,
       "maxLength": 512,
-      "pattern": "^https://(?:maps\\.google\\.com|www\\.google\\.com/maps|maps\\.app\\.goo\\.gl)(?:/|\\?|$)",
+      "pattern": "^https://(?:maps\\.google\\.com(?:/|\\?|$)|www\\.google\\.com/maps(?:/|\\?|$)|maps\\.app\\.goo\\.gl/[^\\s#/?])",
       "not": {
-        "pattern": "(?:\\.\\.|%2[eE]|\\\\|[<>\\s\\u0000-\\u001f\\u007f])"
+        "pattern": "(?:\\.\\.|%2[eE]|%5[cC]|\\\\|[<>\\s\\u0000-\\u001f\\u007f])"
       }
     },
     "safeMapsAttributionHttpsUri": {
       "type": "string",
       "minLength": 24,
       "maxLength": 512,
-      "pattern": "^https://(?:maps\\.google\\.com(?:/|\\?|$)|www\\.google\\.com/maps(?:/|\\?|$)|maps\\.app\\.goo\\.gl/|www\\.google\\.com/search\\?)",
+      "pattern": "^https://(?:maps\\.google\\.com(?:/|\\?|$)|www\\.google\\.com/maps(?:/|\\?|$)|maps\\.app\\.goo\\.gl/[^\\s#/?]|www\\.google\\.com/search\\?[^\\s#])",
       "not": {
-        "pattern": "(?:\\.\\.|%2[eE]|\\\\|[<>\\s\\u0000-\\u001f\\u007f])"
+        "pattern": "(?:\\.\\.|%2[eE]|%5[cC]|\\\\|[<>\\s\\u0000-\\u001f\\u007f])"
       }
     },
     "rewardsCategorySlug": {

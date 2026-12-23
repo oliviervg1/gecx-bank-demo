@@ -8,7 +8,7 @@ import {
   type MortgageSubview,
 } from '../../agent/BankingViewStateProvider'
 import { SegmentedTabPanels, SegmentedTabs } from '../../components/SegmentedTabs'
-import { formatBps, formatGBPFromPence } from '../../util/currency'
+import { formatBps, formatGBPFromPence, parsePoundsInputToPence } from '../../util/currency'
 import { formatIsoDayMonthYear, nextPaymentDateLabel } from '../../util/demoClock'
 import {
   compareRenewalOptions,
@@ -28,13 +28,6 @@ const SUBVIEW_TABS: ReadonlyArray<{ id: MortgageSubview; label: string }> = [
   { id: 'overpay', label: 'Overpay' },
   { id: 'rates', label: 'Fixed Rates' },
 ]
-
-function parsePoundsInput(raw: string): number {
-  const num = Number(raw)
-  if (!Number.isFinite(num) || num <= 0) return 0
-  const clamped = Math.min(num, 10_000_000)
-  return Math.floor(clamped * 100 + 0.5)
-}
 
 export function MortgagePage() {
   const fixture = useFixture()
@@ -390,7 +383,7 @@ export function MortgagePage() {
                       value={monthlyOverpaymentPence > 0 ? monthlyOverpaymentPence / 100 : ''}
                       placeholder="0"
                       onChange={(e) =>
-                        setMonthlyOverpaymentPence(parsePoundsInput(e.target.value))
+                        setMonthlyOverpaymentPence(parsePoundsInputToPence(e.target.value))
                       }
                       className="min-h-9 w-28 px-2.5 py-1 rounded-lg border border-brand-border-strong bg-white text-[0.8125rem] text-brand-text tabular-nums focus:border-brand-green"
                     />
@@ -458,7 +451,7 @@ export function MortgagePage() {
                         value={lumpSumOverpaymentPence > 0 ? lumpSumOverpaymentPence / 100 : ''}
                         placeholder="0"
                         onChange={(e) =>
-                          setLumpSumOverpaymentPence(parsePoundsInput(e.target.value))
+                          setLumpSumOverpaymentPence(parsePoundsInputToPence(e.target.value))
                         }
                         className="min-h-9 w-28 px-2.5 py-1 rounded-lg border border-brand-border-strong bg-white text-[0.8125rem] text-brand-text tabular-nums focus:border-brand-green"
                       />

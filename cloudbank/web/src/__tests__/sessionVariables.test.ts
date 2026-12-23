@@ -15,10 +15,10 @@ describe('buildClientStart: lean server-owned persona handshake contract', () =>
         persona: personaId,
         timeOfDay: 'afternoon',
         demoDate: '2026-11-24',
-        clientVersion: 3,
       })
       expect(start).not.toHaveProperty('variables')
       expect(start).not.toHaveProperty('customer_snapshot')
+      expect(start).not.toHaveProperty('clientVersion')
     },
   )
 
@@ -39,6 +39,6 @@ describe('buildClientStart: lean server-owned persona handshake contract', () =>
     })
     expect(resumed.sessionId).toBe('sess-42')
     expect(resumed.lastUiSeq).toBe(9)
-    expect(resumed.clientVersion).toBe(3)
+    expect(resumed).not.toHaveProperty('clientVersion')
   })
 })

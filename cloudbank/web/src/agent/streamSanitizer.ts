@@ -13,7 +13,7 @@ const PROSODY_OR_BREAK_TAG_RE = /<\s*\/?\s*(?:prosody|break)\b[^>]*>/gi
 const AGENT_TOKEN_RE = /\{@AGENT:\s*[a-zA-Z0-9_]+\}/gi
 
 // Canonical Composite v2 inline vocal-delivery, emotion, paralinguistic, and pause vocabulary
-// shared with `audit_agent.py` and `proxy/src/proxy/relay.py` (`shared/composite_v2_tags.json`).
+// shared with `proxy/src/proxy/relay.py` (`shared/composite_v2_tags.json`).
 export const COMPOSITE_AUDIO_TAG_WORDS: ReadonlySet<string> = new Set(compositeV2Tags.words)
 
 const CANDIDATE_ANGLE_TAG_RE =
