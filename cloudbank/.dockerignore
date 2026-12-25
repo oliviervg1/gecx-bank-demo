@@ -82,7 +82,7 @@ web/test-results/
 npm-debug.log*
 **/npm-debug.log*
 
-# Non-containerized CXAS bundle, evaluations, CLI scripts, Hosting auth UI, and offline pytest suites
+# Non-containerized CXAS bundle, evaluations, CLI scripts, Hosting auth UI, and offline test suites
 /auth_ui/
 /cxas_app/
 /cxas_shared/
@@ -90,6 +90,10 @@ npm-debug.log*
 /scripts/
 /tests/
 /proxy/tests/
+/web/e2e/
+/web/src/__tests__/
+/web/playwright.config.ts
+/web/vitest.config.ts
 /README.md
 /proxy/README.md
 /cxaslint.yaml

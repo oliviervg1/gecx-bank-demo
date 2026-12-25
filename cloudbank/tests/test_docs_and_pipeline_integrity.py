@@ -122,6 +122,9 @@ def test_docs_relative_links_and_qa_guide_hygiene() -> None:
     """Verify relative Markdown links resolve (including line anchors) and QA guide hides internals."""
     md_files = [
         REPO_ROOT / "README.md",
+        REPO_ROOT / "AGENTS.md",
+        REPO_ROOT / "GEMINI.md",
+        REPO_ROOT / "SECURITY.md",
         CLOUDBANK_ROOT / "README.md",
         CLOUDBANK_ROOT / "proxy" / "README.md",
         CLOUDBANK_ROOT / "auth_ui" / "README.md",
@@ -235,23 +238,36 @@ def test_push_sh_prod_confirmation_env_overrides_and_target_parsing(
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    uv_log = tmp_path / "uv_calls.log"
+    uv_log = tmp_path / "uv_calls.jsonl"
     fake_uv = bin_dir / "uv"
     fake_uv.write_text(
-        f"""#!/usr/bin/env bash
-echo "$*" >> {uv_log}
-if [[ "$*" == *"resolve-resource"* ]]; then
-  target="${{@: -1}}"
-  case "$target" in
-    prod|production) echo "projects/${{CLOUDBANK_GCP_PROJECT_ID}}/locations/${{CLOUDBANK_LOCATION}}/apps/${{CLOUDBANK_APP_ID}}" ;;
-    dev) echo "projects/${{CLOUDBANK_GCP_PROJECT_ID}}/locations/${{CLOUDBANK_LOCATION}}/apps/22222222-2222-3333-4444-555555555555" ;;
-    projects/*) echo "$target" ;;
-    *) echo "projects/${{CLOUDBANK_GCP_PROJECT_ID}}/locations/${{CLOUDBANK_LOCATION}}/apps/$target" ;;
-  esac
-fi
-if [[ "${{FAKE_FAIL_STEP:-}}" != "" && "$*" == *"${{FAKE_FAIL_STEP}}"* ]]; then
-  exit 1
-fi
+        f"""#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+with Path({str(uv_log)!r}).open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps(args) + "\\n")
+
+if "resolve-resource" in args:
+    target = args[-1]
+    proj = os.environ["CLOUDBANK_GCP_PROJECT_ID"]
+    loc = os.environ["CLOUDBANK_LOCATION"]
+    app_id = os.environ["CLOUDBANK_APP_ID"]
+    if target in ("prod", "production"):
+        print(f"projects/{{proj}}/locations/{{loc}}/apps/{{app_id}}")
+    elif target == "dev":
+        print(f"projects/{{proj}}/locations/{{loc}}/apps/22222222-2222-3333-4444-555555555555")
+    elif target.startswith("projects/"):
+        print(target)
+    else:
+        print(f"projects/{{proj}}/locations/{{loc}}/apps/{{target}}")
+
+fail_step = os.environ.get("FAKE_FAIL_STEP", "")
+if fail_step and fail_step in args:
+    raise SystemExit(1)
 """,
         encoding="utf-8",
     )
@@ -280,6 +296,15 @@ fi
             capture_output=True,
             text=True,
         )
+
+    def _logged_calls() -> list[list[str]]:
+        if not uv_log.exists():
+            return []
+        return [
+            json.loads(line)
+            for line in uv_log.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
 
     # 1. Placeholder config without CLOUDBANK_* overrides refuses to run
     r_placeholder = _run_push("--yes", env=base_env)
@@ -334,32 +359,85 @@ fi
     # 3. Non-interactive prod OVERWRITE without --yes refuses to run
     r_no_yes = _run_push(env=env)
     assert r_no_yes.returncode != 0 and "requires --yes" in r_no_yes.stderr
-    assert "push " not in (uv_log.read_text(encoding="utf-8") if uv_log.exists() else "")
+    assert not any("push" in call for call in _logged_calls())
 
-    # 4. Prod OVERWRITE with --yes runs preflight -> push -> sync on canonical target
+    # 4. Prod OVERWRITE with --yes runs preflight -> push -> sync with exact structured argv (with and without --force-active-runs)
     r_prod_yes = _run_push("--yes", env=env)
     assert r_prod_yes.returncode == 0, r_prod_yes.stderr
-    calls_prod = uv_log.read_text(encoding="utf-8").splitlines()
-    preflight_idx = next(i for i, c in enumerate(calls_prod) if "run_golden_evals.py --config gecx-config.example.json preflight" in c)
-    push_idx = next(i for i, c in enumerate(calls_prod) if f"manage_app.py --config gecx-config.example.json push {prod_res}" in c)
-    sync_idx = next(i for i, c in enumerate(calls_prod) if f"run_golden_evals.py --config gecx-config.example.json sync {prod_res} --yes" in c)
+    calls_prod = _logged_calls()
+    preflight_idx = calls_prod.index(
+        ["run", "--locked", "python", "scripts/run_golden_evals.py", "--config", "gecx-config.example.json", "preflight"]
+    )
+    push_idx = calls_prod.index(
+        ["run", "--locked", "python", "scripts/manage_app.py", "--config", "gecx-config.example.json", "push", prod_res, "--yes"]
+    )
+    sync_idx = calls_prod.index(
+        ["run", "--locked", "python", "scripts/run_golden_evals.py", "--config", "gecx-config.example.json", "sync", prod_res, "--yes"]
+    )
     assert preflight_idx < push_idx < sync_idx
+
+    r_prod_force = _run_push("--yes", "--force-active-runs", env=env)
+    assert r_prod_force.returncode == 0, r_prod_force.stderr
+    calls_prod_force = _logged_calls()
+    assert [
+        "run", "--locked", "python", "scripts/manage_app.py", "--config", "gecx-config.example.json",
+        "push", prod_res, "--yes", "--force-active-runs",
+    ] in calls_prod_force
+    assert [
+        "run", "--locked", "python", "scripts/run_golden_evals.py", "--config", "gecx-config.example.json",
+        "sync", prod_res, "--yes", "--force-active-runs",
+    ] in calls_prod_force
 
     # 5. ./push.sh --yes --create-version <pilot-uuid> targets pilot UUID (never hijacks to prod)
     r_pilot = _run_push("--yes", "--create-version", pilot_uuid, env=env)
     assert r_pilot.returncode == 0, r_pilot.stderr
-    calls_pilot = uv_log.read_text(encoding="utf-8").splitlines()
-    assert any(f"push {pilot_res}" in c for c in calls_pilot)
-    assert any(f"sync {pilot_res}" in c for c in calls_pilot)
-    assert any("create-version v-" in c and c.endswith(f" {pilot_res}") for c in calls_pilot)
-    assert not any(prod_res in c for c in calls_pilot)
+    calls_pilot = _logged_calls()
+    assert [
+        "run", "--locked", "python", "scripts/manage_app.py", "--config", "gecx-config.example.json",
+        "push", pilot_res, "--yes",
+    ] in calls_pilot
+    assert [
+        "run", "--locked", "python", "scripts/run_golden_evals.py", "--config", "gecx-config.example.json",
+        "sync", pilot_res, "--yes",
+    ] in calls_pilot
+    assert any(
+        len(call) == 10
+        and call[:7] == ["run", "--locked", "python", "scripts/manage_app.py", "--config", "gecx-config.example.json", "create-version"]
+        and call[7].startswith("v-")
+        and call[8] == ""
+        and call[9] == pilot_res
+        for call in calls_pilot
+    )
+    assert not any(prod_res in call for call in calls_pilot)
 
-    # 6. Explicit --create-version=v1 binds cleanly on dev; duplicate positionals rejected
+    # 6. Explicit --create-version=v1 binds cleanly on dev (with and without --force-active-runs); duplicate positionals rejected
     r_dev = _run_push("dev", "--create-version=v1", env=env)
     assert r_dev.returncode == 0, r_dev.stderr
-    calls_dev = uv_log.read_text(encoding="utf-8").splitlines()
-    assert any(f"push {dev_res}" in c for c in calls_dev)
-    assert any(f"create-version v1  {dev_res}" in c for c in calls_dev)
+    calls_dev = _logged_calls()
+    assert [
+        "run", "--locked", "python", "scripts/manage_app.py", "--config", "gecx-config.example.json",
+        "push", dev_res,
+    ] in calls_dev
+    assert [
+        "run", "--locked", "python", "scripts/run_golden_evals.py", "--config", "gecx-config.example.json",
+        "sync", dev_res, "--yes",
+    ] in calls_dev
+    assert [
+        "run", "--locked", "python", "scripts/manage_app.py", "--config", "gecx-config.example.json",
+        "create-version", "v1", "", dev_res,
+    ] in calls_dev
+
+    r_dev_force = _run_push("dev", "--force-active-runs", env=env)
+    assert r_dev_force.returncode == 0, r_dev_force.stderr
+    calls_dev_force = _logged_calls()
+    assert [
+        "run", "--locked", "python", "scripts/manage_app.py", "--config", "gecx-config.example.json",
+        "push", dev_res, "--force-active-runs",
+    ] in calls_dev_force
+    assert [
+        "run", "--locked", "python", "scripts/run_golden_evals.py", "--config", "gecx-config.example.json",
+        "sync", dev_res, "--yes", "--force-active-runs",
+    ] in calls_dev_force
 
     r_dup = _run_push("dev", "prod", env=env)
     assert r_dup.returncode != 0 and "unexpected extra positional argument" in r_dup.stderr
@@ -367,12 +445,12 @@ fi
     # 7. Preflight failure blocks OVERWRITE import; sync failure prints recovery and skips version
     r_preflight_fail = _run_push("dev", env={**env, "FAKE_FAIL_STEP": "preflight"})
     assert r_preflight_fail.returncode != 0
-    assert not any("manage_app.py --config gecx-config.example.json push" in c for c in uv_log.read_text(encoding="utf-8").splitlines())
+    assert not any("push" in call for call in _logged_calls())
 
-    r_sync_fail = _run_push("dev", "--version-name", "v-should-not-create", env={**env, "FAKE_FAIL_STEP": " sync "})
+    r_sync_fail = _run_push("dev", "--version-name", "v-should-not-create", env={**env, "FAKE_FAIL_STEP": "sync"})
     assert r_sync_fail.returncode != 0 and "skipping version snapshot" in r_sync_fail.stderr
     assert f"sync {dev_res} --yes" in r_sync_fail.stderr
-    assert not any("create-version" in c for c in uv_log.read_text(encoding="utf-8").splitlines())
+    assert not any("create-version" in call for call in _logged_calls())
 
     # 8. Invalid option-like or reserved version names fail before invoking uv
     for bad_args in (
@@ -489,8 +567,13 @@ def test_dockerfile_and_ignore_files_preserve_layout_and_exclude_secrets() -> No
         "/auth_ui/",
         "/cxas_app/",
         "/evals/",
+        "/scripts/",
         "/tests/",
         "/proxy/tests/",
+        "/web/e2e/",
+        "/web/src/__tests__/",
+        "/web/playwright.config.ts",
+        "/web/vitest.config.ts",
     }
     extra_rules_by_file = {
         ".dockerignore": {"**/*.log"},
@@ -552,12 +635,37 @@ def test_auth_ui_ci_dependabot_and_makefile_coverage() -> None:
         "npm run test:e2e",
     ):
         assert expected_cmd in step_cmd_lines, f"auth-ui-check missing exact command {expected_cmd!r}"
-    for step in auth_job["steps"]:
-        uses = step.get("uses")
-        if uses:
-            assert re.search(r"@[0-9a-f]{40}\b", str(uses)), f"Unpinned action in auth-ui-check: {uses}"
-            if str(uses).startswith("actions/checkout@"):
-                assert step.get("with", {}).get("persist-credentials") is False
+    for job_name, job_cfg in ci_cfg["jobs"].items():
+        for step in job_cfg.get("steps", []):
+            uses = step.get("uses")
+            if uses:
+                assert re.search(r"@[0-9a-f]{40}\b", str(uses)), (
+                    f"Unpinned action in CI job {job_name}: {uses}"
+                )
+                if str(uses).startswith("actions/checkout@"):
+                    assert step.get("with", {}).get("persist-credentials") is False
+
+    hygiene_cmds = {
+        line.strip()
+        for step in ci_cfg["jobs"]["privacy-and-hygiene"]["steps"]
+        for line in str(step.get("run", "")).splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    assert "make hygiene" in hygiene_cmds
+    assert "shellcheck cloudbank/push.sh" in hygiene_cmds
+
+    docker_cmds = {
+        line.strip()
+        for step in ci_cfg["jobs"]["docker-build"]["steps"]
+        for line in str(step.get("run", "")).splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    assert any(
+        cmd.startswith("docker build")
+        and "--file cloudbank/Dockerfile" in cmd
+        and cmd.endswith(" cloudbank")
+        for cmd in docker_cmds
+    ), f"docker-build job missing cloudbank/Dockerfile build command: {docker_cmds}"
 
     dependabot = yaml.safe_load((REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
     auth_dep = next(
@@ -593,12 +701,121 @@ def test_auth_ui_ci_dependabot_and_makefile_coverage() -> None:
         "cd cloudbank/auth_ui && npm run build:ci",
         "cd cloudbank/auth_ui && npm run test:e2e",
         "cd cloudbank/auth_ui && npm audit --audit-level=high",
+        "@python3 cloudbank/scripts/check_hygiene.py",
     ):
         assert required_recipe in active_recipes, f"Makefile missing active recipe {required_recipe!r}"
-    active_non_comment = "\n".join(
-        line for line in makefile_lines if not line.lstrip().startswith("#")
+
+    hygiene_script = CLOUDBANK_ROOT / "scripts" / "check_hygiene.py"
+    assert hygiene_script.is_file()
+    assert os.access(hygiene_script, os.X_OK), "check_hygiene.py must be executable"
+    assert '"cloudbank/auth_ui/package-lock.json"' in hygiene_script.read_text(encoding="utf-8")
+
+
+def test_check_hygiene_script_catches_defects(tmp_path: Path) -> None:
+    """Verify standalone check_hygiene.py catches every defect class cleanly (without coupling pytest to public catalog_mode)."""
+    scripts_dir = str(CLOUDBANK_ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import check_hygiene  # noqa: PLC0415
+
+    vendored_md = (CLOUDBANK_ROOT / "scripts" / "VENDORED.md").read_text(encoding="utf-8")
+    assert "`check_hygiene.py`" in vendored_md
+
+    # Build a minimal valid synthetic git repo under tmp_path and inject each failure class.
+    repo = tmp_path / "repo"
+    (repo / "cloudbank" / "shared").mkdir(parents=True)
+    (repo / "cloudbank" / "proxy").mkdir(parents=True)
+    (repo / "cloudbank" / "web").mkdir(parents=True)
+    (repo / "cloudbank" / "auth_ui").mkdir(parents=True)
+    (repo / "cloudbank" / "gecx-config.example.json").write_text(
+        json.dumps(
+            {
+                "gcp_project_id": "<your-gcp-project-id>",
+                "maps_mcp_service_account": "<your-maps-mcp-service-account>",
+            }
+        ),
+        encoding="utf-8",
     )
-    assert '"cloudbank/auth_ui/package-lock.json"' in active_non_comment
+    (repo / "cloudbank" / "shared" / "rewards_merchants.json").write_text(
+        json.dumps({"catalog_mode": "sample_demo"}),
+        encoding="utf-8",
+    )
+    for py_lock in ("cloudbank/uv.lock", "cloudbank/proxy/uv.lock"):
+        (repo / py_lock).write_text(
+            'url = "https://pypi.org/simple"\n', encoding="utf-8"
+        )
+    for npm_lock in (
+        "cloudbank/web/package-lock.json",
+        "cloudbank/auth_ui/package-lock.json",
+    ):
+        (repo / npm_lock).write_text(
+            json.dumps({"resolved": "https://registry.npmjs.org/vite/-/vite-8.0.0.tgz"}),
+            encoding="utf-8",
+        )
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+
+    clean_scanned, clean_errors = check_hygiene.run_hygiene(repo)
+    assert clean_scanned == 6
+    assert clean_errors == [], clean_errors
+
+    # Inject every failure class: placeholder drift, catalog_mode, credentialed disallowed lockfile URLs,
+    # tracked forbidden config + non-ASCII state file, and leak patterns in ASCII + non-ASCII filenames.
+    (repo / "cloudbank" / "gecx-config.example.json").write_text(
+        json.dumps({"gcp_project_id": "real-proj", "maps_mcp_service_account": "sa@real"}),
+        encoding="utf-8",
+    )
+    (repo / "cloudbank" / "shared" / "rewards_merchants.json").write_text(
+        json.dumps({"catalog_mode": "partner_pilot"}),
+        encoding="utf-8",
+    )
+    (repo / "cloudbank" / "uv.lock").write_text(
+        'registry = "https://pypi.org/simple"\n'
+        'url =\n  "https://user:pysecret-tok-999@private.internal.example/simple?key=pyquery888"\n',
+        encoding="utf-8",
+    )
+    (repo / "cloudbank" / "auth_ui" / "package-lock.json").write_text(
+        '{\n'
+        '  "packages": {\n'
+        '    "a": {"resolved": "https://registry.npmjs.org/vite/-/vite-8.0.0.tgz"},\n'
+        '    "b": {\n'
+        '      "resolved":\n'
+        '        "https://evil.example/pkg.tgz?token=npmsecret777"\n'
+        '    }\n'
+        '  }\n'
+        '}\n',
+        encoding="utf-8",
+    )
+    (repo / "cloudbank" / "gecx-config.json").write_text("{}", encoding="utf-8")
+    (repo / "café.gcip-state.json").write_text("{}", encoding="utf-8")
+    (repo / "leak.txt").write_text(
+        "contact alice@" + "goo" + "gle.com for help\n", encoding="utf-8"
+    )
+    (repo / "café.txt").write_text(
+        "see /usr/local/" + "goo" + "gle/work\n", encoding="utf-8"
+    )
+    subprocess.run(
+        ["git", "add", "cloudbank/gecx-config.json", "café.gcip-state.json"],
+        cwd=repo,
+        check=True,
+    )
+
+    _, defect_errors = check_hygiene.run_hygiene(repo)
+    joined = "\n".join(defect_errors)
+    assert "<your-gcp-project-id>" in joined
+    assert "<your-maps-mcp-service-account>" in joined
+    assert "catalog_mode='sample_demo'" in joined
+    assert "cloudbank/uv.lock: 1 disallowed package URL(s) on line(s) [2]" in joined
+    assert "cloudbank/auth_ui/package-lock.json: 1 disallowed resolved URL(s) on line(s) [5]" in joined
+    # Sensitive credentials or query strings from rejected URLs must never appear in CI diagnostics
+    assert "pysecret-tok-999" not in joined
+    assert "pyquery888" not in joined
+    assert "npmsecret777" not in joined
+    assert "forbidden local config/state files tracked in Git" in joined
+    assert "cloudbank/gecx-config.json" in joined
+    assert "café.gcip-state.json" in joined
+    assert "leak.txt:1: disallowed internal pattern" in joined
+    assert "café.txt:1: disallowed internal pattern" in joined
 
 
 def test_deploy_gcip_iap_driver_static_hygiene() -> None:

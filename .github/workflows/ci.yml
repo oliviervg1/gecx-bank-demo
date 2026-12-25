@@ -36,6 +36,21 @@ jobs:
       - name: Run repository privacy and lockfile hygiene gate
         run: make hygiene
 
+      - name: Lint shell script (shellcheck)
+        run: shellcheck cloudbank/push.sh
+
+  docker-build:
+    name: docker (container build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build single-origin Cloud Run container image
+        run: docker build --file cloudbank/Dockerfile --tag cloudbank-ci-check cloudbank
+
   agent:
     name: agent (sync check, ruff, pyright, cxas lint, pytest)
     runs-on: ubuntu-latest

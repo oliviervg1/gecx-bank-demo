@@ -79,14 +79,14 @@ To host the compiled React workbench and `cloudbank/proxy` from a single HTTPS o
 - **Google Cloud IAM mode (`--iap-auth-mode iam`, default):** Authorizes users via Cloud IAM `roles/iap.httpsResourceAccessor`.
 - **Identity Platform External Identities mode (`--iap-auth-mode gcip`):** Uses [IAP External Identities](https://docs.cloud.google.com/iap/docs/external-identities) with a dedicated [Identity Platform multi-tenant](https://docs.cloud.google.com/identity-platform/docs/multi-tenancy) pool (`cloudbank/scripts/manage_gcip_users.py`), the standalone Firebase Hosting sign-in app in [`cloudbank/auth_ui/`](cloudbank/auth_ui/README.md), and the sequential end-to-end driver [`cloudbank/scripts/deploy_gcip_iap.py`](cloudbank/scripts/deploy_gcip_iap.py) (`deploy`, `add-users`, `revoke-users`, `teardown`, `release-hosting`) so invited external reviewers can sign in with Email/Password or Google Sign-In without external Cloud IAM bindings. Keep provider selection aligned across Hosting and Cloud Run; when calling `deploy_cloud_run.py` directly, supply the complete desired allowlist, denylist, and provider policy on every redeploy.
 
-See the [Developer & CI/CD Guide](docs/guides/developer_workflow_and_cicd_guide.md) for required Google Cloud APIs, preflight backups, and the complete IAM and Identity Platform cutover, revocation, and rollback workflows:
+See the [Cloud Run Direct IAP Deployment & GCIP Operator Guide](docs/guides/cloud_run_iap_deployment_guide.md) for required Google Cloud APIs, preflight backups, and the complete IAM and Identity Platform cutover, revocation, and rollback workflows:
 
 ```bash
-# Default IAM mode (see the Developer & CI/CD Guide for the full GCIP workflow)
+# Default IAM mode (see the Cloud Run Direct IAP guide for member-only and GCIP workflows)
 (cd cloudbank && uv run --locked python scripts/deploy_cloud_run.py \
-  --service-account cloudbank-proxy@<your-gcp-project-id>.iam.gserviceaccount.com \
-  --iap-domains example.com \
-  --iap-members user:alice@example.com \
+  --service-account "cloudbank-proxy@<your-gcp-project-id>.iam.gserviceaccount.com" \
+  --iap-domains "example.com" \
+  --iap-members "user:alice@example.com" \
   --yes)
 ```
 
@@ -125,7 +125,7 @@ docs/                               # Architecture guides, per-tool symbol specs
 
 - All Readers: [Documentation Hub & Domain Glossary](docs/README.md) · [Security Policy](SECURITY.md) · [Release Changelog](CHANGELOG.md) · [License](LICENSE)
 - Beginners & Stakeholders: [GECX for Beginners](docs/guides/gecx_for_beginners.md) · [Retail Banking Flows](docs/architecture/banking_flows.md)
-- Software Engineers: [Cloudbank Engineering Blueprint](cloudbank/README.md) · [Tool-First Architecture](docs/architecture/tool_first_architecture_guide.md) · [Bidi UI Sync & Session Runtime](docs/architecture/bidi_ui_sync_and_session_runtime.md) · [Python Controller Specs](docs/tools/README.md) · [Developer & CI/CD Guide](docs/guides/developer_workflow_and_cicd_guide.md)
+- Software Engineers: [Cloudbank Engineering Blueprint](cloudbank/README.md) · [Tool-First Architecture](docs/architecture/tool_first_architecture_guide.md) · [Bidi UI Sync & Session Runtime](docs/architecture/bidi_ui_sync_and_session_runtime.md) · [Python Controller Specs](docs/tools/README.md) · [Developer & CI/CD Guide](docs/guides/developer_workflow_and_cicd_guide.md) · [Cloud Run Direct IAP Guide](docs/guides/cloud_run_iap_deployment_guide.md)
 - QA Testers: [External QA Tester Script](docs/guides/qa_tester_guide.md)
 
 ## License and Data Attribution

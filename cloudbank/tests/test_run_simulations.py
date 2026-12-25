@@ -113,6 +113,24 @@ def test_preflight_simulations_validates_repo_suite_with_zero_rpcs_and_pilot_fil
     assert chloe_case["session_parameters"]["first_name"] == "Chloe"
     assert chloe_case["session_parameters"]["customer_snapshot"] == _chloe_snapshot()
 
+    # Stock currency-bearing expectations stay pure ASCII ("GBP ") so upstream json.dumps(ensure_ascii=True)
+    # does not emit \u00a3 escapes into judge prompts (leaving custom pilot cases unrestricted).
+    stock_currency_cases = {
+        "sim_chloe_hero_spending_to_savings_and_mortgage",
+        "sim_tom_renter_borrowing_to_first_home_deposit",
+        "sim_sarah_overpayment_exceeds_erc_allowance",
+        "sim_david_remortgage_renewal_and_family_reserve",
+    }
+    for case in sample_cases:
+        if case["name"] in stock_currency_cases:
+            for exp in case["expectations"]:
+                assert "£" not in exp and exp.isascii(), (
+                    f"{case['name']} expectation must stay ASCII ('GBP ') to avoid judge \\u00a3 corruption: {exp!r}"
+                )
+            assert any("GBP " in exp for exp in case["expectations"]), (
+                f"{case['name']} expected explicit 'GBP ' currency amounts in expectations"
+            )
+
     pilot_cases = run_simulations.preflight_simulations(
         SIMULATIONS_DIR, app_dir=APP_DIR, catalog_mode="partner_pilot"
     )
@@ -496,6 +514,56 @@ def test_validate_simulation_results_enforces_exact_coverage_and_full_met_expect
     }
     status_only_errs = run_simulations.validate_simulation_results([guardrail_case], [status_only_row], 1)
     assert any("missing non-blank 'expectation' label" in e for e in status_only_errs)
+
+
+def test_normalize_and_validate_html_entity_echoes_without_weakening_identity() -> None:
+    """Unescape HTML entities (e.g. &pound;, &#39;) safely while failing real mismatches."""
+    assert run_simulations._normalize_expectation_label(None) == ""
+    assert run_simulations._normalize_expectation_label(123) == ""
+    assert (
+        run_simulations._normalize_expectation_label("Saves &pound;4,340.38 on Sarah&#39;s pot.")
+        == "Saves £4,340.38 on Sarah's pot."
+    )
+
+    entity_case = _make_valid_case(
+        "sim_entity_echo",
+        expectations=[
+            "The assistant states Sarah's indicative interest saving of £4,340.38.",
+            "The assistant reports Tom's GBP 14,200 balance toward GBP 35,000.",
+        ],
+    )
+    encoded_row = {
+        "name": "sim_entity_echo",
+        "run": 1,
+        "passed": True,
+        "expectation_details": [
+            {
+                "expectation": "The assistant states Sarah&#39;s indicative interest saving of &pound;4,340.38.",
+                "status": "Met",
+            },
+            {
+                "expectation": "The assistant reports Tom&#x27;s GBP 14,200 balance toward GBP 35,000.",
+                "status": "Met",
+            },
+        ],
+    }
+    assert run_simulations.validate_simulation_results([entity_case], [encoded_row], 1) == []
+
+    # Altered numeric figure MUST still fail identity check
+    wrong_figure_row = copy.deepcopy(encoded_row)
+    wrong_figure_row["expectation_details"][1]["expectation"] = (
+        "The assistant reports Tom&#x27;s GBP 14,201 balance toward GBP 35,000."
+    )
+    wrong_errs = run_simulations.validate_simulation_results([entity_case], [wrong_figure_row], 1)
+    assert any("expectation_details identity mismatch" in e for e in wrong_errs)
+
+    # Corrupted control-character prefix MUST still fail identity check (expectation YAMLs stay ASCII)
+    corrupt_row = copy.deepcopy(encoded_row)
+    corrupt_row["expectation_details"][0]["expectation"] = (
+        "The assistant states Sarah's indicative interest saving of \x834,340.38."
+    )
+    corrupt_errs = run_simulations.validate_simulation_results([entity_case], [corrupt_row], 1)
+    assert any("expectation_details identity mismatch" in e for e in corrupt_errs)
 
 
 def test_preflight_requires_app_manifest_and_app_workspace_governs_catalog_mode(

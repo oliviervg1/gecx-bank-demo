@@ -20,6 +20,7 @@ from test_rewards_schemas import validate_rewards_catalog
 
 _SWAP_PYTEST_MODULES = (
     "tests/test_bundle_integrity.py",
+    "tests/test_docs_and_pipeline_integrity.py::test_check_hygiene_script_catches_defects",
     "tests/test_parity_vectors.py",
     "tests/test_rewards_schemas.py",
     "tests/test_rewards_controller.py",

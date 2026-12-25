@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import html
 import json
 import logging
 import sys
@@ -374,7 +375,10 @@ def prepare_cases_for_run(
 
 
 def _normalize_expectation_label(text: Any) -> str:
-    return " ".join(text.split()) if isinstance(text, str) else ""
+    """Normalize whitespace and HTML entities echoed by the expectation judge."""
+    if not isinstance(text, str):
+        return ""
+    return " ".join(html.unescape(text).split())
 
 
 def validate_simulation_results(
