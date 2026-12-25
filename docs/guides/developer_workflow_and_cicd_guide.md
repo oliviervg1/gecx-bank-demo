@@ -73,7 +73,6 @@ cp cloudbank/gecx-config.example.json cloudbank/gecx-config.json
   "deployed_app_id": "<your-deployed-app-uuid>",
   "maps_mcp_service_account": "<your-maps-mcp-service-account>",
   "app_dir": "cxas_app/",
-  "default_language_code": "en-GB",
   "goldens_dir": "evals/goldens",
   "simulations_dir": "evals/simulations"
 }

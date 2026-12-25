@@ -6,8 +6,8 @@
 # or via `cloudbank/scripts/deploy_cloud_run.py`).
 #
 # Preserves `/app/{proxy/src/proxy,shared,web/dist}` with an editable `.venv`
-# install so `Path(__file__).resolve().parents[3]` in `proxy/main.py` and
-# `proxy/relay.py` resolves `/app/shared` identically to local development.
+# install so `Path(__file__).resolve().parents[3]` in `proxy/config.py`,
+# `proxy/maps_static_url.py`, and `proxy/relay.py` resolves `/app/shared` identically to local development.
 
 FROM node:22-slim AS web-builder
 WORKDIR /build/web

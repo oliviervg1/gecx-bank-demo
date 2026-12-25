@@ -33,7 +33,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, TextIO, TypeGuard
 
 CONFIG_FILENAME = "gecx-config.json"
 EXAMPLE_CONFIG_FILENAME = "gecx-config.example.json"
@@ -44,6 +44,27 @@ APP_ID_ENV_VAR = "CLOUDBANK_APP_ID"
 MAPS_MCP_SA_ENV_VAR = "CLOUDBANK_MAPS_MCP_SERVICE_ACCOUNT"
 DEFAULT_CATALOG_MODE = "sample_demo"
 VALID_CATALOG_MODES = frozenset({"sample_demo", "partner_pilot"})
+SAMPLE_DEMO_ONLY_TAG = "sample_demo_only"
+
+
+def has_sample_demo_only_tag(tags: Any) -> bool:
+    """Return True when ``tags`` is a list containing ``sample_demo_only``."""
+    return isinstance(tags, list) and any(
+        isinstance(t, str) and t.strip() == SAMPLE_DEMO_ONLY_TAG for t in tags
+    )
+
+
+def is_positive_int(value: Any) -> TypeGuard[int]:
+    """Return True only for strict non-bool integers >= 1."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def positive_int_arg(value: str) -> int:
+    """Argparse type validator requiring an integer >= 1."""
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be >= 1, got {value}")
+    return number
 
 _DEDICATED_SA_EMAIL_RE = re.compile(
     r"\A[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+\.gserviceaccount\.com\Z"
@@ -243,7 +264,6 @@ class Workspace:
     goldens_dir: Path = Path("evals/goldens")
     simulations_dir: Path = Path("evals/simulations")
     golden_prefixes: tuple[str, ...] = ()
-    default_language_code: str = "en-GB"
     raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     @property
@@ -347,7 +367,6 @@ def load_workspace(
         goldens_dir=resolved_required("goldens_dir", "evals/goldens"),
         simulations_dir=resolved_required("simulations_dir", "evals/simulations"),
         golden_prefixes=tuple(data.get("golden_prefixes", ())),
-        default_language_code=str(data.get("default_language_code") or "en-GB"),
         raw=data,
     )
 

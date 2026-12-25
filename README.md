@@ -43,7 +43,6 @@ To run the live-browser Playwright + `@axe-core/playwright` WCAG 2.1 AA suites f
 ```bash
 (cd cloudbank/web && npx playwright install --with-deps chromium)
 (cd cloudbank/auth_ui && npx playwright install chromium)
-make build
 make e2e
 ```
 

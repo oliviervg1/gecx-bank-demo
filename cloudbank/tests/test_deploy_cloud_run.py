@@ -728,3 +728,53 @@ def test_secret_read_nonzero_stdout_never_echoes_secret_payload(tmp_path: Path) 
     assert rc != 0
     assert leaked_secret not in out
     assert leaked_secret not in err
+
+
+def test_in_memory_gcip_policy_rejects_null_or_missing_providers(tmp_path: Path) -> None:
+    """Verify in_memory_gcip_policy never widens None/omitted allowed_providers to both providers."""
+    harness = _build_deploy_harness(tmp_path)
+    for bad_policy in (
+        {"allowed_emails": ["reviewer@example.com"], "allowed_providers": None},
+        {"allowed_emails": ["reviewer@example.com"]},
+        {"allowed_emails": ["reviewer@example.com"], "allowed_providers": []},
+    ):
+        with pytest.raises(gcip_common.GcipCliError, match="Allowed providers must not be empty"):
+            dcr.build_cloud_run_deploy_plan(
+                cloudbank_dir=harness["cb_dir"],
+                env={},
+                project="test-bank-proj",
+                location="eu",
+                app_id="demo-app-1",
+                region="europe-west1",
+                service="cloudbank",
+                service_account=VALID_SA,
+                iap_auth_mode="gcip",
+                gcip_project_id="test-bank-proj",
+                gcip_tenant_id=VALID_TENANT_ID,
+                gcip_login_page_uri=VALID_LOGIN_URI,
+                in_memory_gcip_policy=bad_policy,  # type: ignore[arg-type]
+                assume_yes=True,
+            )
+
+    # Explicit None for denied_emails (even with a positive allowed_domains grant) must fail closed.
+    with pytest.raises(gcip_common.GcipCliError, match="denied_emails.*must not be None"):
+        dcr.build_cloud_run_deploy_plan(
+            cloudbank_dir=harness["cb_dir"],
+            env={},
+            project="test-bank-proj",
+            location="eu",
+            app_id="demo-app-1",
+            region="europe-west1",
+            service="cloudbank",
+            service_account=VALID_SA,
+            iap_auth_mode="gcip",
+            gcip_project_id="test-bank-proj",
+            gcip_tenant_id=VALID_TENANT_ID,
+            gcip_login_page_uri=VALID_LOGIN_URI,
+            in_memory_gcip_policy={
+                "allowed_domains": ["example.com"],
+                "denied_emails": None,
+                "allowed_providers": ["password"],
+            },  # type: ignore[dict-item]
+            assume_yes=True,
+        )

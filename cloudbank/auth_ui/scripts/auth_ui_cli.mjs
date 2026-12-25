@@ -12,9 +12,9 @@
  *     Firebase Hosting site with provider-scoped CSP headers.
  */
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { createHash, randomBytes } from 'node:crypto'
+import { chmodSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -27,7 +27,8 @@ const PROJECT_ID_RE = /^(?:[a-z0-9.-]+:)?[a-z][a-z0-9-]{4,28}[a-z0-9]$/
 const TENANT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 const API_KEY_RE = /^[A-Za-z0-9_-]{20,128}$/
 const ALLOWED_PROVIDERS = new Set(['password', 'google.com'])
-const SITE_ID_RE = /^[a-z0-9][a-z0-9-]{2,62}$/
+// Matches deploy_gcip_iap.py: 4-63 lowercase alphanumerics/hyphens, never ending in '-'.
+const SITE_ID_RE = /^[a-z0-9][a-z0-9-]{2,61}[a-z0-9]$/
 
 export const DEPLOY_MANIFEST_NAME = '.build-manifest.json'
 export const CI_OUT_DIR = 'dist-ci'
@@ -370,6 +371,32 @@ export function verifyDeployDistManifest(distDir, validated) {
   }
 }
 
+export function writePrivateFile(filePath, content) {
+  try {
+    const st = lstatSync(filePath)
+    if (st.isSymbolicLink()) {
+      throw new Error(`Refusing to write private file through symlink: ${filePath}`)
+    }
+    if (!st.isFile()) {
+      throw new Error(`Refusing to overwrite non-regular private file: ${filePath}`)
+    }
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err
+  }
+  const tmpPath = join(
+    dirname(filePath),
+    `.${basename(filePath)}.${randomBytes(8).toString('hex')}.tmp`,
+  )
+  try {
+    writeFileSync(tmpPath, content, { encoding: 'utf-8', mode: 0o600, flag: 'wx' })
+    chmodSync(tmpPath, 0o600)
+    renameSync(tmpPath, filePath)
+  } catch (err) {
+    rmSync(tmpPath, { force: true })
+    throw err
+  }
+}
+
 function runBin(binName, args, env) {
   const binPath = resolve(pkgDir, 'node_modules/.bin', binName)
   const result = spawnSync(binPath, args, { cwd: pkgDir, env, stdio: 'inherit' })
@@ -382,10 +409,9 @@ function runCli(command) {
     const env = { ...process.env, CLOUDBANK_AUTH_UI_OUT_DIR: 'dist' }
     runBin('tsc', ['-b'], env)
     runBin('vite', ['build'], env)
-    writeFileSync(
+    writePrivateFile(
       resolve(pkgDir, 'dist', DEPLOY_MANIFEST_NAME),
       `${JSON.stringify(buildDeployManifest(validated), null, 2)}\n`,
-      { encoding: 'utf-8', mode: 0o600 },
     )
     console.log(`Built deploy bundle in dist/ and wrote ${DEPLOY_MANIFEST_NAME}.`)
     return
@@ -411,14 +437,13 @@ function runCli(command) {
       authDomain: validated.authDomain,
       allowedProviders: validated.allowedProviders,
     })
-    writeFileSync(resolve(pkgDir, 'firebase.json'), `${JSON.stringify(firebaseConfig, null, 2)}\n`, {
-      encoding: 'utf-8',
-      mode: 0o600,
-    })
-    writeFileSync(
+    writePrivateFile(
+      resolve(pkgDir, 'firebase.json'),
+      `${JSON.stringify(firebaseConfig, null, 2)}\n`,
+    )
+    writePrivateFile(
       resolve(pkgDir, '.firebaserc'),
       `${JSON.stringify({ projects: { default: validated.projectId } }, null, 2)}\n`,
-      { encoding: 'utf-8', mode: 0o600 },
     )
     console.log(`Rendered firebase.json and .firebaserc for isolated site '${siteId}'.`)
     return

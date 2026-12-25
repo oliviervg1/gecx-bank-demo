@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -10,6 +10,7 @@ import {
   renderHostingConfig,
   validateBuildEnv,
   verifyDeployDistManifest,
+  writePrivateFile,
 } from '../../scripts/auth_ui_cli.mjs'
 
 const VALID_DEPLOY_ENV = {
@@ -168,6 +169,53 @@ describe('auth_ui deploy guards and Hosting config renderer', () => {
         allowedProviders: ['password'],
       }),
     ).toThrow(/wildcards/)
+
+    // SITE_ID_RE parity with deploy_gcip_iap.py: 4-63 chars, no trailing hyphen
+    for (const badSite of ['abc', 'cloudbank-auth-', 'a'.repeat(64)]) {
+      expect(() =>
+        renderHostingConfig({
+          siteId: badSite,
+          projectId: 'demo-bank-prod',
+          targetOrigin: 'https://cloudbank-123456789012.europe-west1.run.app',
+          authDomain: 'auth.cloudbank.example',
+          allowedProviders: ['password'],
+        }),
+      ).toThrow(/FIREBASE_HOSTING_SITE/)
+    }
+    for (const goodSite of ['abcd', 'a'.repeat(63)]) {
+      expect(() =>
+        renderHostingConfig({
+          siteId: goodSite,
+          projectId: 'demo-bank-prod',
+          targetOrigin: 'https://cloudbank-123456789012.europe-west1.run.app',
+          authDomain: 'auth.cloudbank.example',
+          allowedProviders: ['password'],
+        }),
+      ).not.toThrow()
+    }
+  })
+
+  it('atomically enforces 0600 permissions when overwriting looser files and refuses symlinks (B-09)', () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'auth-ui-priv-'))
+    try {
+      const target = join(tempDir, 'firebase.json')
+      writeFileSync(target, '{"old": true}\n', 'utf-8')
+      chmodSync(target, 0o644)
+      expect(statSync(target).mode & 0o777).toBe(0o644)
+
+      writePrivateFile(target, '{"new": true}\n')
+      expect(statSync(target).mode & 0o777).toBe(0o600)
+      expect(readFileSync(target, 'utf-8')).toBe('{"new": true}\n')
+      expect(readdirSync(tempDir)).toEqual(['firebase.json'])
+
+      const linkPath = join(tempDir, 'link.json')
+      symlinkSync(target, linkPath)
+      expect(() => writePrivateFile(linkPath, '{"clobbered": true}\n')).toThrow(/symlink/)
+      expect(readFileSync(target, 'utf-8')).toBe('{"new": true}\n')
+      expect(statSync(target).mode & 0o777).toBe(0o600)
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true })
+    }
   })
 
   it('verifies dist/.build-manifest.json matches the active deploy configuration', () => {

@@ -420,7 +420,13 @@ def test_existing_backup_validation_rejects_empty_malformed_and_wrong_resource(t
 
     # 3. Backup belonging to a different project
     other_project_backup = tmp_path / "other-proj.gcip-state.json"
-    gcip_common.write_private_json(other_project_backup, {"name": "projects/other-proj-999/config"})
+    gcip_common.write_private_json(
+        other_project_backup,
+        {
+            "_backup_resource_name": "projects/other-proj-999/config",
+            "name": "projects/other-proj-999/config",
+        },
+    )
     with pytest.raises(gcip_common.GcipCliError, match="bound to resource"):
         gcip.run_cli(
             [
@@ -439,9 +445,15 @@ def test_existing_backup_validation_rejects_empty_malformed_and_wrong_resource(t
 
     # 4. IAP backup belonging to a different service
     other_service_backup = tmp_path / "other-iap.gcip-state.json"
+    other_service_resource = (
+        "projects/123456789012/iap_web/cloud_run-europe-west1/services/different-svc"
+    )
     gcip_common.write_private_json(
         other_service_backup,
-        {"name": "projects/123456789012/iap_web/cloud_run-europe-west1/services/different-svc"},
+        {
+            "_backup_resource_name": other_service_resource,
+            "name": other_service_resource,
+        },
     )
     with pytest.raises(gcip_common.GcipCliError, match="bound to resource"):
         gcip.run_cli(
@@ -1503,3 +1515,265 @@ def test_run_subprocess_requires_capture_for_sensitive_values_and_redacts_child_
         )
     assert secret not in str(exc_stdout_only.value)
     assert "TOK_LEAK" not in str(exc_stdout_only.value)
+
+
+def test_gcp_rest_client_caches_adc_credentials_and_refreshes_with_explicit_timeout() -> None:
+    """Verify GcpRestClient passes the bounded-timeout transport into ADC discovery and refreshes."""
+    from unittest.mock import MagicMock, patch
+
+    class _FakeAdcCreds:
+        def __init__(self, *, token: str | None = None, expired: bool = True) -> None:
+            self.token: str | None = token
+            self.expired = expired
+            self.refresh_calls = 0
+
+        def refresh(self, request: Any) -> None:
+            self.refresh_calls += 1
+            request("https://oauth2.googleapis.com/token", method="POST")
+            self.token = f"{_OAUTH_TEST_PREFIX}tok-{self.refresh_calls}"
+            self.expired = False
+
+    creds = _FakeAdcCreds()
+    fake_http_session = MagicMock()
+    fake_http_session.request.return_value = MagicMock(status_code=200, headers={}, content=b"ok")
+    api_session = _FakeSession(responder=lambda _r: _FakeResponse(200, {"ok": True}))
+    discovery_requests: list[Any] = []
+
+    def fake_default(*, scopes: Any = None, request: Any = None) -> tuple[_FakeAdcCreds, str]:
+        assert scopes == [gcip_rest.CLOUD_PLATFORM_SCOPE]
+        assert request is not None
+        discovery_requests.append(request)
+        # Simulate external-account discovery calling the supplied transport before returning.
+        request("https://metadata.example.invalid/project", method="GET")
+        return creds, "demo-bank-proj"
+
+    with (
+        patch("gcip_rest.google.auth.default", side_effect=fake_default) as mock_default,
+        patch(
+            "google.auth.transport.requests.requests.Session",
+            return_value=fake_http_session,
+        ) as session_cls,
+    ):
+        client = gcip_rest.GcpRestClient(
+            quota_project="demo-bank-proj",
+            session=api_session,  # type: ignore[arg-type]
+            timeout=12.5,
+        )
+        # First call discovers ADC (using bounded request) and refreshes once with explicit 12.5s timeout.
+        assert client.request_json("GET", "https://iap.googleapis.com/v1/x") == {"ok": True}
+        # Second call reuses the cached credentials and token with zero extra discovery/refresh.
+        assert client.request_json("GET", "https://iap.googleapis.com/v1/y") == {"ok": True}
+        assert mock_default.call_count == 1
+        assert creds.refresh_calls == 1
+        assert session_cls.call_count == 1
+
+        # Expiry triggers a single refresh reusing the same cached _TimedAuthRequest session.
+        creds.expired = True
+        assert client.request_json("GET", "https://iap.googleapis.com/v1/z") == {"ok": True}
+        assert mock_default.call_count == 1
+        assert creds.refresh_calls == 2
+        assert session_cls.call_count == 1
+
+    assert [c.headers["Authorization"] for c in api_session.calls] == [
+        f"Bearer {_OAUTH_TEST_PREFIX}tok-1",
+        f"Bearer {_OAUTH_TEST_PREFIX}tok-1",
+        f"Bearer {_OAUTH_TEST_PREFIX}tok-2",
+    ]
+    # 1 discovery GET + 2 token POST refreshes, all carrying timeout=12.5 on one Session.
+    assert fake_http_session.request.call_count == 3
+    assert fake_http_session.request.call_args_list[0].args[:2] == (
+        "GET",
+        "https://metadata.example.invalid/project",
+    )
+    assert fake_http_session.request.call_args_list[0].kwargs["timeout"] == 12.5
+    for call in fake_http_session.request.call_args_list[1:]:
+        assert call.args[:2] == ("POST", "https://oauth2.googleapis.com/token")
+        assert call.kwargs["timeout"] == 12.5
+
+    # Discovery returning an already-valid token requires zero extra refresh calls.
+    fresh_creds = _FakeAdcCreds(token=f"{_OAUTH_TEST_PREFIX}already-valid", expired=False)
+    fresh_http = MagicMock()
+    fresh_http.request.return_value = MagicMock(status_code=200, headers={}, content=b"ok")
+    fresh_api = _FakeSession(responder=lambda _r: _FakeResponse(200, {"ok": True}))
+
+    def fake_default_valid(*, scopes: Any = None, request: Any = None) -> tuple[_FakeAdcCreds, str]:
+        assert request is not None
+        request("https://metadata.example.invalid/project", method="GET")
+        return fresh_creds, "demo-bank-proj"
+
+    with (
+        patch("gcip_rest.google.auth.default", side_effect=fake_default_valid) as mock_valid_default,
+        patch(
+            "google.auth.transport.requests.requests.Session",
+            return_value=fresh_http,
+        ),
+    ):
+        valid_client = gcip_rest.GcpRestClient(
+            quota_project="demo-bank-proj",
+            session=fresh_api,  # type: ignore[arg-type]
+            timeout=9.0,
+        )
+        assert valid_client.request_json("GET", "https://iap.googleapis.com/v1/w") == {"ok": True}
+        assert mock_valid_default.call_count == 1
+        assert fresh_creds.refresh_calls == 0
+    assert fresh_http.request.call_count == 1
+    assert fresh_http.request.call_args.kwargs["timeout"] == 9.0
+    assert fresh_api.calls[0].headers["Authorization"] == f"Bearer {_OAUTH_TEST_PREFIX}already-valid"
+
+
+def test_unified_backup_format_and_direct_python_entrypoints(tmp_path: Path) -> None:
+    """Verify backups always bind _backup_resource_name and direct Python calls avoid Namespace/StringIO shims."""
+    project = "demo-bank-proj"
+    backup_file = tmp_path / "iap-backup.gcip-state.json"
+    resource_name = "projects/123456789012/iap_web/cloud_run-europe-west1/services/cloudbank"
+    iap_url = f"https://iap.googleapis.com/v1/{resource_name}:iapSettings"
+
+    iap_state: dict[str, Any] = {
+        "name": resource_name,
+        "accessSettings": {"gcipSettings": {}},
+    }
+
+    def responder(req: _RecordedRequest) -> _FakeResponse:
+        if req.url == iap_url and req.method == "GET":
+            return _FakeResponse(200, json.loads(json.dumps(iap_state)))
+        if req.url == iap_url and req.method == "PATCH":
+            assert req.json_body is not None
+            iap_state["accessSettings"]["gcipSettings"] = dict(
+                req.json_body["accessSettings"]["gcipSettings"]
+            )
+            return _FakeResponse(200, json.loads(json.dumps(iap_state)))
+        if req.url.endswith("/defaultSupportedIdpConfigs/google.com") and req.method == "GET":
+            return _FakeResponse(404, {})
+        if req.url.endswith("/defaultSupportedIdpConfigs") and req.method == "POST":
+            return _FakeResponse(200, {"name": f"{req.url}/google.com"})
+        raise AssertionError(f"Unexpected request: {req.method} {req.url}")
+
+    client, session = _make_client(responder, project)
+    res = gcip.set_iap_gcip(
+        client,
+        project=project,
+        project_number="123456789012",
+        region="europe-west1",
+        service="cloudbank",
+        tenant_id="tenant-A1",
+        login_page_uri="https://auth-site.web.app/?apiKey=AIzaSyRealWebKey12345",
+        backup_file=backup_file,
+    )
+    assert res["gcip_enabled"] is True
+    saved_backup = json.loads(backup_file.read_text(encoding="utf-8"))
+    # Even when live payload already carries matching "name", _backup_resource_name is always written.
+    assert saved_backup["_backup_resource_name"] == resource_name
+
+    # A backup missing _backup_resource_name fails closed even if "name" matches.
+    unbound_backup = tmp_path / "unbound-backup.gcip-state.json"
+    gcip_common.write_private_json(unbound_backup, {"name": resource_name})
+    with pytest.raises(gcip_common.GcipCliError, match="bound to resource"):
+        gcip.set_iap_gcip(
+            client,
+            project=project,
+            project_number="123456789012",
+            region="europe-west1",
+            service="cloudbank",
+            tenant_id="tenant-A1",
+            login_page_uri="https://auth-site.web.app/?apiKey=AIzaSyRealWebKey12345",
+            backup_file=unbound_backup,
+        )
+
+    # Direct configure_google_idp accepts client_secret_value cleanly and rejects blank/conflicting sources.
+    idp_res = gcip.configure_google_idp(
+        client,
+        project=project,
+        tenant_id="tenant-A1",
+        client_id="12345.apps.googleusercontent.com",
+        auth_domain="auth-site.web.app",
+        client_secret_value="direct-secret-val",
+    )
+    assert idp_res["action"] == "created"
+    assert session.calls[-1].json_body == {
+        "enabled": True,
+        "clientId": "12345.apps.googleusercontent.com",
+        "clientSecret": "direct-secret-val",
+    }
+    with pytest.raises(gcip_common.GcipCliError, match="Empty OAuth client secret"):
+        gcip.configure_google_idp(
+            client,
+            project=project,
+            tenant_id="tenant-A1",
+            client_id="12345.apps.googleusercontent.com",
+            auth_domain="auth-site.web.app",
+            client_secret_value="   ",
+        )
+    with pytest.raises(gcip_common.GcipCliError, match="Specify exactly one"):
+        gcip.configure_google_idp(
+            client,
+            project=project,
+            tenant_id="tenant-A1",
+            client_id="12345.apps.googleusercontent.com",
+            auth_domain="auth-site.web.app",
+            client_secret_value="direct-secret-val",
+            client_secret_name="oauth-sec",
+        )
+
+    # Direct Python delete_tenant fails closed when manifest_file is None without explicit opt-in.
+    calls_before_delete = len(session.calls)
+    with pytest.raises(gcip_common.GcipCliError, match="requires manifest_file"):
+        gcip.delete_tenant(
+            client,
+            project=project,
+            tenant_id="tenant-A1",
+            manifest_file=None,
+            assume_yes=True,
+        )
+    assert len(session.calls) == calls_before_delete
+
+    # Sequence authorized_domains with embedded newline is rejected identically to CLI CSV parsing.
+    with pytest.raises(gcip_common.GcipCliError, match="control characters"):
+        gcip.ensure_tenant(
+            client,
+            project=project,
+            display_name="reviewers",
+            authorized_domains=("auth-site.web.app\n",),
+            backup_file=tmp_path / "b.json",
+            manifest_file=tmp_path / "m.json",
+        )
+
+    # Invalid tenant_id on send-reset fails before reading stdin.
+    unread_stdin = io.StringIO("reviewer@example.com\n")
+    with pytest.raises(gcip_common.GcipCliError, match="Invalid Identity Platform tenant ID"):
+        gcip.run_cli(
+            ["send-reset", "--project", project, "--tenant-id", "bad/tenant", "--email-stdin"],
+            client=client,
+            stdin_stream=unread_stdin,
+        )
+    assert unread_stdin.tell() == 0
+
+
+def test_validate_gcip_policy_deduplicates_and_validates_inputs() -> None:
+    """Verify shared gcip_common.validate_gcip_policy normalizes emails, domains, and providers."""
+    policy = gcip_common.validate_gcip_policy(
+        project_id="demo-bank-proj",
+        tenant_id=None,
+        login_page_uri="https://auth-site.web.app/?apiKey=AIzaSyRealWebKey12345",
+        allowed_emails=("Alice@Example.com", "alice@example.com"),
+        denied_emails=("Bob@Example.com",),
+        allowed_domains=("Example.ORG", "example.org"),
+        allowed_providers=("PASSWORD", "google.com"),
+        require_tenant_id=False,
+    )
+    assert policy == {
+        "gcip_project_id": "demo-bank-proj",
+        "gcip_tenant_id": "",
+        "gcip_login_page_uri": "https://auth-site.web.app/?apiKey=AIzaSyRealWebKey12345",
+        "allowed_emails": ["alice@example.com"],
+        "allowed_domains": ["example.org"],
+        "denied_emails": ["bob@example.com"],
+        "allowed_providers": ["password", "google.com"],
+    }
+    with pytest.raises(gcip_common.GcipCliError, match="Allowed providers must not be empty"):
+        gcip_common.validate_gcip_policy(
+            project_id="demo-bank-proj",
+            tenant_id="tenant-1",
+            login_page_uri="https://auth-site.web.app/?apiKey=AIzaSyRealWebKey12345",
+            allowed_emails=("alice@example.com",),
+            allowed_providers=(),
+        )
