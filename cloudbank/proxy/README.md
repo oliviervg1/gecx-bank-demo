@@ -22,7 +22,7 @@ uv run --locked uvicorn proxy.main:app --reload --host 127.0.0.1 --port 8765 --w
 - `static_spa.py`: Static server-owned security headers (`PRODUCTION_CSP`) and strict `GET`/`HEAD` SPA serving for `/` and `/assets/*`.
 - `gcip_validators.py`: Pure-stdlib GCIP project/tenant/email/domain/provider validators shared with `cloudbank/scripts/gcip_common.py`.
 - `main.py`: FastAPI app factory (`create_app(..., settings=..., iap_verifier=..., token_provider=...)`), startup asset warming, `/health`, `/api/auth/ping`, `POST /api/maps/static-url`, and `/ws/agent`.
-- `auth.py`, `protocol.py`, `relay.py`, `iap.py`, `maps_static_url.py`, `polyline_utils.py`, `__main__.py`: `GoogleTokenProvider`, Pydantic WebSocket frame models (`ws_protocol.schema.json`), `BidiRunSession` relay with bounded per-turn `TurnTextSanitizer` and schema-guided `Struct` number coercion, `ES256` IAP JWT verifier, Static Maps URL builder, bounded-error RDP polyline compaction, and Uvicorn entrypoint.
+- `auth.py`, `protocol.py`, `relay.py`, `iap.py`, `maps_static_url.py`, `polyline_utils.py`, `__main__.py`: `GoogleTokenProvider`, Pydantic WebSocket frame models (`ws_protocol.schema.json`) with shared finite coordinate aliases, `BidiRunSession` relay with bounded per-turn `TurnTextSanitizer` and finite `Struct` number normalization + Draft-7 validation, `ES256` IAP JWT verifier, Static Maps URL builder, bounded-error RDP polyline compaction, and Uvicorn entrypoint.
 
 ## Operating Modes & Configuration
 

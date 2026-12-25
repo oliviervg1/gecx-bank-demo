@@ -6,28 +6,45 @@ import { useHoldToTalk } from '../agent/useHoldToTalk'
 
 interface Visual {
   label: string
+  tooltip: string
   icon: ReactNode
   className: string
   onClick: (() => void) | null
 }
 
-function visualFor(
-  phase: SessionPhase,
-  micDenied: boolean,
-  authExpired: boolean,
-  pushToTalk: boolean,
-  captureQueued: boolean,
-  actions: {
-    beginTalking: () => void
-    stopMic: () => void
-    reconnect: () => void
-    reloadPage: () => void
-  },
-): Visual {
+interface VisualInput {
+  phase: SessionPhase
+  micDenied: boolean
+  micActive: boolean
+  authExpired: boolean
+  pushToTalk: boolean
+  captureQueued: boolean
+  beginTalking: () => void
+  stopMic: () => void
+  reconnect: () => void
+  reloadPage: () => void
+}
+
+const PTT_HOLD_TOOLTIP =
+  'Press and hold to talk, or focus and press Enter or Space to start and again to stop'
+
+function visualFor({
+  phase,
+  micDenied,
+  micActive,
+  authExpired,
+  pushToTalk,
+  captureQueued,
+  beginTalking,
+  stopMic,
+  reconnect,
+  reloadPage,
+}: VisualInput): Visual {
   if (phase === 'connecting') {
     if (pushToTalk && captureQueued) {
       return {
         label: 'Connecting… · Cancel microphone',
+        tooltip: 'Press Enter or Space, or release button, to cancel the queued microphone',
         icon: (
           <Mic
             size={16}
@@ -41,6 +58,7 @@ function visualFor(
     }
     return {
       label: 'Connecting…',
+      tooltip: 'Connecting to concierge…',
       icon: (
         <Sparkles
           size={16}
@@ -55,32 +73,64 @@ function visualFor(
   if (phase === 'paused') {
     return {
       label: pushToTalk ? 'Session paused · Hold to talk' : 'Session paused · Resume',
+      tooltip: pushToTalk
+        ? 'Press and hold to resume, or focus and press Enter or Space to start and again to stop'
+        : 'Select to resume your concierge session',
       icon: <PauseCircle size={16} aria-hidden="true" className="text-brand-gold-text" />,
       className: 'bg-white border border-brand-border-strong text-brand-text',
-      onClick: pushToTalk ? null : actions.reconnect,
+      onClick: pushToTalk ? null : reconnect,
+    }
+  }
+  if (phase === 'error' && authExpired) {
+    return {
+      label: 'Reload page',
+      tooltip: 'Reload the page to sign in again',
+      icon: <RefreshCw size={16} aria-hidden="true" />,
+      className:
+        'bg-white border border-brand-border-strong text-brand-text hover:border-brand-green',
+      onClick: reloadPage,
+    }
+  }
+  if (phase === 'drainingFarewell') {
+    return {
+      label: 'Speaking',
+      tooltip: pushToTalk ? PTT_HOLD_TOOLTIP : 'Ending concierge session…',
+      icon: (
+        <span
+          aria-hidden="true"
+          className="inline-block w-2 h-2 rounded-full bg-brand-gold animate-pulse motion-reduce:animate-none"
+        />
+      ),
+      className: 'bg-brand-green text-white',
+      onClick: null,
     }
   }
   if (micDenied) {
     return {
       label: 'Microphone off',
+      tooltip: pushToTalk
+        ? 'Allow microphone access in your browser, then hold to talk'
+        : 'Allow microphone access in your browser to talk',
       icon: <MicOff size={16} aria-hidden="true" />,
       className: 'bg-white border border-brand-border-strong text-brand-muted',
-      onClick: pushToTalk ? null : actions.beginTalking,
+      onClick: pushToTalk ? null : beginTalking,
     }
   }
   if (phase === 'error') {
     return {
-      label: authExpired ? 'Reload page' : 'Reconnect',
+      label: 'Reconnect',
+      tooltip: 'Select Reconnect to start a new concierge session',
       icon: <RefreshCw size={16} aria-hidden="true" />,
       className:
         'bg-white border border-brand-border-strong text-brand-text hover:border-brand-green',
-      onClick: authExpired ? actions.reloadPage : actions.reconnect,
+      onClick: reconnect,
     }
   }
   if (phase === 'capturing') {
     if (pushToTalk) {
       return {
         label: 'Release to send',
+        tooltip: 'Release button, or press Enter or Space again to send',
         icon: (
           <Mic
             size={16}
@@ -94,6 +144,7 @@ function visualFor(
     }
     return {
       label: 'Listening',
+      tooltip: 'Select to stop listening',
       icon: (
         <AudioLines
           size={16}
@@ -102,12 +153,28 @@ function visualFor(
         />
       ),
       className: 'bg-brand-green text-white',
-      onClick: actions.stopMic,
+      onClick: stopMic,
     }
   }
   if (phase === 'thinking') {
+    if (!pushToTalk && micActive) {
+      return {
+        label: 'Thinking… · Stop mic',
+        tooltip: 'Microphone is active. Select to stop listening',
+        icon: (
+          <Sparkles
+            size={16}
+            aria-hidden="true"
+            className="text-brand-gold animate-pulse motion-reduce:animate-none"
+          />
+        ),
+        className: 'bg-brand-green text-white',
+        onClick: stopMic,
+      }
+    }
     return {
       label: 'Thinking…',
+      tooltip: pushToTalk ? PTT_HOLD_TOOLTIP : 'Waiting for concierge response',
       icon: (
         <Sparkles
           size={16}
@@ -119,9 +186,14 @@ function visualFor(
       onClick: null,
     }
   }
-  if (phase === 'agentSpeaking' || phase === 'drainingFarewell') {
+  if (phase === 'agentSpeaking') {
     return {
       label: 'Speaking',
+      tooltip: pushToTalk
+        ? PTT_HOLD_TOOLTIP
+        : micActive
+          ? 'Select to stop listening'
+          : 'Select to stop speaking',
       icon: (
         <span
           aria-hidden="true"
@@ -129,58 +201,24 @@ function visualFor(
         />
       ),
       className: 'bg-brand-green text-white',
-      onClick: pushToTalk ? null : actions.stopMic,
+      onClick: pushToTalk ? null : stopMic,
     }
   }
   return {
     label: pushToTalk ? 'Hold to talk' : 'Talk to concierge',
+    tooltip: pushToTalk ? PTT_HOLD_TOOLTIP : 'Select to start listening',
     icon: <Sparkles size={16} aria-hidden="true" className="text-brand-gold" />,
     className: 'bg-brand-green text-white',
-    onClick: pushToTalk ? null : actions.beginTalking,
+    onClick: pushToTalk ? null : beginTalking,
   }
-}
-
-function tooltipFor(
-  phase: SessionPhase,
-  micDenied: boolean,
-  authExpired: boolean,
-  pushToTalk: boolean,
-  captureQueued: boolean,
-): string | undefined {
-  if (phase === 'connecting' && pushToTalk && captureQueued) {
-    return 'Press Enter or Space, or release button, to cancel the queued microphone'
-  }
-  if (micDenied) {
-    return pushToTalk
-      ? 'Allow microphone access in your browser, then hold to talk'
-      : 'Allow microphone access in your browser to talk'
-  }
-  if (phase === 'error') {
-    return authExpired
-      ? 'Reload the page to sign in again'
-      : 'Select Reconnect to start a new concierge session'
-  }
-  if (phase === 'paused') {
-    return pushToTalk
-      ? 'Press and hold to resume, or focus and press Enter or Space to start and again to stop'
-      : 'Select to resume your concierge session'
-  }
-  if (pushToTalk) {
-    return phase === 'capturing'
-      ? 'Release button, or press Enter or Space again to send'
-      : 'Press and hold to talk, or focus and press Enter or Space to start and again to stop'
-  }
-  return phase === 'capturing' ? 'Select to stop listening' : 'Select to start listening'
 }
 
 export function ConciergePill() {
   const agent = useAgent()
-  const phase = agent.phase
-  const micDenied = agent.micDenied
+  const { phase, micDenied, micActive, authExpired, pushToTalk, captureQueued } = agent
   const isCapturing = phase === 'capturing'
-  const captureQueued = Boolean(agent.captureQueued)
   const isCaptureActive = isCapturing || captureQueued
-  const holdSessionActive = agent.pushToTalk && !(phase === 'error' && !micDenied)
+  const holdSessionActive = pushToTalk && !(phase === 'error' && !micDenied)
   const holdCanStart = holdSessionActive && phase !== 'connecting'
   const isCancellableConnecting = holdSessionActive && phase === 'connecting' && captureQueued
 
@@ -194,35 +232,39 @@ export function ConciergePill() {
     isCapturing: isCaptureActive,
   })
 
-  const authExpired = Boolean(agent.authExpired)
-  const v = visualFor(phase, micDenied, authExpired, agent.pushToTalk, captureQueued, {
+  const v = visualFor({
+    phase,
+    micDenied,
+    micActive,
+    authExpired,
+    pushToTalk,
+    captureQueued,
     beginTalking: () => {
       void agent.beginTalking()
     },
     stopMic: agent.stopMic,
     reconnect: agent.reconnect,
-    reloadPage: () => {
-      if (agent.reloadPage) {
-        agent.reloadPage()
-        return
-      }
-      window.location.reload()
-    },
+    reloadPage: agent.reloadPage,
   })
 
   const { onClick: holdClick, ...pointerHoldProps } = hold
   const effectiveOnClick = holdSessionActive ? holdClick : (v.onClick ?? undefined)
   const isInactive =
     !holdCanStart && !isCancellableConnecting && (holdSessionActive || effectiveOnClick === undefined)
+  const isPressed = pushToTalk ? isCapturing : isCapturing || micActive
   const exposePressedState =
     holdCanStart ||
-    (!agent.pushToTalk && phase !== 'connecting' && phase !== 'error' && phase !== 'paused')
+    (!pushToTalk &&
+      !isInactive &&
+      phase !== 'connecting' &&
+      phase !== 'error' &&
+      phase !== 'paused')
 
   return (
     <button
       type="button"
       data-concierge-pill="true"
-      aria-pressed={exposePressedState ? isCapturing : undefined}
+      aria-pressed={exposePressedState ? isPressed : undefined}
       aria-disabled={isInactive ? true : undefined}
       onClick={(e) => {
         if (holdSessionActive) {
@@ -236,7 +278,7 @@ export function ConciergePill() {
         effectiveOnClick?.(e)
       }}
       style={holdSessionActive ? { touchAction: 'none' } : undefined}
-      title={tooltipFor(phase, micDenied, authExpired, agent.pushToTalk, captureQueued)}
+      title={v.tooltip}
       {...(holdSessionActive ? pointerHoldProps : {})}
       className={
         'min-h-9 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full ' +

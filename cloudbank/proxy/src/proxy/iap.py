@@ -44,7 +44,6 @@ from typing import Any, Literal
 
 from google.auth import exceptions as google_exceptions
 from google.auth import jwt as google_jwt
-from google.auth.transport.requests import Request
 from starlette.types import Scope
 
 from .auth import _TimedRequest
@@ -344,7 +343,7 @@ def _fetch_iap_certs_sync(
     timeout_seconds: int = CERT_FETCH_TIMEOUT_SECONDS,
 ) -> dict[str, str]:
     """Fetch IAP ES256 public keys synchronously with an explicit HTTP timeout."""
-    timed_request = _TimedRequest(Request(), timeout=timeout_seconds)
+    timed_request = _TimedRequest(timeout=timeout_seconds)
     try:
         response = timed_request(url=public_key_url, method="GET")
     except Exception as exc:
@@ -542,13 +541,6 @@ class IapVerifier:
         self._fetched_at: float | None = None
         self._last_unknown_kid_refresh_at: float | None = None
         self._last_failed_refresh_at: float | None = None
-
-    def clear_cache(self) -> None:
-        """Reset cached keys and rate-limit timestamps (intended for test isolation)."""
-        self._certs = {}
-        self._fetched_at = None
-        self._last_unknown_kid_refresh_at = None
-        self._last_failed_refresh_at = None
 
     def _has_usable_stale_certs(self, now: float) -> bool:
         return (

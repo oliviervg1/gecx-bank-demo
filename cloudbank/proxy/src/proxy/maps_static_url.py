@@ -41,8 +41,6 @@ from pydantic import (
     ConfigDict,
     Field,
     StrictBool,
-    StrictFloat,
-    StrictInt,
     StrictStr,
     field_validator,
     model_validator,
@@ -56,6 +54,7 @@ from proxy.polyline_utils import (
     _format_coord_3dp,
     _rdp_simplify_e5,
 )
+from proxy.protocol import Latitude, Longitude
 
 _CLOUDBANK_DIR = Path(__file__).resolve().parents[3]
 _SHARED_DIR = _CLOUDBANK_DIR / "shared"
@@ -91,26 +90,8 @@ class MerchantCoords:
 class OriginCoords(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    lat: StrictFloat | StrictInt
-    lng: StrictFloat | StrictInt
-
-    @field_validator("lat")
-    @classmethod
-    def _validate_lat(cls, value: float | int) -> float | int:
-        if isinstance(value, float) and not math.isfinite(value):
-            raise ValueError("origin lat must be finite and within [-90, 90]")
-        if value < -90 or value > 90:
-            raise ValueError("origin lat must be finite and within [-90, 90]")
-        return value
-
-    @field_validator("lng")
-    @classmethod
-    def _validate_lng(cls, value: float | int) -> float | int:
-        if isinstance(value, float) and not math.isfinite(value):
-            raise ValueError("origin lng must be finite and within [-180, 180]")
-        if value < -180 or value > 180:
-            raise ValueError("origin lng must be finite and within [-180, 180]")
-        return value
+    lat: Latitude
+    lng: Longitude
 
 
 class StaticMapUrlRequest(BaseModel):

@@ -51,8 +51,9 @@ async def test_returns_token_on_first_call_off_event_loop() -> None:
 
 @pytest.mark.asyncio
 async def test_refreshes_when_expired_with_explicit_10s_timeout() -> None:
-    creds = _FakeCreds(token="t-1", expired=True)
-    mock_transport = MagicMock(return_value="ok-resp")
+    fake_session = MagicMock()
+    fake_response = MagicMock(status_code=200, headers={}, content=b"ok-resp")
+    fake_session.request.return_value = fake_response
 
     class _CallingCreds(_FakeCreds):
         def refresh(self, request: Any) -> None:
@@ -62,21 +63,21 @@ async def test_refreshes_when_expired_with_explicit_10s_timeout() -> None:
     calling_creds = _CallingCreds(token="t-refreshed", expired=True)
     with (
         patch("proxy.auth.google.auth.default", return_value=(calling_creds, "proj-x")),
-        patch("proxy.auth.Request", return_value=mock_transport),
+        patch(
+            "google.auth.transport.requests.requests.Session",
+            return_value=fake_session,
+        ) as session_cls,
     ):
         provider = GoogleTokenProvider()
         tok = await provider.get_token()
 
     assert tok == "t-refreshed"
     assert calling_creds.refresh_calls == 1
-    mock_transport.assert_called_once_with(
-        "https://oauth2.googleapis.com/token",
-        method="POST",
-        body=None,
-        headers=None,
-        timeout=10,
-    )
-    assert creds.refresh_calls == 0
+    assert session_cls.call_count == 1
+    fake_session.request.assert_called_once()
+    args, kwargs = fake_session.request.call_args
+    assert args[:2] == ("POST", "https://oauth2.googleapis.com/token")
+    assert kwargs["timeout"] == 10
 
 
 @pytest.mark.asyncio
@@ -94,7 +95,7 @@ async def test_raises_when_refresh_leaves_token_none() -> None:
     creds = _FakeCreds(token=None, expired=True)
     with (
         patch("proxy.auth.google.auth.default", return_value=(creds, "proj-x")),
-        patch("proxy.auth.Request", return_value=MagicMock()),
+        patch("google.auth.transport.requests.requests.Session", return_value=MagicMock()),
     ):
         provider = GoogleTokenProvider()
         with pytest.raises(RuntimeError, match="no access token"):

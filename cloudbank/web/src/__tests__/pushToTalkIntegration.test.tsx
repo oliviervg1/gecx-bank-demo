@@ -11,6 +11,7 @@ import { MAX_LATCH_MS } from '../agent/useHoldToTalk'
 import { BankingViewStateProvider } from '../agent/BankingViewStateProvider'
 import { ConciergePill } from '../components/ConciergePill'
 import { PersonaProvider } from '../personas/PersonaProvider'
+import { installWebSocketSpy, type FakeSocketInstance } from './testHelpers'
 
 interface FakeTrack {
   enabled: boolean
@@ -24,42 +25,13 @@ let workletPort: {
     | ((e: { data: Float32Array | { type: 'flushed'; samples: Float32Array } }) => void)
     | null
 } | null = null
-let sockets: FakeSocket[] = []
+let sockets: FakeSocketInstance[] = []
+let restoreWS: (() => void) | null = null
 let audioContextsCreated = 0
-
-class FakeSocket {
-  static readonly CONNECTING = 0
-  static readonly OPEN = 1
-  static readonly CLOSED = 3
-  readyState = FakeSocket.CONNECTING
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: ((e: MessageEvent) => void) | null = null
-  sent: string[] = []
-  constructor(public url: string) {
-    sockets.push(this)
-  }
-  send(d: string) {
-    this.sent.push(d)
-  }
-  close() {
-    this.readyState = FakeSocket.CLOSED
-    this.onclose?.()
-  }
-  open() {
-    this.readyState = FakeSocket.OPEN
-    this.onopen?.()
-  }
-  deliver(msg: Record<string, unknown>) {
-    this.onmessage?.({ data: JSON.stringify(msg) } as MessageEvent)
-  }
-}
 
 const originals = {
   AudioContext: globalThis.AudioContext,
   AudioWorkletNode: (globalThis as Record<string, unknown>).AudioWorkletNode,
-  WebSocket: globalThis.WebSocket,
   mediaDevices: navigator.mediaDevices,
 }
 
@@ -118,7 +90,9 @@ beforeEach(() => {
   }
   ;(globalThis as Record<string, unknown>).AudioContext = CtxStub
   ;(globalThis as Record<string, unknown>).AudioWorkletNode = WorkletNodeStub
-  ;(globalThis as Record<string, unknown>).WebSocket = FakeSocket
+  const wsSpy = installWebSocketSpy()
+  sockets = wsSpy.instances
+  restoreWS = wsSpy.restore
   Object.defineProperty(navigator, 'mediaDevices', {
     configurable: true,
     value: {
@@ -142,7 +116,8 @@ afterEach(() => {
   cleanup()
   ;(globalThis as Record<string, unknown>).AudioContext = originals.AudioContext
   ;(globalThis as Record<string, unknown>).AudioWorkletNode = originals.AudioWorkletNode
-  ;(globalThis as Record<string, unknown>).WebSocket = originals.WebSocket
+  restoreWS?.()
+  restoreWS = null
   Object.defineProperty(navigator, 'mediaDevices', {
     configurable: true,
     value: originals.mediaDevices,
@@ -195,7 +170,7 @@ async function mount() {
   return ws
 }
 
-function sentSilence(ws: FakeSocket): boolean {
+function sentSilence(ws: FakeSocketInstance): boolean {
   const before = ws.sent.length
   act(() => {
     workletPort?.onmessage?.({ data: new Float32Array(160).fill(0.5) })
@@ -548,5 +523,114 @@ describe('?ptt=0: continuous listening mode round-trip', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('keeps the real ConciergePill interactive to stop continuous mic while thinking after text submit, sending no further PCM and not rearming', async () => {
+    window.history.replaceState({}, '', '/?ptt=0')
+    const ws = await mount()
+
+    // Start continuous listening via the real ConciergePill.
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Talk to concierge' }))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('phase').textContent).toBe('capturing')
+
+    // Submit text while listening -> phase moves to thinking while continuous mic remains armed.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('submit-text'))
+    })
+    expect(screen.getByTestId('phase').textContent).toBe('thinking')
+
+    const stopPill = screen.getByRole('button', { name: 'Thinking… · Stop mic' })
+    expect(stopPill).not.toHaveAttribute('aria-disabled')
+    expect(stopPill).toHaveAttribute('aria-pressed', 'true')
+
+    // Clicking the real pill stops microphone capture immediately during thinking.
+    await act(async () => {
+      fireEvent.click(stopPill)
+    })
+    expect(tracks[0]!.stop).toHaveBeenCalledTimes(1)
+
+    // Subsequent worklet PCM frames send nothing upstream.
+    const sentBefore = ws.sent.length
+    act(() => {
+      workletPort?.onmessage?.({ data: new Float32Array(160).fill(0.5) })
+    })
+    expect(ws.sent.length).toBe(sentBefore)
+
+    // Completing the turn returns to ready rather than rearming continuous capture.
+    await act(async () => {
+      ws.deliver({ type: 'turn_complete', turnIndex: 1 })
+    })
+    expect(screen.getByTestId('phase').textContent).toBe('ready')
+    expect(screen.getByRole('button', { name: 'Talk to concierge' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    )
+  })
+
+  it('clears stale micDenied when retrying via the real pill during a typed audio reply and lets the user stop capture cleanly', async () => {
+    window.history.replaceState({}, '', '/?ptt=0')
+    let micAttempt = 0
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: () => {
+          micAttempt += 1
+          if (micAttempt === 1) {
+            return Promise.reject(Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' }))
+          }
+          const streamTracks = tracks
+          return Promise.resolve({
+            getTracks: () => streamTracks,
+            getAudioTracks: () => streamTracks,
+          })
+        },
+      },
+    })
+
+    const ws = await mount()
+
+    // 1. First mic attempt fails -> pill shows "Microphone off" while socket stays live.
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Talk to concierge' }))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(screen.getByRole('button', { name: 'Microphone off' })).toBeInTheDocument()
+
+    // 2. User submits text over the live socket and receives audio -> phase is agentSpeaking with stale micDenied.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('submit-text'))
+      ws.deliver({ type: 'audio', data: 'AAAA' })
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('phase').textContent).toBe('agentSpeaking')
+
+    // 3. User retries via the "Microphone off" pill during audio playback and grants permission -> pill flips to interactive "Listening".
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Microphone off' }))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('phase').textContent).toBe('capturing')
+    const listeningPill = screen.getByRole('button', { name: 'Listening' })
+    expect(listeningPill).not.toHaveAttribute('aria-disabled')
+    expect(listeningPill).toHaveAttribute('aria-pressed', 'true')
+
+    // 4. Clicking the real "Listening" pill stops capture and blocks further PCM frames.
+    await act(async () => {
+      fireEvent.click(listeningPill)
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('phase').textContent).toBe('ready')
+    expect(tracks[0]!.stop).toHaveBeenCalledTimes(1)
+    const sentBefore = ws.sent.length
+    act(() => {
+      workletPort?.onmessage?.({ data: new Float32Array(160).fill(0.5) })
+    })
+    expect(ws.sent.length).toBe(sentBefore)
   })
 })

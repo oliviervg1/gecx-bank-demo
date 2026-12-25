@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from starlette.types import Message
 
 from iap_helpers import TEST_IAP_AUDIENCE, TEST_IAP_HOST, TEST_IAP_ORIGIN
-from proxy import config, main, maps_static_url, relay
+from proxy import config, iap, main, maps_static_url, relay, sessions
 
 SHARED_DIR = Path(__file__).resolve().parents[2] / "shared"
 PERSONAS_DIR = SHARED_DIR / "personas"
@@ -122,12 +122,12 @@ class StubUpstream:
 
 
 def sync_settings(target_app: Any = main.app) -> config.ProxySettings:
-    """Reload startup-frozen ProxySettings and session limits after env mutation in tests."""
+    """Reload startup-frozen ProxySettings and fresh SessionRegistry after env mutation in tests."""
     settings = config.ProxySettings.from_env(
         static_dir=target_app.state.static_dir or None
     )
     target_app.state.settings = settings
-    target_app.state.sessions.configure_limits(
+    target_app.state.sessions = sessions.SessionRegistry(
         max_sessions=settings.max_sessions,
         max_sessions_per_user=settings.max_sessions_per_user,
     )
@@ -236,31 +236,28 @@ def fake_upstream() -> FakeUpstream:
 
 @pytest.fixture(autouse=True)
 def _isolated_proxy_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Keep start-frame waits fast and isolate in-memory session state per test."""
+    """Keep start-frame waits fast and isolate in-memory app state per test."""
     monkeypatch.setenv("PROXY_START_TIMEOUT_SECONDS", "0.08")
     monkeypatch.setenv("PROXY_WARM_CREDENTIALS", "0")
     monkeypatch.delenv("PROXY_MAPS_STATIC_API_KEY", raising=False)
     monkeypatch.delenv("PROXY_MAPS_STATIC_SIGNING_SECRET", raising=False)
-    main.app.state.settings = config.ProxySettings.from_env()
-    main.app.state.sessions.reset()
-    main.app.state.sessions.configure_limits(
-        max_sessions=main.app.state.settings.max_sessions,
-        max_sessions_per_user=main.app.state.settings.max_sessions_per_user,
-    )
-    main.app.state.iap_verifier.clear_cache()
-    maps_static_url.load_rewards_merchants.cache_clear()
-    relay._ui_view_schema.cache_clear()
-    relay._ui_view_validator.cache_clear()
-    relay._official_help_allowlist.cache_clear()
-    relay._composite_tag_words.cache_clear()
+    settings = config.ProxySettings.from_env()
+
+    def _reset_app_state() -> None:
+        main.app.state.settings = settings
+        main.app.state.sessions = sessions.SessionRegistry(
+            max_sessions=settings.max_sessions,
+            max_sessions_per_user=settings.max_sessions_per_user,
+        )
+        main.app.state.iap_verifier = iap.IapVerifier()
+        maps_static_url.load_rewards_merchants.cache_clear()
+        relay._ui_view_validator.cache_clear()
+        relay._official_help_allowlist.cache_clear()
+        relay._composite_tag_words.cache_clear()
+
+    _reset_app_state()
     yield
-    main.app.state.sessions.reset()
-    main.app.state.iap_verifier.clear_cache()
-    maps_static_url.load_rewards_merchants.cache_clear()
-    relay._ui_view_schema.cache_clear()
-    relay._ui_view_validator.cache_clear()
-    relay._official_help_allowlist.cache_clear()
-    relay._composite_tag_words.cache_clear()
+    _reset_app_state()
 
 
 @pytest.fixture(scope="session")

@@ -131,7 +131,7 @@ async def test_relays_config_variables_ready_audio_text_and_transcript(
         )
         await fake_upstream.inject({"interruptionSignal": {}})
         await fake_upstream.inject({"goAway": {}})
-        await asyncio.sleep(0.05)
+        await browser.wait_for_message("go_away")
 
         msgs = browser.parsed_messages()
         assert msgs[0] == {
@@ -183,7 +183,8 @@ async def test_five_malformed_client_frames_disconnect_with_1008(
 
     for i in range(4):
         await browser.push(f"{{bad-json-{i}")
-    await asyncio.sleep(0.03)
+    for _ in range(4):
+        await browser.wait_for_message("error")
     assert browser.closed is False
 
     # 5th malformed frame triggers ServerError + WebSocket close code 1008
@@ -208,6 +209,7 @@ async def test_session_resume_skips_variable_reseeding_and_honors_last_ui_seq(
         app_resource="projects/demo-proj-01/locations/eu/apps/cloudbank",
         session_id=sid,
         persona_variables={"persona_id": "chloe", "first_name": "Chloe"},
+        is_resume=True,
     )
     task = asyncio.create_task(
         relay.run(
@@ -259,7 +261,7 @@ async def test_session_resume_skips_variable_reseeding_and_honors_last_ui_seq(
         await fake_upstream.inject(
             {"sessionOutput": {"payload": {"seq": 5, "page": "savings"}}}
         )
-        await asyncio.sleep(0.05)
+        await browser.wait_for_message("ui_state")
 
         msgs = browser.parsed_messages()
         ui_msgs = [m for m in msgs if m["type"] == "ui_state"]
@@ -666,7 +668,9 @@ async def test_three_tier_ui_state_extraction_float_seq_coercion_and_session_res
         await fake_upstream.inject(
             {"sessionOutput": {"payload": {"seq": 99, "page": "nonexistent"}}}
         )
-        await asyncio.sleep(0.06)
+        await fake_upstream.inject({"sessionOutput": {"turnCompleted": True, "turnIndex": 3}})
+        for _ in range(3):
+            await browser.wait_for_message("turn_complete")
 
         msgs = browser.parsed_messages()
         text_msgs = [m for m in msgs if m["type"] == "text"]
@@ -722,7 +726,7 @@ async def test_three_tier_ui_state_extraction_float_seq_coercion_and_session_res
         await upstream_b.inject(
             {"sessionOutput": {"payload": {"seq": 1, "page": "home"}}}
         )
-        await asyncio.sleep(0.05)
+        await browser_b.wait_for_message("ui_state")
         ui_b = [m for m in browser_b.parsed_messages() if m["type"] == "ui_state"]
         assert len(ui_b) == 1 and ui_b[0]["state"]["seq"] == 1
     finally:
@@ -802,7 +806,7 @@ async def test_forwards_filtered_search_suggestions_and_drains_farewell_audio_be
                 }
             }
         )
-        await asyncio.sleep(0.06)
+        await browser.wait_for_message("end")
 
         msgs = browser.parsed_messages()
         search_msgs = [m for m in msgs if m["type"] == "search_suggestions"]
@@ -932,7 +936,7 @@ async def test_emits_server_end_from_diagnostic_tool_call_or_released_variable(
                 }
             }
         )
-        await asyncio.sleep(0.05)
+        await browser_tc.wait_for_message("end")
         assert [m["type"] for m in browser_tc.parsed_messages()] == [
             "ready",
             "audio",
@@ -977,7 +981,7 @@ async def test_emits_server_end_from_diagnostic_tool_call_or_released_variable(
                 }
             }
         )
-        await asyncio.sleep(0.05)
+        await browser_var.wait_for_message("end")
         assert [m["type"] for m in browser_var.parsed_messages()] == [
             "ready",
             "audio",
@@ -995,7 +999,9 @@ async def test_emits_server_end_from_diagnostic_tool_call_or_released_variable(
 async def test_relay_task_group_propagates_external_cancellation_cleanly(
     fake_upstream: FakeUpstream,
 ) -> None:
-    # 1. Cancellation immediately after initial config (before the pump group starts)
+    # 1. Cancellation immediately after ready (before the scheduled pump group runs).
+    # `wait_for_message` awaits `_sent_queue.get()` inline, so it resumes ahead of
+    # `group_task` on every supported Python version (3.11 and 3.12+).
     browser = FakeBrowser()
     relay = Relay(
         browser=browser,
@@ -1006,14 +1012,15 @@ async def test_relay_task_group_propagates_external_cancellation_cleanly(
     task = asyncio.create_task(
         relay.run(start=ClientStart(type="start", persona="chloe"))
     )
-    await fake_upstream.recv_from_proxy()
+    await browser.wait_for_message("ready")
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     assert fake_upstream.closed is True
     assert relay._tasks == []
+    assert "config" in await fake_upstream.recv_from_proxy()
 
-    # 2. Cancellation after all four child pumps are actively awaiting I/O
+    # 2. Cancellation after both I/O pumps have actively relayed messages
     active_upstream = FakeUpstream()
     active_browser = FakeBrowser()
     active_relay = Relay(
@@ -1025,8 +1032,12 @@ async def test_relay_task_group_propagates_external_cancellation_cleanly(
     active_task = asyncio.create_task(
         active_relay.run(start=ClientStart(type="start", persona="chloe"))
     )
-    await active_upstream.recv_from_proxy()
-    await asyncio.sleep(0.01)
+    await active_browser.wait_for_message("ready")
+    await active_upstream.recv_from_proxy()  # initial config
+    await active_browser.push(json.dumps({"type": "text", "text": "ping"}))
+    assert (await active_upstream.recv_from_proxy())["realtimeInput"]["text"] == "ping"
+    await active_upstream.inject({"sessionOutput": {"text": "pong"}})
+    assert (await active_browser.wait_for_message("text"))["text"] == "pong"
     assert len(active_relay._tasks) == 4
     active_task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -1413,6 +1424,60 @@ async def test_rewards_ui_state_nested_struct_coercion_and_separate_maps_url_all
         assert _accepts_maps_attr(bad_maps_url) is False, bad_maps_url
         assert _accepts_maps_link(bad_maps_url) is False, bad_maps_url
 
+    # Non-finite JSON constants and floats in ui_view_state are rejected while whole-degree coordinates pass.
+    assert (
+        relay_mod._normalize_ui_view_state(
+            '{"seq": 1, "page": "rewards", "rewards_location_source": "spoken", '
+            '"rewards_origin_coords": {"lat": NaN, "lng": -0.1}}'
+        )
+        is None
+    )
+    assert (
+        relay_mod._normalize_ui_view_state(
+            {
+                "seq": 1,
+                "page": "rewards",
+                "rewards_location_source": "spoken",
+                "rewards_origin_coords": {"lat": float("inf"), "lng": -0.1},
+            }
+        )
+        is None
+    )
+    whole_deg = relay_mod._normalize_ui_view_state(
+        {
+            "seq": 2.0,
+            "page": "rewards",
+            "rewards_location_source": "spoken",
+            "rewards_origin_coords": {"lat": 51.0, "lng": 0.0},
+        }
+    )
+    assert whole_deg is not None
+    whole_seq, whole_payload = whole_deg
+    assert whole_seq == 2
+    assert type(whole_seq) is int
+    assert whole_payload == {
+        "seq": 2,
+        "page": "rewards",
+        "rewards_location_source": "spoken",
+        "rewards_origin_coords": {"lat": 51, "lng": 0},
+    }
+    assert type(whole_payload["seq"]) is int
+    assert type(whole_payload["rewards_origin_coords"]["lat"]) is int
+    assert type(whole_payload["rewards_origin_coords"]["lng"]) is int
+
+    frac_deg = relay_mod._normalize_ui_view_state(
+        {
+            "seq": 3.0,
+            "page": "rewards",
+            "rewards_location_source": "spoken",
+            "rewards_origin_coords": {"lat": 51.5074, "lng": -0.1278},
+        }
+    )
+    assert frac_deg is not None
+    assert frac_deg[1]["rewards_origin_coords"] == {"lat": 51.5074, "lng": -0.1278}
+    assert type(frac_deg[1]["rewards_origin_coords"]["lat"]) is float
+    assert type(frac_deg[1]["rewards_origin_coords"]["lng"]) is float
+
     # 2. Protobuf Struct float coercion inside nested rewards_items, legs, and weather
     browser = FakeBrowser()
     relay = Relay(
@@ -1695,7 +1760,7 @@ async def test_relay_preserves_streaming_newlines_across_split_frames_and_same_i
 async def test_relay_direct_grant_id_and_ui_state_schema_coercion_and_privacy(
     fake_upstream: FakeUpstream,
 ) -> None:
-    """Verify direct (lat, lng, grant_id) forwarding, schema-driven Struct coercion, rejection of unknown fields, and privacy gates."""
+    """Verify direct (lat, lng, grant_id) forwarding, schema-independent Struct normalization followed by Draft-7 validation, rejection of unknown fields, and privacy gates."""
     browser = FakeBrowser()
     relay = Relay(
         browser=browser,

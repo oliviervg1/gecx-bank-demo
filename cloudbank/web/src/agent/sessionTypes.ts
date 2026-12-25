@@ -41,6 +41,36 @@ export type LocationConsent =
 
 export const UNCHANGED_LOCATION: LocationConsent = { kind: 'unchanged' }
 
+export const NO_SESSION = {
+  micActive: false,
+  hasCapturedAudioInTurn: false,
+  currentTurnHadAudio: false,
+  location: UNCHANGED_LOCATION,
+  locationRequestPending: false,
+  locationError: null,
+  sessionId: null,
+  resumeSessionId: null,
+  resumeAttempts: 0,
+  playerActive: false,
+  turnCompletedWhileSpeaking: false,
+  pendingGoAwaySessionId: null,
+  pendingPostConnect: null,
+  userHasFloor: false,
+  activeAgentName: 'root_agent',
+} as const
+
+export const PAGE_TO_AGENT: Partial<Record<UiViewStatePayload['page'], string>> = {
+  spending: 'everyday_banking_agent',
+  savings: 'savings_agent',
+  mortgage: 'mortgage_agent',
+  rewards: 'rewards_agent',
+}
+
+export const KNOWN_AGENT_NAMES = new Set<string>([
+  'root_agent',
+  ...Object.values(PAGE_TO_AGENT).filter((name): name is string => Boolean(name)),
+])
+
 export interface ConversationTurn {
   id: string
   role: 'user' | 'assistant'
@@ -48,6 +78,7 @@ export interface ConversationTurn {
   partial: boolean
   interrupted: boolean
   hadAudio?: boolean
+  notSent?: boolean
   searchSuggestions?: ServerSearchSuggestionsMsg
 }
 
@@ -84,7 +115,6 @@ export interface SessionMachineState {
   sessionExpiredMessage: string | null
   turns: ConversationTurn[]
   activeAgentName: string
-  latestUiState: UiViewStatePayload | null
 }
 
 export type SessionEffect =
@@ -96,7 +126,7 @@ export type SessionEffect =
       lastUiSeq?: number
     }
   | { type: 'CLOSE_WS' }
-  | { type: 'SCHEDULE_RECONNECT'; epoch: number; attempt: number; baseDelayMs: number }
+  | { type: 'SCHEDULE_RECONNECT'; epoch: number; attempt: number }
   | { type: 'CLEAR_RECONNECT_TIMER' }
   | { type: 'START_MIC_CAPTURE' }
   | { type: 'UNMUTE_MIC' }
@@ -109,7 +139,7 @@ export type SessionEffect =
   | { type: 'SEND_CLIENT_LOCATION'; lat: null; lng: null }
   | { type: 'SEND_CLIENT_LOCATION'; lat: number; lng: number; grantId: number }
   | { type: 'APPLY_UI_STATE'; state: UiViewStatePayload }
-  | { type: 'RESET_UI_FOR_PERSONA'; persona: PersonaId }
+  | { type: 'RESET_UI_FOR_PERSONA' }
   | { type: 'START_THINKING_WATCHDOG'; epoch: number; timeoutMs: number }
   | { type: 'CLEAR_THINKING_WATCHDOG' }
 
@@ -155,34 +185,19 @@ export function createInitialSessionState(
   inputMode: InputMode = 'ptt',
 ): SessionMachineState {
   return {
+    ...NO_SESSION,
     phase: 'disconnected',
     persona,
     inputMode,
-    micActive: false,
-    hasCapturedAudioInTurn: false,
-    currentTurnHadAudio: false,
-    location: UNCHANGED_LOCATION,
     locationGrantSeq: 0,
-    locationRequestPending: false,
-    locationError: null,
     connectionEpoch: 0,
     playbackEpoch: 0,
-    sessionId: null,
-    resumeSessionId: null,
-    resumeAttempts: 0,
     seenUiSeqKey: { sessionId: '', maxSeq: 0 },
-    playerActive: false,
-    turnCompletedWhileSpeaking: false,
-    pendingGoAwaySessionId: null,
-    pendingPostConnect: null,
-    userHasFloor: false,
     micDenied: false,
     authExpired: false,
     errorMessage: null,
     sessionExpiredMessage: null,
     turns: [],
-    activeAgentName: 'root_agent',
-    latestUiState: null,
   }
 }
 
@@ -231,15 +246,6 @@ export function clearLocationConsentFields() {
     locationRequestPending: false,
     locationError: null,
   }
-}
-
-export function clearBrowserDerivedUiState(state: SessionMachineState): {
-  latestUiState: UiViewStatePayload | null
-} {
-  if (state.latestUiState?.rewards_location_source === 'browser') {
-    return { latestUiState: null }
-  }
-  return { latestUiState: state.latestUiState }
 }
 
 export function hasLiveSessionConnection(state: SessionMachineState): boolean {

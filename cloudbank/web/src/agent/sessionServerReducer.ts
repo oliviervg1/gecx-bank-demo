@@ -8,11 +8,14 @@ import {
   finalizeOpenTurns,
   markActiveAssistantInterrupted,
   markLatestAssistantHadAudio,
+  markQueuedTextNotSent,
 } from './sessionTurns'
 import {
+  KNOWN_AGENT_NAMES,
+  NO_SESSION,
+  PAGE_TO_AGENT,
   THINKING_WATCHDOG_MS,
   buildOpenWsEffect,
-  clearBrowserDerivedUiState,
   clearLocationConsentFields,
   finishAgentTurnPhase,
   type LocationConsent,
@@ -30,11 +33,20 @@ function inferActiveAgentFromDiagnostics(
 ): string {
   let active = current
   for (const xfer of diag.agentTransfers) {
-    const rawTarget = String(
-      xfer.targetAgent ?? xfer.target_agent ?? xfer.displayName ?? xfer.display_name ?? '',
-    )
-    const tail = rawTarget.split('/').filter(Boolean).pop()
-    if (tail) active = tail
+    const candidates = [
+      xfer.targetAgent,
+      xfer.target_agent,
+      xfer.displayName,
+      xfer.display_name,
+    ]
+    for (const candidate of candidates) {
+      if (typeof candidate !== 'string' || !candidate) continue
+      const tail = candidate.split('/').filter(Boolean).pop()
+      if (tail && KNOWN_AGENT_NAMES.has(tail)) {
+        active = tail
+        break
+      }
+    }
   }
   return active
 }
@@ -104,22 +116,17 @@ export function reduceServerMessage(
         }
       }
 
-      const uiStatePatch =
-        locationPatch.location.kind === 'set'
-          ? { latestUiState: state.latestUiState }
-          : clearBrowserDerivedUiState(state)
-
       const baseReadyState = {
         ...state,
         hasCapturedAudioInTurn: false,
         currentTurnHadAudio: false,
         ...locationPatch,
-        ...uiStatePatch,
         sessionId: msg.sessionId,
         resumeSessionId: null,
         resumeAttempts: 0,
         pendingGoAwaySessionId: null,
         seenUiSeqKey,
+        activeAgentName: isSameSessionResume ? state.activeAgentName : 'root_agent',
         authExpired: false,
         errorMessage: null,
         sessionExpiredMessage: null,
@@ -253,22 +260,12 @@ export function reduceServerMessage(
       }
 
       effects.push({ type: 'APPLY_UI_STATE', state: msg.state })
-      const inferredAgent =
-        msg.state.page === 'spending'
-          ? 'everyday_banking_agent'
-          : msg.state.page === 'savings'
-            ? 'savings_agent'
-            : msg.state.page === 'mortgage'
-              ? 'mortgage_agent'
-              : msg.state.page === 'rewards'
-                ? 'rewards_agent'
-                : state.activeAgentName
+      const inferredAgent = PAGE_TO_AGENT[msg.state.page] ?? state.activeAgentName
 
       return {
         state: {
           ...state,
           seenUiSeqKey: { sessionId: currentSession, maxSeq: seq },
-          latestUiState: msg.state,
           activeAgentName: inferredAgent,
         },
         effects,
@@ -392,18 +389,9 @@ export function reduceServerMessage(
       return {
         state: {
           ...state,
+          ...NO_SESSION,
           phase: 'paused',
-          micActive: false,
-          hasCapturedAudioInTurn: false,
-          currentTurnHadAudio: false,
-          ...clearLocationConsentFields(),
-          ...clearBrowserDerivedUiState(state),
-          sessionId: null,
-          resumeSessionId: null,
-          resumeAttempts: 0,
-          pendingGoAwaySessionId: null,
-          playerActive: false,
-          userHasFloor: false,
+          turns: markQueuedTextNotSent(state.turns, state.pendingPostConnect),
           errorMessage: null,
           sessionExpiredMessage: msg.message.trim() || null,
         },
@@ -450,6 +438,7 @@ export function reduceServerMessage(
         { type: 'CLEAR_THINKING_WATCHDOG' },
         { type: 'STOP_MIC_CAPTURE' },
       ]
+      const nextTurns = markQueuedTextNotSent(state.turns, state.pendingPostConnect)
       if (state.playerActive) {
         return {
           state: {
@@ -458,10 +447,11 @@ export function reduceServerMessage(
             micActive: false,
             hasCapturedAudioInTurn: false,
             ...clearLocationConsentFields(),
-            ...clearBrowserDerivedUiState(state),
             resumeSessionId: null,
             resumeAttempts: 0,
             pendingGoAwaySessionId: null,
+            pendingPostConnect: null,
+            turns: nextTurns,
             sessionExpiredMessage: null,
           },
           effects,
@@ -471,18 +461,9 @@ export function reduceServerMessage(
       return {
         state: {
           ...state,
+          ...NO_SESSION,
           phase: 'ended',
-          micActive: false,
-          hasCapturedAudioInTurn: false,
-          currentTurnHadAudio: false,
-          ...clearLocationConsentFields(),
-          ...clearBrowserDerivedUiState(state),
-          sessionId: null,
-          resumeSessionId: null,
-          resumeAttempts: 0,
-          pendingGoAwaySessionId: null,
-          playerActive: false,
-          userHasFloor: false,
+          turns: nextTurns,
           sessionExpiredMessage: null,
         },
         effects,
@@ -501,7 +482,6 @@ export function reduceServerMessage(
           state: {
             ...state,
             ...clearLocationConsentFields(),
-            ...clearBrowserDerivedUiState(state),
             location: { kind: 'revoked', sessionId: state.sessionId },
             locationError: msg.message,
           },
@@ -529,19 +509,10 @@ export function reduceServerMessage(
       return {
         state: {
           ...state,
+          ...NO_SESSION,
           phase: 'error',
-          micActive: false,
-          hasCapturedAudioInTurn: false,
-          currentTurnHadAudio: false,
-          ...clearLocationConsentFields(),
-          ...clearBrowserDerivedUiState(state),
+          turns: markQueuedTextNotSent(state.turns, state.pendingPostConnect),
           locationError: isLocationFieldError ? msg.message : null,
-          sessionId: null,
-          resumeSessionId: null,
-          resumeAttempts: 0,
-          pendingGoAwaySessionId: null,
-          playerActive: false,
-          userHasFloor: false,
           errorMessage: msg.message,
           sessionExpiredMessage: null,
         },

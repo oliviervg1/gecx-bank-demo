@@ -210,11 +210,8 @@ export function categoryDrilldownView(
 
 export interface VendorHistoryData {
   canonicalVendor: string
-  rows: Transaction[]
   periodRows: Transaction[]
   periodTotalPence: number
-  threeMonthTotalPence: number
-  buckets: MonthBucket[]
   monthName: string
 }
 
@@ -226,20 +223,15 @@ export function vendorHistoryView(
 ): VendorHistoryData {
   const offset = PERIOD_TO_OFFSET[period]
   const { canonical, matched } = matchVendorRows(txns, vendor)
-  const sortedAll = [...matched].sort((a, b) =>
-    a.month_offset !== b.month_offset ? a.month_offset - b.month_offset : b.day - a.day,
-  )
-  const periodRows = sortedAll.filter((t) => t.month_offset === offset)
+  const periodRows = matched
+    .filter((t) => t.month_offset === offset)
+    .sort((a, b) => b.day - a.day)
   const periodTotalPence = periodRows.reduce((sum, t) => sum + t.amount_pence, 0)
-  const threeMonthTotalPence = sortedAll.reduce((sum, t) => sum + t.amount_pence, 0)
 
   return {
     canonicalVendor: canonical || vendor,
-    rows: sortedAll,
     periodRows,
     periodTotalPence,
-    threeMonthTotalPence,
-    buckets: bucketByMonth(txns, { vendor, excludeIncome: true }, demoDate),
     monthName: monthNameForOffset(demoDate, offset),
   }
 }

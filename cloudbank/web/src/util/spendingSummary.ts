@@ -23,7 +23,7 @@ export function computeSpendingSummary(
   demoDate: string = DEFAULT_PINNED_DEMO_DATE,
 ): SpendingSummary {
   const totalsByOffset: [number, number, number] = [0, 0, 0]
-  const recurringByOffset: [number, number, number] = [0, 0, 0]
+  let recurringThisMonthPence = 0
   const catByOffset: [Record<string, number>, Record<string, number>, Record<string, number>] = [
     {},
     {},
@@ -37,8 +37,8 @@ export function computeSpendingSummary(
     if (off !== 0 && off !== 1 && off !== 2) continue
 
     totalsByOffset[off] += tx.amount_pence
-    if (tx.is_subscription) {
-      recurringByOffset[off] += tx.amount_pence
+    if (off === 0 && tx.is_subscription) {
+      recurringThisMonthPence += tx.amount_pence
     }
     catByOffset[off][tx.category] = (catByOffset[off][tx.category] ?? 0) + tx.amount_pence
 
@@ -62,7 +62,7 @@ export function computeSpendingSummary(
     this_month_total_pence: totalsByOffset[0],
     last_month_total_pence: totalsByOffset[1],
     delta_this_vs_last_pence: totalsByOffset[0] - totalsByOffset[1],
-    recurring_this_month_pence: recurringByOffset[0],
+    recurring_this_month_pence: recurringThisMonthPence,
     by_category_pence: catByOffset[0],
     by_vendor_pence: byVendorThisMonth,
     monthly_history,

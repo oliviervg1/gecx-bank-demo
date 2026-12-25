@@ -157,24 +157,28 @@ export function createSessionRuntime(
   const listeners = new Set<() => void>()
 
   let ws: WebSocket | null = null
-  let connectTimeoutTimer: number | null = null
-  let reconnectTimer: number | null = null
-  let pttIdleReleaseTimer: number | null = null
+  const timers: Record<'connect' | 'reconnect' | 'pttIdle' | 'watchdog' | 'unmount', number | null> = {
+    connect: null,
+    reconnect: null,
+    pttIdle: null,
+    watchdog: null,
+    unmount: null,
+  }
+  const aborts: Record<'authMode' | 'authExpiry', AbortController | null> = {
+    authMode: null,
+    authExpiry: null,
+  }
   let capture: AudioCapture | null = null
   let captureInitPromise: Promise<AudioCapture | null> | null = null
   let captureAbortController: AbortController | null = null
   let captureEpoch = 0
   let pendingCaptureStart: Promise<void> = Promise.resolve()
   let player: AudioPlayer | null = null
-  let watchdogTimer: number | null = null
-  let unmountTimer: number | null = null
   let geoRequestSeq = 0
   let readyConnectionEpoch = -1
-  let authModeProbeAbort: AbortController | null = null
   let authModeProbeStarted = false
   let authModeReqSeq = 0
   let lastAppliedAuthModeSeq = 0
-  let authExpiryProbeAbort: AbortController | null = null
   let isMounted = false
 
   // FIFO queue avoids re-entrant dispatch interleaving when synchronous socket/audio
@@ -197,45 +201,17 @@ export function createSessionRuntime(
     }
   }
 
-  function clearWatchdog() {
-    if (watchdogTimer !== null) {
-      clearTimeout(watchdogTimer)
-      watchdogTimer = null
+  function clearTimer(key: keyof typeof timers) {
+    if (timers[key] !== null) {
+      clearTimeout(timers[key])
+      timers[key] = null
     }
   }
 
-  function clearConnectTimeout() {
-    if (connectTimeoutTimer !== null) {
-      clearTimeout(connectTimeoutTimer)
-      connectTimeoutTimer = null
-    }
-  }
-
-  function clearReconnectTimer() {
-    if (reconnectTimer !== null) {
-      clearTimeout(reconnectTimer)
-      reconnectTimer = null
-    }
-  }
-
-  function clearPttIdleReleaseTimer() {
-    if (pttIdleReleaseTimer !== null) {
-      clearTimeout(pttIdleReleaseTimer)
-      pttIdleReleaseTimer = null
-    }
-  }
-
-  function clearAuthModeProbe() {
-    if (authModeProbeAbort !== null) {
-      authModeProbeAbort.abort()
-      authModeProbeAbort = null
-    }
-  }
-
-  function clearAuthExpiryProbe() {
-    if (authExpiryProbeAbort !== null) {
-      authExpiryProbeAbort.abort()
-      authExpiryProbeAbort = null
+  function clearAbort(key: keyof typeof aborts) {
+    if (aborts[key] !== null) {
+      aborts[key].abort()
+      aborts[key] = null
     }
   }
 
@@ -273,10 +249,10 @@ export function createSessionRuntime(
   function probeAuthModeOnMount() {
     if (authModeProbeStarted || typeof fetch !== 'function') return
     authModeProbeStarted = true
-    clearAuthModeProbe()
+    clearAbort('authMode')
     const ctrl = new AbortController()
     const reqSeq = ++authModeReqSeq
-    authModeProbeAbort = ctrl
+    aborts.authMode = ctrl
     void (async () => {
       try {
         const resp = await fetchAuthPing(ctrl.signal)
@@ -285,8 +261,8 @@ export function createSessionRuntime(
       } catch {
         // Ignore transient startup probe errors.
       } finally {
-        if (authModeProbeAbort === ctrl) {
-          authModeProbeAbort = null
+        if (aborts.authMode === ctrl) {
+          aborts.authMode = null
         }
       }
     })()
@@ -294,10 +270,10 @@ export function createSessionRuntime(
 
   function probeAuthSessionExpiry(expectedEpoch: number) {
     if (typeof fetch !== 'function') return
-    clearAuthExpiryProbe()
+    clearAbort('authExpiry')
     const ctrl = new AbortController()
     const reqSeq = ++authModeReqSeq
-    authExpiryProbeAbort = ctrl
+    aborts.authExpiry = ctrl
     void (async () => {
       try {
         const resp = await fetchAuthPing(ctrl.signal)
@@ -312,8 +288,8 @@ export function createSessionRuntime(
       } catch {
         // Ignore network errors (never treat unreachable local server as auth expiry).
       } finally {
-        if (authExpiryProbeAbort === ctrl) {
-          authExpiryProbeAbort = null
+        if (aborts.authExpiry === ctrl) {
+          aborts.authExpiry = null
         }
       }
     })()
@@ -321,9 +297,9 @@ export function createSessionRuntime(
 
   function schedulePttIdleHardwareRelease() {
     if (!pushToTalk) return
-    clearPttIdleReleaseTimer()
-    pttIdleReleaseTimer = window.setTimeout(() => {
-      pttIdleReleaseTimer = null
+    clearTimer('pttIdle')
+    timers.pttIdle = window.setTimeout(() => {
+      timers.pttIdle = null
       if (state.phase !== 'capturing') {
         abortAndStopCapture()
       }
@@ -331,7 +307,7 @@ export function createSessionRuntime(
   }
 
   function abortAndStopCapture() {
-    clearPttIdleReleaseTimer()
+    clearTimer('pttIdle')
     captureEpoch += 1
     if (captureAbortController) {
       captureAbortController.abort()
@@ -363,7 +339,7 @@ export function createSessionRuntime(
   }
 
   async function ensureCaptureAndStart(): Promise<void> {
-    clearPttIdleReleaseTimer()
+    clearTimer('pttIdle')
     const requestedEpoch = captureEpoch
     try {
       if (!capture) {
@@ -449,7 +425,7 @@ export function createSessionRuntime(
   }
 
   function closeActiveSocket() {
-    clearConnectTimeout()
+    clearTimer('connect')
     readyConnectionEpoch = -1
     if (!ws) return
     const active = ws
@@ -471,7 +447,7 @@ export function createSessionRuntime(
   function runEffect(effect: SessionEffect): void {
     switch (effect.type) {
       case 'OPEN_WS': {
-        clearAuthExpiryProbe()
+        clearAbort('authExpiry')
         closeActiveSocket()
         const epoch = effect.epoch
         const targetPersona = effect.persona
@@ -493,8 +469,8 @@ export function createSessionRuntime(
         }
         ws = socket
 
-        connectTimeoutTimer = window.setTimeout(() => {
-          connectTimeoutTimer = null
+        timers.connect = window.setTimeout(() => {
+          timers.connect = null
           if (ws === socket && epoch === state.connectionEpoch && state.phase === 'connecting') {
             ws = null
             socket.onopen = null
@@ -537,8 +513,8 @@ export function createSessionRuntime(
           }
           if (msg.type === 'ready') {
             didReceiveReady = true
-            clearConnectTimeout()
-            clearAuthExpiryProbe()
+            clearTimer('connect')
+            clearAbort('authExpiry')
           }
           dispatch({ type: 'SERVER_MESSAGE', epoch, msg })
         }
@@ -548,7 +524,7 @@ export function createSessionRuntime(
         }
 
         socket.onclose = () => {
-          clearConnectTimeout()
+          clearTimer('connect')
           if (ws === socket) {
             ws = null
           }
@@ -561,23 +537,23 @@ export function createSessionRuntime(
       }
 
       case 'CLOSE_WS':
-        clearAuthExpiryProbe()
+        clearAbort('authExpiry')
         closeActiveSocket()
         break
 
       case 'SCHEDULE_RECONNECT': {
-        clearReconnectTimer()
+        clearTimer('reconnect')
         const ep = effect.epoch
         const delayMs = computeReconnectDelayMs(effect.attempt)
-        reconnectTimer = window.setTimeout(() => {
-          reconnectTimer = null
+        timers.reconnect = window.setTimeout(() => {
+          timers.reconnect = null
           dispatch({ type: 'RECONNECT_TIMER_FIRED', epoch: ep })
         }, delayMs)
         break
       }
 
       case 'CLEAR_RECONNECT_TIMER':
-        clearReconnectTimer()
+        clearTimer('reconnect')
         break
 
       case 'START_MIC_CAPTURE':
@@ -585,7 +561,7 @@ export function createSessionRuntime(
         break
 
       case 'UNMUTE_MIC':
-        clearPttIdleReleaseTimer()
+        clearTimer('pttIdle')
         if (state.phase === 'capturing') {
           if (capture) {
             capture.setMuted(false)
@@ -671,17 +647,17 @@ export function createSessionRuntime(
         break
 
       case 'START_THINKING_WATCHDOG': {
-        clearWatchdog()
+        clearTimer('watchdog')
         const ep = effect.epoch
-        watchdogTimer = window.setTimeout(() => {
-          watchdogTimer = null
+        timers.watchdog = window.setTimeout(() => {
+          timers.watchdog = null
           dispatch({ type: 'THINKING_WATCHDOG_FIRED', epoch: ep })
         }, effect.timeoutMs)
         break
       }
 
       case 'CLEAR_THINKING_WATCHDOG':
-        clearWatchdog()
+        clearTimer('watchdog')
         break
     }
   }
@@ -844,11 +820,11 @@ export function createSessionRuntime(
 
   function destroy() {
     geoRequestSeq += 1
-    clearReconnectTimer()
-    clearWatchdog()
-    clearPttIdleReleaseTimer()
-    clearAuthModeProbe()
-    clearAuthExpiryProbe()
+    clearTimer('reconnect')
+    clearTimer('watchdog')
+    clearTimer('pttIdle')
+    clearAbort('authMode')
+    clearAbort('authExpiry')
     closeActiveSocket()
     abortAndStopCapture()
     player?.close()
@@ -868,17 +844,14 @@ export function createSessionRuntime(
     },
     mount() {
       isMounted = true
-      if (unmountTimer !== null) {
-        clearTimeout(unmountTimer)
-        unmountTimer = null
-      }
+      clearTimer('unmount')
       probeAuthModeOnMount()
       dispatch({ type: 'CONNECT_REQUESTED' })
       return () => {
         isMounted = false
         // Defer teardown by one macrotask so React StrictMode's immediate remount reuses the socket.
-        unmountTimer = window.setTimeout(() => {
-          unmountTimer = null
+        timers.unmount = window.setTimeout(() => {
+          timers.unmount = null
           if (!isMounted) {
             destroy()
           }

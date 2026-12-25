@@ -19,7 +19,6 @@ export function VendorHistoryView({ vendor }: Props) {
   const { demoDate } = usePersona()
   const {
     spending: { period },
-    getVendorAnomalyStatus,
   } = useBankingViewState()
   const transactions = fixture?.transactions ?? EMPTY
 
@@ -57,24 +56,11 @@ export function VendorHistoryView({ vendor }: Props) {
         </div>
       ) : (
         <ul className="list-none m-0 p-0 mt-4 divide-y divide-brand-divider border-t border-b border-brand-divider">
-          {periodRows.map((t) => {
-            const rowAnomalyStatus = t.is_anomaly ? getVendorAnomalyStatus(t.vendor) : ''
-            const badge =
-              rowAnomalyStatus === 'unrecognised'
-                ? 'Not recognised'
-                : rowAnomalyStatus === 'confirmed'
-                  ? 'Confirmed'
-                  : undefined
-            return (
-              <li key={t.id}>
-                <TransactionRow
-                  transaction={t}
-                  highlighted={t.is_anomaly === true}
-                  statusBadge={badge}
-                />
-              </li>
-            )
-          })}
+          {periodRows.map((t) => (
+            <li key={t.id}>
+              <TransactionRow transaction={t} highlighted={t.is_anomaly === true} />
+            </li>
+          ))}
         </ul>
       )}
     </div>

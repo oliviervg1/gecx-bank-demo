@@ -7,81 +7,7 @@ import {
   useBankingViewState,
 } from '../agent/BankingViewStateProvider'
 import { PersonaProvider, usePersona } from '../personas/PersonaProvider'
-
-interface FakeSocketInstance {
-  url: string
-  sent: string[]
-  readyState: number
-  setReadyState: (next: number) => void
-  setThrowOnSend: (shouldThrow: boolean) => void
-  openFromServer: () => void
-  deliver: (msg: Record<string, unknown>) => void
-  closeFromServer: () => void
-}
-
-function installWebSocketSpy() {
-  const instances: FakeSocketInstance[] = []
-  class FakeSocket {
-    static readonly CONNECTING = 0
-    static readonly OPEN = 1
-    static readonly CLOSING = 2
-    static readonly CLOSED = 3
-    readyState = FakeSocket.CONNECTING
-    throwOnSend = false
-    onopen: (() => void) | null = null
-    onclose: (() => void) | null = null
-    onerror: (() => void) | null = null
-    onmessage: ((e: MessageEvent) => void) | null = null
-    sent: string[] = []
-    constructor(public url: string) {
-      const readState = () => this.readyState
-      instances.push({
-        url,
-        sent: this.sent,
-        get readyState() {
-          return readState()
-        },
-        setReadyState: (next: number) => {
-          this.readyState = next
-        },
-        setThrowOnSend: (shouldThrow: boolean) => {
-          this.throwOnSend = shouldThrow
-        },
-        openFromServer: () => {
-          this.readyState = FakeSocket.OPEN
-          this.onopen?.()
-        },
-        deliver: (msg) => {
-          this.onmessage?.({ data: JSON.stringify(msg) } as MessageEvent)
-        },
-        closeFromServer: () => {
-          if (this.readyState === FakeSocket.CLOSED) return
-          this.readyState = FakeSocket.CLOSED
-          this.onclose?.()
-        },
-      })
-    }
-    send(data: string): void {
-      if (this.throwOnSend) {
-        throw new Error('Simulated broken socket send')
-      }
-      this.sent.push(data)
-    }
-    close(): void {
-      if (this.readyState === FakeSocket.CLOSED) return
-      this.readyState = FakeSocket.CLOSED
-      this.onclose?.()
-    }
-  }
-  const Orig = globalThis.WebSocket
-  ;(globalThis as unknown as { WebSocket: typeof FakeSocket }).WebSocket = FakeSocket
-  return {
-    instances,
-    restore: () => {
-      ;(globalThis as unknown as { WebSocket: typeof WebSocket }).WebSocket = Orig
-    },
-  }
-}
+import { installWebSocketSpy } from './testHelpers'
 
 function Probe() {
   const {
@@ -158,7 +84,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
 
       expect(spy.instances).toHaveLength(1)
       act(() => {
-        spy.instances[0]!.openFromServer()
+        spy.instances[0]!.open()
       })
 
       const startFrame = JSON.parse(spy.instances[0]!.sent[0]!) as Record<string, unknown>
@@ -179,7 +105,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
     try {
       renderWithProviders()
       act(() => {
-        spy.instances[0]!.openFromServer()
+        spy.instances[0]!.open()
         spy.instances[0]!.deliver({ type: 'ready', sessionId: 'live-42' })
         spy.instances[0]!.deliver({
           type: 'ui_state',
@@ -193,7 +119,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       })
       expect(spy.instances).toHaveLength(2)
       act(() => {
-        spy.instances[1]!.openFromServer()
+        spy.instances[1]!.open()
         spy.instances[1]!.deliver({ type: 'ready', sessionId: 'live-42' })
       })
       const resumedStart = JSON.parse(spy.instances[1]!.sent[0]!) as Record<string, unknown>
@@ -202,12 +128,12 @@ describe('AgentProvider (sessionMachine integration)', () => {
 
       // Transient WS_CLOSED in ready schedules backoff reconnect with sessionId='live-42'!
       act(() => {
-        spy.instances[1]!.closeFromServer()
+        spy.instances[1]!.close()
         vi.advanceTimersByTime(400)
       })
       expect(spy.instances).toHaveLength(3)
       act(() => {
-        spy.instances[2]!.openFromServer()
+        spy.instances[2]!.open()
         spy.instances[2]!.deliver({ type: 'ready', sessionId: 'live-42' })
       })
       expect(JSON.parse(spy.instances[2]!.sent[0]!).sessionId).toBe('live-42')
@@ -217,7 +143,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       })
       expect(spy.instances).toHaveLength(4)
       act(() => {
-        spy.instances[3]!.openFromServer()
+        spy.instances[3]!.open()
       })
       expect(JSON.parse(spy.instances[3]!.sent[0]!)).not.toHaveProperty('sessionId')
     } finally {
@@ -232,7 +158,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
     try {
       renderWithProviders()
       act(() => {
-        spy.instances[0]!.openFromServer()
+        spy.instances[0]!.open()
         spy.instances[0]!.deliver({ type: 'ready', sessionId: 'live-backoff' })
       })
 
@@ -244,7 +170,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
 
       // Socket #2 closes before ready -> backs off (attempt 1: ~250ms) instead of immediate loop!
       act(() => {
-        spy.instances[1]!.closeFromServer()
+        spy.instances[1]!.close()
       })
       expect(spy.instances).toHaveLength(2)
 
@@ -255,14 +181,14 @@ describe('AgentProvider (sessionMachine integration)', () => {
 
       // Socket #3 closes -> attempt 2 (~500ms)
       act(() => {
-        spy.instances[2]!.closeFromServer()
+        spy.instances[2]!.close()
         vi.advanceTimersByTime(700)
       })
       expect(spy.instances).toHaveLength(4)
 
       // Socket #4 closes -> attempt 3 (~1000ms)
       act(() => {
-        spy.instances[3]!.closeFromServer()
+        spy.instances[3]!.close()
         vi.advanceTimersByTime(1400)
       })
       expect(spy.instances).toHaveLength(5)
@@ -284,7 +210,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
     try {
       renderWithProviders()
       act(() => {
-        spy.instances[0]!.openFromServer()
+        spy.instances[0]!.open()
         spy.instances[0]!.deliver({ type: 'ready', sessionId: 's1' })
         spy.instances[0]!.deliver({ type: 'session_expired', message: 'paused' })
       })
@@ -295,7 +221,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       })
       expect(spy.instances).toHaveLength(2)
       act(() => {
-        spy.instances[1]!.openFromServer()
+        spy.instances[1]!.open()
       })
       const davidStart = JSON.parse(spy.instances[1]!.sent[0]!) as Record<string, unknown>
       expect(davidStart.persona).toBe('david')
@@ -316,7 +242,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
     try {
       renderWithProviders()
       act(() => {
-        spy.instances[0]!.openFromServer()
+        spy.instances[0]!.open()
         spy.instances[0]!.deliver({ type: 'ready', sessionId: 's-watchdog' })
       })
       act(() => {
@@ -369,7 +295,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
         expect(screen.getByTestId('auth-mode').textContent).toBe('gcip')
 
         act(() => {
-          spy.instances[0]!.openFromServer()
+          spy.instances[0]!.open()
           spy.instances[0]!.deliver({ type: 'ready', sessionId: 'live-iap' })
         })
 
@@ -380,7 +306,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
         expect(spy.instances).toHaveLength(2)
 
         await act(async () => {
-          spy.instances[1]!.closeFromServer()
+          spy.instances[1]!.close()
           await Promise.resolve()
         })
 
@@ -430,7 +356,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
     try {
       renderWithProviders()
       act(() => {
-        spy.instances[0]!.openFromServer()
+        spy.instances[0]!.open()
         spy.instances[0]!.deliver({ type: 'ready', sessionId: 'sess-geo' })
       })
 
@@ -464,7 +390,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
         fireEvent.click(screen.getByText('send-text'))
       })
       act(() => {
-        spy.instances[1]!.openFromServer()
+        spy.instances[1]!.open()
         spy.instances[1]!.deliver({ type: 'ready', sessionId: 'sess-geo' })
       })
       const resumedFrames = spy.instances[1]!.sent.map((raw) => JSON.parse(raw))
@@ -486,7 +412,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
         fireEvent.click(screen.getByText('send-text'))
       })
       act(() => {
-        spy.instances[2]!.openFromServer()
+        spy.instances[2]!.open()
         spy.instances[2]!.deliver({ type: 'ready', sessionId: 'sess-geo' })
       })
       const revokeResumeFrames = spy.instances[2]!.sent.map((raw) => JSON.parse(raw))
@@ -550,7 +476,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
     try {
       renderWithProviders()
       act(() => {
-        spy.instances[0]!.openFromServer()
+        spy.instances[0]!.open()
         spy.instances[0]!.deliver({ type: 'ready', sessionId: 'sess-edge' })
       })
 
@@ -575,12 +501,12 @@ describe('AgentProvider (sessionMachine integration)', () => {
 
       // Socket closes -> reconnect timer fires -> queued text submitted while connecting -> verified resume sends revoke FIRST
       act(() => {
-        spy.instances[0]!.closeFromServer()
+        spy.instances[0]!.close()
         fireEvent.click(screen.getByText('send-text'))
         vi.advanceTimersByTime(1000)
       })
       act(() => {
-        spy.instances[1]!.openFromServer()
+        spy.instances[1]!.open()
         spy.instances[1]!.deliver({ type: 'ready', sessionId: 'sess-edge' })
       })
       const recoveredFrames = spy.instances[1]!.sent.map((raw) => JSON.parse(raw))
@@ -598,7 +524,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       })
       expect(screen.getByTestId('loc-pending').textContent).toBe('false')
       act(() => {
-        spy.instances[2]!.openFromServer()
+        spy.instances[2]!.open()
         spy.instances[2]!.deliver({ type: 'ready', sessionId: 'sess-edge' })
       })
       act(() => {
@@ -624,7 +550,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
         spy.instances[2]!.deliver({ type: 'go_away', sessionId: 'sess-edge' })
       })
       act(() => {
-        spy.instances[3]!.openFromServer()
+        spy.instances[3]!.open()
         spy.instances[3]!.deliver({ type: 'ready', sessionId: 'sess-new-replacement' })
       })
       expect(screen.getByTestId('loc-status').textContent).toBe('unchanged')
@@ -828,7 +754,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
     try {
       renderWithProviders()
       act(() => {
-        spy.instances[0]!.openFromServer()
+        spy.instances[0]!.open()
         spy.instances[0]!.deliver({ type: 'ready', sessionId: 'sess-perm' })
       })
 
@@ -900,12 +826,12 @@ describe('AgentProvider (sessionMachine integration)', () => {
 
       // Socket drops -> user sends text -> same-ID resume sends {lat: null, lng: null} FIRST, NEVER stale coords!
       act(() => {
-        spy.instances[0]!.closeFromServer()
+        spy.instances[0]!.close()
         fireEvent.click(screen.getByText('send-text'))
         vi.advanceTimersByTime(1000)
       })
       act(() => {
-        spy.instances[1]!.openFromServer()
+        spy.instances[1]!.open()
         spy.instances[1]!.deliver({ type: 'ready', sessionId: 'sess-perm' })
       })
       const resumeFrames = spy.instances[1]!.sent.map((raw) => JSON.parse(raw))
@@ -976,7 +902,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       })
       expect(screen.getByTestId('loc-pending').textContent).toBe('true')
       act(() => {
-        spy.instances[0]!.openFromServer()
+        spy.instances[0]!.open()
         spy.instances[0]!.deliver({ type: 'ready', sessionId: 'sess-init' })
       })
       expect(screen.getByTestId('loc-pending').textContent).toBe('true')
@@ -1005,7 +931,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       })
       expect(screen.getByTestId('loc-pending').textContent).toBe('true')
       act(() => {
-        spy.instances[1]!.openFromServer()
+        spy.instances[1]!.open()
         spy.instances[1]!.deliver({ type: 'ready', sessionId: 'sess-init' })
       })
       expect(screen.getByTestId('loc-pending').textContent).toBe('true')
@@ -1035,7 +961,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       const lateReplaceReq = pendingCallbacks[pendingCallbacks.length - 1]!
       expect(screen.getByTestId('loc-pending').textContent).toBe('true')
       act(() => {
-        spy.instances[2]!.openFromServer()
+        spy.instances[2]!.open()
         spy.instances[2]!.deliver({ type: 'ready', sessionId: 'sess-r3' })
       })
       expect(screen.getByTestId('loc-pending').textContent).toBe('false')
@@ -1080,7 +1006,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       })
       const sockResumedText = spy.instances[3]!
       act(() => {
-        sockResumedText.openFromServer()
+        sockResumedText.open()
         sockResumedText.deliver({ type: 'ready', sessionId: 'sess-r3' })
       })
       const r1Frames = sockResumedText.sent.map((raw) => JSON.parse(raw))
@@ -1111,7 +1037,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       })
       const sockResumedPtt = spy.instances[4]!
       await act(async () => {
-        sockResumedPtt.openFromServer()
+        sockResumedPtt.open()
         sockResumedPtt.deliver({ type: 'ready', sessionId: 'sess-r3' })
         await Promise.resolve()
         await Promise.resolve()
@@ -1269,7 +1195,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
     try {
       renderWithProviders()
       act(() => {
-        spy.instances[0]!.openFromServer()
+        spy.instances[0]!.open()
         spy.instances[0]!.deliver({ type: 'ready', sessionId: 'sess-ga-barge' })
       })
 
@@ -1278,7 +1204,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       act(() => {
         spy.instances[0]!.deliver({ type: 'audio', data: 'AAAA' })
         spy.instances[0]!.deliver({ type: 'go_away', sessionId: 'sess-ga-barge' })
-        spy.instances[0]!.closeFromServer()
+        spy.instances[0]!.close()
       })
       expect(screen.getByTestId('phase').textContent).toBe('agentSpeaking')
       expect(spy.instances).toHaveLength(1)
@@ -1295,7 +1221,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
 
       const sock2 = spy.instances[1]!
       act(() => {
-        sock2.openFromServer()
+        sock2.open()
         sock2.deliver({ type: 'ready', sessionId: 'sess-ga-barge' })
       })
       expect(screen.getByTestId('phase').textContent).toBe('thinking')
@@ -1308,7 +1234,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       act(() => {
         sock2.deliver({ type: 'audio', data: 'AAAA' })
         sock2.deliver({ type: 'go_away', sessionId: 'sess-ga-barge' })
-        sock2.closeFromServer()
+        sock2.close()
       })
       expect(screen.getByTestId('phase').textContent).toBe('agentSpeaking')
       expect(spy.instances).toHaveLength(2)
@@ -1326,7 +1252,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
 
       const sock3 = spy.instances[2]!
       await act(async () => {
-        sock3.openFromServer()
+        sock3.open()
         sock3.deliver({ type: 'ready', sessionId: 'sess-ga-barge' })
         await Promise.resolve()
         await Promise.resolve()
@@ -1380,7 +1306,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
         expect(screen.getByTestId('auth-mode').textContent).toBe('local')
 
         await act(async () => {
-          spy.instances[0]!.closeFromServer()
+          spy.instances[0]!.close()
           await Promise.resolve()
           await Promise.resolve()
         })
@@ -1423,7 +1349,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
 
       // Socket #1 closes pre-ready -> launches delayed /api/auth/ping expiry probe
       act(() => {
-        spy.instances[0]!.closeFromServer()
+        spy.instances[0]!.close()
       })
       expect(resolveDelayedProbe).not.toBeNull()
 
@@ -1446,7 +1372,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
 
       // Socket #2 completes ready cleanly
       act(() => {
-        spy.instances[1]!.openFromServer()
+        spy.instances[1]!.open()
         spy.instances[1]!.deliver({ type: 'ready', sessionId: 'live-david-new' })
       })
       expect(screen.getByTestId('phase').textContent).toBe('ready')
@@ -1505,7 +1431,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
     try {
       renderWithProviders()
       act(() => {
-        spy.instances[0]!.openFromServer()
+        spy.instances[0]!.open()
         spy.instances[0]!.deliver({ type: 'ready', sessionId: 'sess-cont-pcm' })
       })
 
@@ -1535,7 +1461,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       })
       const sock2 = spy.instances[1]!
       act(() => {
-        sock2.openFromServer()
+        sock2.open()
         workletNodes[0]!.port.onmessage?.({
           data: new Float32Array(160).fill(0.25),
         } as MessageEvent)
@@ -1622,7 +1548,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       })
       // Second probe triggered by pre-ready close finishes first with auth_mode='gcip'
       await act(async () => {
-        spy.instances[0]!.closeFromServer()
+        spy.instances[0]!.close()
         await Promise.resolve()
         await Promise.resolve()
       })
@@ -1670,7 +1596,7 @@ describe('AgentProvider (sessionMachine integration)', () => {
       })
       // Newer pre-ready probe fails with 503 (must NOT invalidate the in-flight mount probe)
       await act(async () => {
-        spy.instances[0]!.closeFromServer()
+        spy.instances[0]!.close()
         await Promise.resolve()
         await Promise.resolve()
       })

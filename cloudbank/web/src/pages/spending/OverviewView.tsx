@@ -223,20 +223,12 @@ export function OverviewView() {
             const isHighlighted = highlightVendor
               ? vendorsEqual(tx.vendor, highlightVendor)
               : Boolean(tx.is_anomaly)
-            const rowAnomalyStatus = tx.is_anomaly ? getVendorAnomalyStatus(tx.vendor) : ''
-            const badge =
-              rowAnomalyStatus === 'unrecognised'
-                ? 'Not recognised'
-                : rowAnomalyStatus === 'confirmed'
-                  ? 'Confirmed'
-                  : undefined
             return (
               <li key={tx.id}>
                 <TransactionRow
                   transaction={tx}
                   highlighted={isHighlighted}
                   autoScroll={false}
-                  statusBadge={badge}
                   onClick={() => setView({ view: 'vendor', vendor: tx.vendor, period })}
                 />
               </li>

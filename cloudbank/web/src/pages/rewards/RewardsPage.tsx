@@ -252,9 +252,12 @@ export function RewardsPage({ catalog = REWARDS_CATALOG, manualDayKey }: Rewards
     : catalog.catalog_mode === 'sample_demo'
   const offerSummary = formatOfferSummary(catalog, allDisplayedMerchants)
 
+  const isTextQueued = Boolean(agent?.textQueued)
+
   const handleBuildLiveItinerary =
     agent && !rewardsHasLiveAgentData
       ? () => {
+          if (isTextQueued) return
           const prompt = buildManualItineraryPrompt({
             selectedCategories: rewardsCategories,
             activeCitySlug,
@@ -292,7 +295,7 @@ export function RewardsPage({ catalog = REWARDS_CATALOG, manualDayKey }: Rewards
         </h1>
 
         {/* Opt-in, informed, revocable browser geolocation control */}
-        {agent?.requestBrowserLocation && agent.clearBrowserLocation && (
+        {agent && (
           <div className="mt-3 space-y-2" data-testid="rewards-location-bar">
             <div className="flex flex-wrap items-center gap-2">
               {location.kind === 'set' ? (
@@ -314,7 +317,7 @@ export function RewardsPage({ catalog = REWARDS_CATALOG, manualDayKey }: Rewards
                     data-testid="clear-location-btn"
                     onClick={() => {
                       setPinOptInGrantId(null)
-                      agent.clearBrowserLocation?.()
+                      agent.clearBrowserLocation()
                     }}
                     className="min-h-11 inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-brand-border-strong bg-white text-[0.75rem] font-medium text-brand-text hover:border-brand-green transition-colors"
                   >
@@ -464,6 +467,7 @@ export function RewardsPage({ catalog = REWARDS_CATALOG, manualDayKey }: Rewards
               areaLabel={activeAreaLabel}
               cityDisplayName={cityDisplayName}
               onBuildLiveItinerary={handleBuildLiveItinerary}
+              buildLiveItineraryDisabled={isTextQueued}
             />
           ) : (
             <RewardsOfferList

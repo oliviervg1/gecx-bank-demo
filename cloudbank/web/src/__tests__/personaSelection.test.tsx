@@ -4,7 +4,8 @@ import { ProfilePage } from '../pages/ProfilePage'
 import { MortgagePage } from '../pages/mortgage/MortgagePage'
 import { PersonaProvider } from '../personas/PersonaProvider'
 import { ToastProvider } from '../components/ToastProvider'
-import { AgentContext, type AgentContextValue } from '../agent/AgentProvider'
+import { AgentContext } from '../agent/AgentProvider'
+import { makeStubAgent } from './testHelpers'
 import { PageProvider } from '../pages/PageProvider'
 import { BankingViewStateProvider } from '../agent/BankingViewStateProvider'
 import { AuthSessionProvider } from '../auth/AuthProvider'
@@ -19,22 +20,7 @@ function setPersonaUrl(persona: string | null) {
   window.history.replaceState({}, '', persona ? `/?persona=${persona}` : '/')
 }
 
-const stubAgent: AgentContextValue = {
-  phase: 'ready',
-  sessionId: 'sess-1',
-  turns: [],
-  activeAgentName: 'root_agent',
-  latestUiState: null,
-  errorMessage: null,
-  micDenied: false,
-  pushToTalk: true,
-  beginTalking: async () => {},
-  endTalking: () => {},
-  stopMic: () => {},
-  submitText: () => {},
-  reconnect: () => {},
-  disconnect: () => {},
-}
+const stubAgent = makeStubAgent({ sessionId: 'sess-1' })
 
 beforeEach(() => setPersonaUrl(null))
 afterEach(() => {
