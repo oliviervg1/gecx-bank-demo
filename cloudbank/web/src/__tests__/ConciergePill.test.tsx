@@ -2,25 +2,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { ConciergePill } from '../components/ConciergePill'
 import { AgentContext, type AgentContextValue } from '../agent/AgentProvider'
+import { makeStubAgent } from './testHelpers'
 
 function makeAgent(overrides: Partial<AgentContextValue> = {}): AgentContextValue {
-  return {
-    phase: 'ready',
-    sessionId: 'sess-1',
-    turns: [],
-    activeAgentName: 'root_agent',
-    latestUiState: null,
-    errorMessage: null,
-    micDenied: false,
-    pushToTalk: false,
-    beginTalking: vi.fn().mockResolvedValue(undefined),
-    endTalking: vi.fn(),
-    stopMic: vi.fn(),
-    submitText: vi.fn(),
-    reconnect: vi.fn(),
-    disconnect: vi.fn(),
-    ...overrides,
-  }
+  return makeStubAgent({ sessionId: 'sess-1', pushToTalk: false, ...overrides })
 }
 
 function withAgent(value: AgentContextValue) {
@@ -100,6 +85,7 @@ describe('ConciergePill', () => {
     const pill = screen.getByRole('button', { name: 'Connecting…' })
     expect(pill).not.toBeDisabled()
     expect(pill).toHaveAttribute('aria-disabled', 'true')
+    expect(pill).toHaveAttribute('title', 'Connecting to concierge…')
     pill.focus()
     expect(pill).toHaveFocus()
     fireEvent.pointerDown(pill, { pointerId: 1 })
@@ -166,5 +152,71 @@ describe('ConciergePill', () => {
       'Allow microphone access in your browser, then hold to talk',
     )
     expect(pill.getAttribute('title')).not.toContain('NotAllowedError')
+  })
+
+  it('gives paused priority over micDenied for both label and tooltip in PTT and continuous modes', () => {
+    const { rerender } = render(
+      withAgent(makeAgent({ pushToTalk: true, phase: 'paused', micDenied: true })),
+    )
+    const pill = screen.getByRole('button', { name: 'Session paused · Hold to talk' })
+    expect(pill).toHaveAttribute(
+      'title',
+      'Press and hold to resume, or focus and press Enter or Space to start and again to stop',
+    )
+
+    rerender(withAgent(makeAgent({ pushToTalk: false, phase: 'paused', micDenied: true })))
+    const contPill = screen.getByRole('button', { name: 'Session paused · Resume' })
+    expect(contPill).toHaveAttribute('title', 'Select to resume your concierge session')
+  })
+
+  it('exposes continuous-mode stop control and pressed state while thinking with micActive, and passive state when unarmed', () => {
+    const stopMic = vi.fn()
+    const { rerender } = render(
+      withAgent(makeAgent({ pushToTalk: false, phase: 'thinking', micActive: true, stopMic })),
+    )
+    const armedPill = screen.getByRole('button', { name: 'Thinking… · Stop mic' })
+    expect(armedPill).not.toHaveAttribute('aria-disabled')
+    expect(armedPill).toHaveAttribute('aria-pressed', 'true')
+    expect(armedPill).toHaveAttribute('title', 'Microphone is active. Select to stop listening')
+    fireEvent.click(armedPill)
+    expect(stopMic).toHaveBeenCalledTimes(1)
+
+    rerender(
+      withAgent(makeAgent({ pushToTalk: false, phase: 'thinking', micActive: false, stopMic })),
+    )
+    const passivePill = screen.getByRole('button', { name: 'Thinking…' })
+    expect(passivePill).toHaveAttribute('aria-disabled', 'true')
+    expect(passivePill).not.toHaveAttribute('aria-pressed')
+    expect(passivePill).toHaveAttribute('title', 'Waiting for concierge response')
+  })
+
+  it('keeps drainingFarewell passive in continuous mode while preserving PTT barge-in (F6)', () => {
+    const stopMic = vi.fn()
+    const beginTalking = vi.fn().mockResolvedValue(undefined)
+    const { rerender } = render(
+      withAgent(makeAgent({ pushToTalk: false, phase: 'drainingFarewell', stopMic })),
+    )
+    const contFarewell = screen.getByRole('button', { name: 'Speaking' })
+    expect(contFarewell).toHaveAttribute('aria-disabled', 'true')
+    expect(contFarewell).not.toHaveAttribute('aria-pressed')
+    expect(contFarewell).toHaveAttribute('title', 'Ending concierge session…')
+    fireEvent.click(contFarewell)
+    expect(stopMic).not.toHaveBeenCalled()
+
+    rerender(withAgent(makeAgent({ pushToTalk: true, phase: 'drainingFarewell', beginTalking })))
+    const pttFarewell = screen.getByRole('button', { name: 'Speaking' })
+    expect(pttFarewell).not.toHaveAttribute('aria-disabled')
+    fireEvent.pointerDown(pttFarewell, { pointerId: 1, button: 0 })
+    expect(beginTalking).toHaveBeenCalledTimes(1)
+
+    // drainingFarewell must also take priority over stale micDenied so continuous farewell stays passive
+    rerender(
+      withAgent(makeAgent({ pushToTalk: false, phase: 'drainingFarewell', micDenied: true, beginTalking })),
+    )
+    const deniedFarewell = screen.getByRole('button', { name: 'Speaking' })
+    expect(deniedFarewell).toHaveAttribute('aria-disabled', 'true')
+    expect(deniedFarewell).toHaveAttribute('title', 'Ending concierge session…')
+    fireEvent.click(deniedFarewell)
+    expect(beginTalking).toHaveBeenCalledTimes(1)
   })
 })

@@ -2,11 +2,18 @@ import { useMemo } from 'react'
 import { useFixture } from '../../data/useFixture'
 import { usePersona } from '../../personas/PersonaProvider'
 import { useBankingViewState } from '../../agent/BankingViewStateProvider'
-import { formatBps, formatGBPFromPence, parsePoundsInputToPence } from '../../util/currency'
+import {
+  AmountPresetPicker,
+  SectionLabel,
+  StatRow,
+  formatMonthlyPresetLabel,
+} from '../../components/BankingPrimitives'
+import { formatBps, formatGBPFromPence } from '../../util/currency'
 import { computeSavingsComparison, halfUp } from '../../util/savingsMath'
 import { formatMonthsDuration } from '../../util/mortgageMath'
 
 const EXTRA_PRESETS_PENCE = [0, 4500, 10000, 20000] as const
+const TARGET_PRESETS_PENCE = [0, 1500000, 2500000, 3500000] as const
 
 export function SavingsPage() {
   const fixture = useFixture()
@@ -30,23 +37,6 @@ export function SavingsPage() {
       ? Math.min(10_000, halfUp(savings.balance_pence * 10_000, comparison.target_pence))
       : 10_000
   const progressPercent = Math.min(100, Math.trunc(progressBps / 100))
-
-  const extraOptions = useMemo(() => {
-    const base: number[] = [...EXTRA_PRESETS_PENCE]
-    if (extraMonthlyPence > 0 && !base.includes(extraMonthlyPence)) {
-      base.push(extraMonthlyPence)
-      base.sort((a, b) => a - b)
-    }
-    return base
-  }, [extraMonthlyPence])
-
-  const targetPresets = useMemo(() => {
-    const defaults = [0, 1500000, 2500000, 3500000]
-    if (customTargetPence > 0 && !defaults.includes(customTargetPence)) {
-      defaults.push(customTargetPence)
-    }
-    return defaults
-  }, [customTargetPence])
 
   return (
     <div className="pb-6">
@@ -131,106 +121,47 @@ export function SavingsPage() {
 
       {/* Interactive Goal Projection Calculator (synced with ui_view_state) */}
       <div className="py-4 border-b border-brand-divider" data-testid="savings-calculator">
-        <div className="flex items-center justify-between mb-2">
-          <h2 className="text-[0.6875rem] uppercase tracking-[0.08em] text-brand-muted font-semibold">
-            Extra Monthly Contribution
-          </h2>
-          <span className="text-[0.8125rem] font-semibold text-brand-green tabular-nums">
-            +{formatGBPFromPence(extraMonthlyPence)}/mo
-          </span>
-        </div>
-
-        <div
-          className="flex flex-wrap gap-1.5"
-          role="group"
-          aria-label="Extra monthly contribution"
-        >
-          {extraOptions.map((pence) => {
-            const active = extraMonthlyPence === pence
-            const label =
-              pence === 0
-                ? '+£0'
-                : pence % 100 === 0
-                  ? `+£${pence / 100}/mo`
-                  : `+${formatGBPFromPence(pence)}/mo`
-            return (
-              <button
-                key={pence}
-                type="button"
-                aria-pressed={active}
-                data-active={active}
-                onClick={() => setExtraMonthlyPence(pence)}
-                className={
-                  'min-h-9 px-3 py-1.5 rounded-lg text-[0.75rem] font-semibold border transition-colors tabular-nums ' +
-                  (active
-                    ? 'bg-brand-green text-white border-brand-green'
-                    : 'bg-white text-brand-text border-brand-border-strong hover:bg-[#faf9f6]')
-                }
-              >
-                {label}
-              </button>
-            )
-          })}
-        </div>
-
-        <div className="mt-3 flex items-center gap-2">
-          <label
-            htmlFor="savings-extra-input"
-            className="text-[0.75rem] text-brand-muted shrink-0"
-          >
-            Custom extra (£/mo):
-          </label>
-          <input
-            id="savings-extra-input"
-            type="number"
-            min="0"
-            step="1"
-            value={extraMonthlyPence > 0 ? extraMonthlyPence / 100 : ''}
-            placeholder="0"
-            onChange={(e) => setExtraMonthlyPence(parsePoundsInputToPence(e.target.value))}
-            className="min-h-9 w-28 px-2.5 py-1 rounded-lg border border-brand-border-strong bg-white text-[0.8125rem] text-brand-text tabular-nums focus:border-brand-green"
-          />
-        </div>
+        <AmountPresetPicker
+          title="Extra Monthly Contribution"
+          groupLabel="Extra monthly contribution"
+          presets={EXTRA_PRESETS_PENCE}
+          valuePence={extraMonthlyPence}
+          onChangePence={setExtraMonthlyPence}
+          formatPresetLabel={formatMonthlyPresetLabel}
+          valueDisplay={`+${formatGBPFromPence(extraMonthlyPence)}/mo`}
+          chipClassName="px-3 py-1.5"
+          customInput={{
+            id: 'savings-extra-input',
+            label: 'Custom extra (£/mo):',
+            step: 1,
+            containerClassName: 'mt-3 flex items-center gap-2',
+            labelClassName: 'text-[0.75rem] text-brand-muted shrink-0',
+          }}
+        />
 
         {/* Custom Goal Target Selector */}
         <div className="mt-4 pt-3 border-t border-brand-divider">
-          <div className="text-[0.6875rem] uppercase tracking-[0.08em] text-brand-muted font-semibold mb-2">
-            Try a different goal
-          </div>
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Try a different goal">
-            {targetPresets.map((pence) => {
-              const active = customTargetPence === pence
-              const label =
-                pence === 0
-                  ? `Goal (${formatGBPFromPence(savings.goal_target_pence)})`
-                  : formatGBPFromPence(pence)
-              return (
-                <button
-                  key={pence}
-                  type="button"
-                  aria-pressed={active}
-                  data-active={active}
-                  onClick={() => setCustomTargetPence(pence)}
-                  className={
-                    'min-h-9 px-2.5 py-1 rounded-lg text-[0.75rem] font-semibold border transition-colors tabular-nums ' +
-                    (active
-                      ? 'bg-brand-green text-white border-brand-green'
-                      : 'bg-white text-brand-text border-brand-border-strong hover:bg-[#faf9f6]')
-                  }
-                >
-                  {label}
-                </button>
-              )
-            })}
-          </div>
+          <AmountPresetPicker
+            title="Try a different goal"
+            titleAs="div"
+            groupLabel="Try a different goal"
+            presets={TARGET_PRESETS_PENCE}
+            valuePence={customTargetPence}
+            onChangePence={setCustomTargetPence}
+            formatPresetLabel={(pence) =>
+              pence === 0
+                ? `Goal (${formatGBPFromPence(savings.goal_target_pence)})`
+                : formatGBPFromPence(pence)
+            }
+            sortWithValue={false}
+            chipClassName="px-2.5 py-1"
+          />
         </div>
       </div>
 
       {/* Exact Goal Timeline Results */}
       <div className="pt-4" aria-live="polite" aria-atomic="true" data-testid="savings-timeline-results">
-        <h2 className="text-[0.6875rem] uppercase tracking-[0.08em] text-brand-muted font-semibold mb-2">
-          Projected Goal Timeline
-        </h2>
+        <SectionLabel className="mb-2">Projected Goal Timeline</SectionLabel>
 
         {comparison.unreachable ? (
           <div className="p-3.5 rounded-xl border border-brand-gold-text/50 bg-[#fcf9f2] text-[0.8125rem] text-brand-text">
@@ -244,42 +175,35 @@ export function SavingsPage() {
           </div>
         ) : (
           <dl className="divide-y divide-brand-divider border-t border-b border-brand-divider tabular-nums">
-            <div className="flex items-center justify-between py-2.5">
-              <dt className="text-[0.8125rem] text-brand-muted">Projected completion</dt>
-              <dd className="text-[0.9375rem] font-bold text-brand-green">
-                {comparison.target_label} ({comparison.projected_months}{' '}
-                {comparison.projected_months === 1 ? 'month' : 'months'})
-              </dd>
-            </div>
-            <div className="flex items-center justify-between py-2.5">
-              <dt className="text-[0.8125rem] text-brand-muted">Baseline timeline</dt>
-              <dd className="text-[0.875rem] font-medium text-brand-text">
-                {comparison.baseline_months !== null
+            <StatRow
+              label="Projected completion"
+              value={`${comparison.target_label} (${comparison.projected_months} ${comparison.projected_months === 1 ? 'month' : 'months'})`}
+              valueClassName="text-[0.9375rem] font-bold text-brand-green"
+            />
+            <StatRow
+              label="Baseline timeline"
+              value={
+                comparison.baseline_months !== null
                   ? `${comparison.baseline_months} months (${formatMonthsDuration(comparison.baseline_months)})`
-                  : 'Over 50 years'}
-              </dd>
-            </div>
+                  : 'Over 50 years'
+              }
+              valueClassName="text-[0.875rem] font-medium text-brand-text"
+            />
             {extraMonthlyPence > 0 && (
-              <div className="flex items-center justify-between py-2.5">
-                <dt className="text-[0.8125rem] text-brand-muted">Goal reached</dt>
-                <dd className="text-[0.875rem] font-semibold text-brand-gold-text">
-                  {comparison.months_saved}{' '}
-                  {comparison.months_saved === 1 ? 'month' : 'months'} sooner
-                </dd>
-              </div>
+              <StatRow
+                label="Goal reached"
+                value={`${comparison.months_saved} ${comparison.months_saved === 1 ? 'month' : 'months'} sooner`}
+                valueClassName="text-[0.875rem] font-semibold text-brand-gold-text"
+              />
             )}
-            <div className="flex items-center justify-between py-2.5">
-              <dt className="text-[0.8125rem] text-brand-muted">Total monthly deposit</dt>
-              <dd className="text-[0.875rem] font-semibold text-brand-text">
-                {formatGBPFromPence(savings.monthly_contribution_pence + extraMonthlyPence)}/mo
-              </dd>
-            </div>
-            <div className="flex items-center justify-between py-2.5">
-              <dt className="text-[0.8125rem] text-brand-muted">Interest earned to goal</dt>
-              <dd className="text-[0.875rem] font-semibold text-brand-text">
-                +{formatGBPFromPence(comparison.total_interest_earned_pence)}
-              </dd>
-            </div>
+            <StatRow
+              label="Total monthly deposit"
+              value={`${formatGBPFromPence(savings.monthly_contribution_pence + extraMonthlyPence)}/mo`}
+            />
+            <StatRow
+              label="Interest earned to goal"
+              value={`+${formatGBPFromPence(comparison.total_interest_earned_pence)}`}
+            />
           </dl>
         )}
       </div>

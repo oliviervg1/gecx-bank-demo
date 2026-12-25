@@ -2,7 +2,6 @@ import {
   createContext,
   use,
   useCallback,
-  useEffect,
   useMemo,
   useState,
   type ReactNode,
@@ -36,12 +35,6 @@ export const PageContext = createContext<PageContextValue | null>(null)
 
 export function PageProvider({ children }: { children: ReactNode }) {
   const [page, setPage] = useState<PageId>('home')
-
-  useEffect(() => {
-    if (typeof document !== 'undefined') {
-      document.title = PAGE_TITLES[page]
-    }
-  }, [page])
 
   const navigateTo = useCallback((id: PageId) => {
     if (!ALL_PAGES.includes(id)) return

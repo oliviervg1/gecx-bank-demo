@@ -1,13 +1,25 @@
 import { describe, it, expect } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { CategoryDrilldownView } from '../pages/spending/CategoryDrilldownView'
 import { PersonaProvider } from '../personas/PersonaProvider'
-import { BankingViewStateProvider } from '../agent/BankingViewStateProvider'
+import {
+  BankingViewStateProvider,
+  useBankingViewState,
+} from '../agent/BankingViewStateProvider'
+
+let viewCtx: ReturnType<typeof useBankingViewState> | null = null
+
+function StateHandle() {
+  viewCtx = useBankingViewState()
+  return null
+}
 
 function renderWith(category: string) {
+  viewCtx = null
   return render(
     <PersonaProvider initialDemoDate="2026-11-24">
       <BankingViewStateProvider>
+        <StateHandle />
         <CategoryDrilldownView category={category} />
       </BankingViewStateProvider>
     </PersonaProvider>,
@@ -30,5 +42,35 @@ describe('CategoryDrilldownView', () => {
     rows.forEach((r) => {
       expect(r.textContent).toMatch(/Pret a Manger|Costa Coffee/)
     })
+  })
+
+  it('resolves anomaly badges and suppresses flagged once confirmed or unrecognised in category rows', () => {
+    renderWith('subscriptions')
+    const netflix = document.querySelector('[data-component-id="txn-netflix"]')
+    expect(netflix?.textContent).toContain('flagged')
+
+    act(() => {
+      viewCtx?.applyServerUiState({
+        seq: 1,
+        page: 'spending',
+        view: 'category',
+        category: 'subscriptions',
+        anomaly_by_vendor: { Netflix: 'unrecognised' },
+      })
+    })
+    expect(netflix?.textContent).toContain('Not recognised')
+    expect(netflix?.textContent).not.toContain('flagged')
+
+    act(() => {
+      viewCtx?.applyServerUiState({
+        seq: 2,
+        page: 'spending',
+        view: 'category',
+        category: 'subscriptions',
+        anomaly_by_vendor: { Netflix: 'confirmed' },
+      })
+    })
+    expect(netflix?.textContent).toContain('Confirmed')
+    expect(netflix?.textContent).not.toContain('flagged')
   })
 })

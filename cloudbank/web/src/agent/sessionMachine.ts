@@ -1,14 +1,14 @@
 // Pure deterministic reducer and public barrel for BidiRunSession voice and text lifecycle.
 
 import { reduceServerMessage } from './sessionServerReducer'
-import { markActiveAssistantInterrupted } from './sessionTurns'
+import { markActiveAssistantInterrupted, markQueuedTextNotSent } from './sessionTurns'
 import {
   MAX_RESUME_ATTEMPTS,
+  NO_SESSION,
   RESUME_BACKOFF_DELAYS_MS,
   THINKING_WATCHDOG_MS,
   WS_CONNECT_TIMEOUT_MS,
   buildOpenWsEffect,
-  clearBrowserDerivedUiState,
   clearLocationConsentFields,
   computeReconnectDelayMs,
   createInitialSessionState,
@@ -41,6 +41,86 @@ export {
   type SessionMachineState,
   type SessionPhase,
   type TransitionResult,
+}
+
+function startFreshConnection(
+  state: SessionMachineState,
+  pendingPostConnect: NonNullable<PendingPostConnectAction>,
+  patch: Partial<SessionMachineState>,
+): TransitionResult {
+  const nextEpoch = state.connectionEpoch + 1
+  const effects: SessionEffect[] = [
+    { type: 'CLEAR_RECONNECT_TIMER' },
+    { type: 'CLEAR_THINKING_WATCHDOG' },
+    { type: 'FLUSH_PLAYER' },
+  ]
+  if (state.phase === 'drainingFarewell') {
+    effects.push({ type: 'CLOSE_WS' })
+  }
+  effects.push({
+    type: 'OPEN_WS',
+    epoch: nextEpoch,
+    persona: state.persona,
+    sessionId: null,
+  })
+  return {
+    state: {
+      ...state,
+      phase: 'connecting',
+      micActive: false,
+      hasCapturedAudioInTurn: false,
+      currentTurnHadAudio: false,
+      locationRequestPending: false,
+      connectionEpoch: nextEpoch,
+      playbackEpoch: state.playbackEpoch + 1,
+      sessionId: null,
+      resumeSessionId: null,
+      resumeAttempts: 0,
+      playerActive: false,
+      turnCompletedWhileSpeaking: false,
+      pendingGoAwaySessionId: null,
+      pendingPostConnect,
+      userHasFloor: false,
+      activeAgentName: 'root_agent',
+      micDenied: false,
+      authExpired: false,
+      errorMessage: null,
+      sessionExpiredMessage: null,
+      ...patch,
+    },
+    effects,
+  }
+}
+
+function revokeLocation(
+  state: SessionMachineState,
+  errorMessage: string | null,
+): TransitionResult {
+  const connected = hasLiveSessionConnection(state)
+  const existingLocSid = state.location.kind === 'unchanged' ? null : state.location.sessionId
+  const activeSid = state.sessionId ?? state.resumeSessionId ?? existingLocSid
+  if (!connected && activeSid === null) {
+    return {
+      state: {
+        ...state,
+        ...clearLocationConsentFields(),
+        locationError: errorMessage,
+      },
+      effects: [],
+    }
+  }
+  return {
+    state: {
+      ...state,
+      location:
+        activeSid !== null
+          ? { kind: 'revoked', sessionId: activeSid }
+          : { kind: 'unchanged' },
+      locationRequestPending: false,
+      locationError: errorMessage,
+    },
+    effects: connected ? [{ type: 'SEND_CLIENT_LOCATION', lat: null, lng: null }] : [],
+  }
 }
 
 function resumeDeferredGoAwayWithAction(
@@ -113,49 +193,13 @@ function reducePttPress(state: SessionMachineState): TransitionResult {
       }
     }
 
-    const nextEpoch = state.connectionEpoch + 1
-    const effects: SessionEffect[] = [
-      { type: 'CLEAR_RECONNECT_TIMER' },
-      { type: 'CLEAR_THINKING_WATCHDOG' },
-      { type: 'FLUSH_PLAYER' },
-    ]
-    if (state.phase === 'drainingFarewell') {
-      effects.push({ type: 'CLOSE_WS' })
-    }
-    effects.push({
-      type: 'OPEN_WS',
-      epoch: nextEpoch,
-      persona: state.persona,
-      sessionId: null,
-    })
-    return {
-      state: {
-        ...state,
-        phase: 'connecting',
-        micActive: true,
-        hasCapturedAudioInTurn: false,
-        currentTurnHadAudio: false,
-        locationRequestPending: false,
-        connectionEpoch: nextEpoch,
-        playbackEpoch: state.playbackEpoch + 1,
-        sessionId: null,
-        resumeSessionId: null,
-        resumeAttempts: 0,
-        playerActive: false,
-        turnCompletedWhileSpeaking: false,
-        pendingGoAwaySessionId: null,
-        pendingPostConnect: { kind: 'capture' },
-        userHasFloor: false,
-        micDenied: false,
-        authExpired: false,
-        errorMessage: null,
-        sessionExpiredMessage: null,
-      },
-      effects,
-    }
+    return startFreshConnection(state, { kind: 'capture' }, { micActive: true })
   }
 
   if (state.phase === 'connecting') {
+    if (state.pendingPostConnect?.kind === 'text') {
+      return { state, effects: [] }
+    }
     return {
       state: {
         ...state,
@@ -194,6 +238,8 @@ function reducePttPress(state: SessionMachineState): TransitionResult {
         playerActive: false,
         turnCompletedWhileSpeaking: false,
         userHasFloor: true,
+        micDenied: false,
+        errorMessage: null,
         turns: markActiveAssistantInterrupted(state.turns),
       },
       effects: [
@@ -246,6 +292,10 @@ function reducePttPress(state: SessionMachineState): TransitionResult {
 function reduceTextSubmit(state: SessionMachineState, rawText: string): TransitionResult {
   const clean = rawText.trim()
   if (!clean) return { state, effects: [] }
+  // Preserve the single queued text turn while connecting rather than silently overwriting it.
+  if (state.phase === 'connecting' && state.pendingPostConnect?.kind === 'text') {
+    return { state, effects: [] }
+  }
 
   const updatedTurns: ConversationTurn[] = [
     ...(state.phase === 'agentSpeaking'
@@ -267,45 +317,11 @@ function reduceTextSubmit(state: SessionMachineState, rawText: string): Transiti
     state.phase === 'drainingFarewell' ||
     (state.phase === 'error' && state.sessionId === null)
   ) {
-    const nextEpoch = state.connectionEpoch + 1
-    const effects: SessionEffect[] = [
-      { type: 'CLEAR_RECONNECT_TIMER' },
-      { type: 'CLEAR_THINKING_WATCHDOG' },
-      { type: 'FLUSH_PLAYER' },
-    ]
-    if (state.phase === 'drainingFarewell') {
-      effects.push({ type: 'CLOSE_WS' })
-    }
-    effects.push({
-      type: 'OPEN_WS',
-      epoch: nextEpoch,
-      persona: state.persona,
-      sessionId: null,
-    })
-    return {
-      state: {
-        ...state,
-        phase: 'connecting',
-        hasCapturedAudioInTurn: false,
-        currentTurnHadAudio: false,
-        locationRequestPending: false,
-        connectionEpoch: nextEpoch,
-        playbackEpoch: state.playbackEpoch + 1,
-        sessionId: null,
-        resumeSessionId: null,
-        resumeAttempts: 0,
-        pendingGoAwaySessionId: null,
-        playerActive: false,
-        pendingPostConnect: { kind: 'text', text: clean },
-        userHasFloor: false,
-        authExpired: false,
-        errorMessage: null,
-        sessionExpiredMessage: null,
-        micDenied: false,
-        turns: updatedTurns,
-      },
-      effects,
-    }
+    return startFreshConnection(
+      state,
+      { kind: 'text', text: clean },
+      { turns: updatedTurns },
+    )
   }
 
   if (state.phase === 'connecting') {
@@ -400,7 +416,6 @@ function reduceLocationEvent(
       return {
         state: {
           ...state,
-          ...clearBrowserDerivedUiState(state),
           location: {
             kind: 'set',
             coords,
@@ -424,63 +439,12 @@ function reduceLocationEvent(
       }
     }
 
-    case 'LOCATION_CLEARED': {
-      const connected = hasLiveSessionConnection(state)
-      const existingLocSid = state.location.kind === 'unchanged' ? null : state.location.sessionId
-      const activeSid = state.sessionId ?? state.resumeSessionId ?? existingLocSid
-      if (!connected && activeSid === null) {
-        return {
-          state: {
-            ...state,
-            ...clearLocationConsentFields(),
-            ...clearBrowserDerivedUiState(state),
-          },
-          effects: [],
-        }
-      }
-      return {
-        state: {
-          ...state,
-          ...clearBrowserDerivedUiState(state),
-          location:
-            activeSid !== null
-              ? { kind: 'revoked', sessionId: activeSid }
-              : { kind: 'unchanged' },
-          locationRequestPending: false,
-          locationError: null,
-        },
-        effects: connected ? [{ type: 'SEND_CLIENT_LOCATION', lat: null, lng: null }] : [],
-      }
-    }
+    case 'LOCATION_CLEARED':
+      return revokeLocation(state, null)
 
     case 'LOCATION_REQUEST_FAILED': {
       if (event.permissionDenied && state.location.kind === 'set') {
-        const connected = hasLiveSessionConnection(state)
-        const activeSid = state.sessionId ?? state.resumeSessionId ?? state.location.sessionId
-        if (!connected && activeSid === null) {
-          return {
-            state: {
-              ...state,
-              ...clearLocationConsentFields(),
-              ...clearBrowserDerivedUiState(state),
-              locationError: event.message,
-            },
-            effects: [],
-          }
-        }
-        return {
-          state: {
-            ...state,
-            ...clearBrowserDerivedUiState(state),
-            location:
-              activeSid !== null
-                ? { kind: 'revoked', sessionId: activeSid }
-                : { kind: 'unchanged' },
-            locationRequestPending: false,
-            locationError: event.message,
-          },
-          effects: connected ? [{ type: 'SEND_CLIENT_LOCATION', lat: null, lng: null }] : [],
-        }
+        return revokeLocation(state, event.message)
       }
       return {
         state: { ...state, locationRequestPending: false, locationError: event.message },
@@ -510,10 +474,15 @@ export function reduceSessionMachine(
         state: {
           ...state,
           phase: 'connecting',
+          hasCapturedAudioInTurn: false,
+          currentTurnHadAudio: false,
           connectionEpoch: nextEpoch,
           locationRequestPending: false,
           resumeAttempts: 0,
+          turnCompletedWhileSpeaking: false,
           pendingGoAwaySessionId: null,
+          pendingPostConnect: null,
+          userHasFloor: false,
           authExpired: false,
           errorMessage: null,
           sessionExpiredMessage: null,
@@ -531,34 +500,22 @@ export function reduceSessionMachine(
       return {
         state: {
           ...state,
+          ...NO_SESSION,
           phase: 'disconnected',
-          micActive: false,
-          hasCapturedAudioInTurn: false,
-          currentTurnHadAudio: false,
-          ...clearLocationConsentFields(),
-          ...clearBrowserDerivedUiState(state),
           connectionEpoch: nextEpoch,
           playbackEpoch: state.playbackEpoch + 1,
-          sessionId: null,
-          resumeSessionId: null,
-          resumeAttempts: 0,
           seenUiSeqKey: { sessionId: '', maxSeq: 0 },
-          playerActive: false,
-          turnCompletedWhileSpeaking: false,
-          pendingGoAwaySessionId: null,
-          pendingPostConnect: null,
-          userHasFloor: false,
           sessionExpiredMessage: null,
           ...(event.clearTurns
             ? {
                 turns: [],
-                activeAgentName: 'root_agent',
-                latestUiState: null,
                 errorMessage: null,
                 micDenied: false,
                 authExpired: false,
               }
-            : {}),
+            : {
+                turns: markQueuedTextNotSent(state.turns, state.pendingPostConnect),
+              }),
         },
         effects: [
           { type: 'CLEAR_RECONNECT_TIMER' },
@@ -589,7 +546,7 @@ export function reduceSessionMachine(
           { type: 'STOP_MIC_CAPTURE' },
           { type: 'FLUSH_PLAYER' },
           { type: 'CLOSE_WS' },
-          { type: 'RESET_UI_FOR_PERSONA', persona: event.persona },
+          { type: 'RESET_UI_FOR_PERSONA' },
           { type: 'OPEN_WS', epoch: nextEpoch, persona: event.persona, sessionId: null },
         ],
       }
@@ -737,16 +694,8 @@ export function reduceSessionMachine(
         return {
           state: {
             ...state,
+            ...NO_SESSION,
             phase: 'ended',
-            micActive: false,
-            hasCapturedAudioInTurn: false,
-            playerActive: false,
-            sessionId: null,
-            resumeSessionId: null,
-            resumeAttempts: 0,
-            pendingGoAwaySessionId: null,
-            ...clearLocationConsentFields(),
-            ...clearBrowserDerivedUiState(state),
           },
           effects: [{ type: 'CLOSE_WS' }],
         }
@@ -850,7 +799,6 @@ export function reduceSessionMachine(
 
       if (candidateResumeId && state.resumeAttempts < MAX_RESUME_ATTEMPTS) {
         const attempt = state.resumeAttempts + 1
-        const baseDelayMs = RESUME_BACKOFF_DELAYS_MS[attempt - 1] ?? 1000
         const nextEpoch = state.connectionEpoch + 1
         return {
           state: {
@@ -871,23 +819,16 @@ export function reduceSessionMachine(
             { type: 'CLEAR_THINKING_WATCHDOG' },
             { type: 'STOP_TRAILING_SILENCE' },
             { type: 'STOP_MIC_CAPTURE' },
-            { type: 'SCHEDULE_RECONNECT', epoch: nextEpoch, attempt, baseDelayMs },
+            { type: 'SCHEDULE_RECONNECT', epoch: nextEpoch, attempt },
           ],
         }
       }
       return {
         state: {
           ...state,
+          ...NO_SESSION,
           phase: 'error',
-          micActive: false,
-          hasCapturedAudioInTurn: false,
-          ...clearLocationConsentFields(),
-          ...clearBrowserDerivedUiState(state),
-          sessionId: null,
-          resumeSessionId: null,
-          resumeAttempts: 0,
-          playerActive: false,
-          userHasFloor: false,
+          turns: markQueuedTextNotSent(state.turns, state.pendingPostConnect),
           errorMessage:
             state.errorMessage ??
             event.reason ??
@@ -916,22 +857,12 @@ export function reduceSessionMachine(
       return {
         state: {
           ...state,
+          ...NO_SESSION,
           phase: 'error',
+          turns: markQueuedTextNotSent(state.turns, state.pendingPostConnect),
           authExpired: true,
-          micActive: false,
           micDenied: false,
-          hasCapturedAudioInTurn: false,
-          currentTurnHadAudio: false,
-          ...clearLocationConsentFields(),
-          ...clearBrowserDerivedUiState(state),
           connectionEpoch: nextEpoch,
-          sessionId: null,
-          resumeSessionId: null,
-          resumeAttempts: 0,
-          playerActive: false,
-          pendingGoAwaySessionId: null,
-          pendingPostConnect: null,
-          userHasFloor: false,
           errorMessage:
             'Your sign-in session has expired. Reload the page to sign in again.',
           sessionExpiredMessage: null,

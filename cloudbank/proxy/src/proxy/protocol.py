@@ -14,6 +14,7 @@ import math
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -109,35 +110,33 @@ class ClientText(BaseModel):
     text: StrictStr = Field(max_length=_MAX_TEXT_LEN)
 
 
+def _validate_finite_coord(
+    value: float | int, *, low: float, high: float, name: str
+) -> float | int:
+    if (isinstance(value, float) and not math.isfinite(value)) or value < low or value > high:
+        raise ValueError(f"{name} must be finite and within [{low:g}, {high:g}]")
+    return value
+
+
+Latitude = Annotated[
+    StrictFloat | StrictInt,
+    AfterValidator(lambda v: _validate_finite_coord(v, low=-90.0, high=90.0, name="lat")),
+]
+Longitude = Annotated[
+    StrictFloat | StrictInt,
+    AfterValidator(lambda v: _validate_finite_coord(v, low=-180.0, high=180.0, name="lng")),
+]
+
+
 class ClientLocation(BaseModel):
     """Opt-in browser geolocation update or revocation (`lat=None, lng=None`)."""
 
     model_config = ConfigDict(extra="forbid")
 
     type: Literal["location"]
-    lat: StrictFloat | StrictInt | None
-    lng: StrictFloat | StrictInt | None
+    lat: Latitude | None
+    lng: Longitude | None
     grantId: StrictInt | None = Field(default=None, ge=1, le=1_000_000)
-
-    @field_validator("lat")
-    @classmethod
-    def _validate_lat(cls, value: float | int | None) -> float | int | None:
-        if value is not None:
-            if isinstance(value, float) and not math.isfinite(value):
-                raise ValueError("lat must be finite and within [-90, 90]")
-            if value < -90 or value > 90:
-                raise ValueError("lat must be finite and within [-90, 90]")
-        return value
-
-    @field_validator("lng")
-    @classmethod
-    def _validate_lng(cls, value: float | int | None) -> float | int | None:
-        if value is not None:
-            if isinstance(value, float) and not math.isfinite(value):
-                raise ValueError("lng must be finite and within [-180, 180]")
-            if value < -180 or value > 180:
-                raise ValueError("lng must be finite and within [-180, 180]")
-        return value
 
     @model_validator(mode="after")
     def _validate_paired_coords(self) -> ClientLocation:

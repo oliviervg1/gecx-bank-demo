@@ -1,31 +1,13 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import App from '../App'
 import { ProfilePage } from '../pages/ProfilePage'
 import { ToastProvider } from '../components/ToastProvider'
 import { PersonaProvider } from '../personas/PersonaProvider'
 import { AgentContext } from '../agent/AgentProvider'
+import { makeStubAgent } from './testHelpers'
 
-function makeAgent() {
-  return {
-    phase: 'ready' as const,
-    sessionId: 'sess-1',
-    turns: [],
-    activeAgentName: 'root_agent',
-    latestUiState: null,
-    errorMessage: null,
-    micDenied: false,
-    pushToTalk: true,
-    beginTalking: vi.fn().mockResolvedValue(undefined),
-    endTalking: vi.fn(),
-    stopMic: vi.fn(),
-    submitText: vi.fn(),
-    reconnect: vi.fn(),
-    disconnect: vi.fn(),
-  }
-}
-
-function renderProfile(agent = makeAgent()) {
+function renderProfile(agent = makeStubAgent({ sessionId: 'sess-1' })) {
   render(
     <PersonaProvider>
       <AgentContext value={agent}>
@@ -71,11 +53,13 @@ describe('ProfilePage & app-level sign-out', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Profile' }))
     expect(await screen.findByText('Chloe Williams')).toBeInTheDocument()
+    expect(document.title).toBe('Cloudbank — Profile')
 
     fireEvent.click(screen.getByRole('button', { name: /log out securely/i }))
 
     // Full app is locked behind signed-out screen: TabBar, ConciergePanel, and transcript are gone!
     expect(screen.getByTestId('signed-out-screen')).toBeInTheDocument()
+    expect(document.title).toBe('Cloudbank — Signed out')
     expect(screen.getByRole('heading', { level: 1, name: /signed out/i })).toBeInTheDocument()
     expect(screen.queryByRole('navigation', { name: /primary banking navigation/i })).toBeNull()
     expect(screen.queryByTestId('conversation-stream')).toBeNull()
@@ -84,6 +68,7 @@ describe('ProfilePage & app-level sign-out', () => {
     // Signing back in restores Home with a clean empty transcript!
     fireEvent.click(screen.getByRole('button', { name: /sign back in/i }))
     expect(await screen.findByText('Accounts Overview')).toBeInTheDocument()
+    expect(document.title).toBe('Cloudbank — Home')
     expect(screen.queryByText('Secret balance check')).toBeNull()
   })
 })

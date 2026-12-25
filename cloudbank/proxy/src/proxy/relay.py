@@ -149,16 +149,10 @@ def _unwrap_exception_group(eg: BaseExceptionGroup[Exception]) -> Exception:
 
 
 @functools.lru_cache(maxsize=1)
-def _ui_view_schema() -> dict[str, Any]:
-    loaded = json.loads(_UI_VIEW_SCHEMA_PATH.read_text(encoding="utf-8"))
-    if not isinstance(loaded, dict):
-        raise RuntimeError("ui_view_state.schema.json root must be an object")
-    return loaded
-
-
-@functools.lru_cache(maxsize=1)
 def _ui_view_validator() -> Any:
-    schema = _ui_view_schema()
+    schema = json.loads(_UI_VIEW_SCHEMA_PATH.read_text(encoding="utf-8"))
+    if not isinstance(schema, dict):
+        raise RuntimeError("ui_view_state.schema.json root must be an object")
     validator_cls = validator_for(schema)
     validator_cls.check_schema(schema)
     return validator_cls(schema)
@@ -168,46 +162,46 @@ def _ui_view_validator() -> Any:
 def _official_help_allowlist() -> tuple[frozenset[str], dict[str, tuple[str, ...]]]:
     """Load official HTTPS help hosts strictly from shared/official_help_hosts.json."""
     loaded = json.loads(_OFFICIAL_HELP_HOSTS_PATH.read_text(encoding="utf-8"))
-    if not isinstance(loaded, dict):
-        raise RuntimeError("official_help_hosts.json root must be an object")
-
-    vendors = loaded.get("vendors")
-    if not isinstance(vendors, dict):
-        raise RuntimeError("official_help_hosts.json must contain a 'vendors' object")
+    if (
+        not isinstance(loaded, dict)
+        or not isinstance(loaded.get("vendors"), dict)
+        or not isinstance(loaded.get("path_prefixes"), dict)
+    ):
+        raise RuntimeError(
+            "official_help_hosts.json must contain 'vendors' and 'path_prefixes' objects"
+        )
 
     hosts: set[str] = set()
-    for host_list in vendors.values():
-        if not isinstance(host_list, list):
-            raise RuntimeError("official_help_hosts.json vendor entries must be lists of hostnames")
-        for host in host_list:
-            if not isinstance(host, str) or not host.strip():
-                raise RuntimeError("official_help_hosts.json contains invalid host entry")
-            hosts.add(host.strip().lower())
+    for host_list in loaded["vendors"].values():
+        if not isinstance(host_list, list) or any(
+            not isinstance(host, str) or not host.strip() for host in host_list
+        ):
+            raise RuntimeError("official_help_hosts.json contains invalid vendor host list")
+        hosts.update(host.strip().lower() for host in host_list)
 
     path_rules: dict[str, tuple[str, ...]] = {}
-    if "path_prefixes" not in loaded:
-        raise RuntimeError("official_help_hosts.json must contain a 'path_prefixes' object")
-    raw_prefixes = loaded["path_prefixes"]
-    if not isinstance(raw_prefixes, dict):
-        raise RuntimeError("official_help_hosts.json 'path_prefixes' must be an object")
-    for host_key, prefixes in raw_prefixes.items():
-        if not isinstance(host_key, str) or not host_key.strip() or not isinstance(prefixes, list):
-            raise RuntimeError("official_help_hosts.json 'path_prefixes' entry is invalid")
-        valid_p = tuple(p for p in prefixes if isinstance(p, str) and p.startswith("/"))
-        if len(valid_p) != len(prefixes) or not valid_p:
+    for host_key, prefixes in loaded["path_prefixes"].items():
+        if (
+            not isinstance(host_key, str)
+            or not host_key.strip()
+            or not isinstance(prefixes, list)
+            or not prefixes
+            or any(not isinstance(p, str) or not p.startswith("/") for p in prefixes)
+        ):
             raise RuntimeError(
                 f"official_help_hosts.json invalid path_prefixes for {host_key!r}"
             )
-        path_rules[host_key.strip().lower()] = valid_p
+        path_rules[host_key.strip().lower()] = tuple(prefixes)
 
     if not hosts:
         raise RuntimeError("official_help_hosts.json must define at least one official host")
-    if "www.amazon.co.uk" in hosts:
-        amazon_prefixes = path_rules.get("www.amazon.co.uk", ())
-        if set(amazon_prefixes) != {"/gp/help", "/hz/contact-us"}:
-            raise RuntimeError(
-                "official_help_hosts.json must restrict 'www.amazon.co.uk' to exact official help path prefixes"
-            )
+    if "www.amazon.co.uk" in hosts and set(path_rules.get("www.amazon.co.uk", ())) != {
+        "/gp/help",
+        "/hz/contact-us",
+    }:
+        raise RuntimeError(
+            "official_help_hosts.json must restrict 'www.amazon.co.uk' to exact official help path prefixes"
+        )
     return frozenset(hosts), path_rules
 
 
@@ -215,18 +209,16 @@ def _official_help_allowlist() -> tuple[frozenset[str], dict[str, tuple[str, ...
 def _composite_tag_words() -> frozenset[str]:
     """Load Composite v2 vocal/emotion/pause words strictly from shared/composite_v2_tags.json."""
     loaded = json.loads(_COMPOSITE_TAGS_PATH.read_text(encoding="utf-8"))
-    if not isinstance(loaded, dict) or not isinstance(loaded.get("words"), list):
-        raise RuntimeError("composite_v2_tags.json must contain a 'words' list")
-
-    words: set[str] = set()
-    for item in loaded["words"]:
-        if not isinstance(item, str) or not item.strip():
-            raise RuntimeError("composite_v2_tags.json contains invalid word entry")
-        for token in item.strip().lower().split():
-            words.add(token)
-    if not words:
-        raise RuntimeError("composite_v2_tags.json 'words' must not be empty")
-    return frozenset(words)
+    raw_words = loaded.get("words") if isinstance(loaded, dict) else None
+    if (
+        not isinstance(raw_words, list)
+        or not raw_words
+        or any(not isinstance(item, str) or not item.strip() for item in raw_words)
+    ):
+        raise RuntimeError("composite_v2_tags.json must contain a non-empty 'words' list")
+    return frozenset(
+        token for item in raw_words for token in item.strip().lower().split()
+    )
 
 
 def warm_shared_assets() -> None:
@@ -287,55 +279,16 @@ def is_allowed_citation_url(raw_url: str) -> bool:
     return True
 
 
-def _cap_newlines(raw_breaks: str) -> str:
-    """Bound boundary line breaks to at most one paragraph break (`\\n\\n`)."""
-    count = raw_breaks.count("\n")
-    if count >= 2:
-        return "\n\n"
-    if count == 1:
-        return "\n"
-    return ""
-
-
 def _normalize_prose_whitespace(
     text: str, *, preserve_edge_newlines: bool = False
 ) -> str:
     """Collapse horizontal whitespace while preserving intentional line and paragraph breaks."""
-    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    raw_lines = normalized.split("\n")
-    out: list[str] = []
-    blank_pending = False
-    leading_empty = 0
-    trailing_empty = 0
-    seen_content = False
-
-    for raw_line in raw_lines:
-        line = " ".join(raw_line.split())
-        if not line:
-            if not seen_content:
-                leading_empty += 1
-            else:
-                trailing_empty += 1
-                blank_pending = True
-            continue
-        seen_content = True
-        trailing_empty = 0
-        if blank_pending:
-            out.append("")
-            blank_pending = False
-        out.append(line)
-
-    if not out:
-        if preserve_edge_newlines:
-            return _cap_newlines(normalized)
+    if not text:
         return ""
-
-    inner = "\n".join(out)
-    if not preserve_edge_newlines:
-        return inner
-    lead = "\n\n" if leading_empty >= 2 else ("\n" if leading_empty == 1 else "")
-    trail = "\n\n" if trailing_empty >= 2 else ("\n" if trailing_empty == 1 else "")
-    return f"{lead}{inner}{trail}"
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = "\n".join(" ".join(line.split()) for line in normalized.split("\n"))
+    collapsed = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return collapsed if preserve_edge_newlines else collapsed.strip("\n")
 
 
 def _is_ascii_alnum(ch: str | None) -> bool:
@@ -702,102 +655,51 @@ def _frame_has_meaningful_activity(frame: Mapping[str, Any]) -> bool:
     return False
 
 
-def _coerce_exact_int(val: Any) -> int | None:
-    """Coerce an int or integral finite float (from protobuf Struct) to exact int."""
-    if isinstance(val, bool):
-        return None
-    if isinstance(val, int):
-        return val
-    if isinstance(val, float) and math.isfinite(val) and val.is_integer():
-        return int(val)
-    return None
-
-
 _COERCE_INVALID = object()
 
 
-def _resolve_schema_node(
-    schema_node: Mapping[str, Any], defs: Mapping[str, Any]
-) -> Mapping[str, Any]:
-    ref = schema_node.get("$ref")
-    if isinstance(ref, str) and ref.startswith("#/definitions/"):
-        target = defs.get(ref.removeprefix("#/definitions/"))
-        if isinstance(target, Mapping):
-            return target
-    return schema_node
+def _reject_non_finite_constant(token: str) -> Any:
+    raise ValueError(f"non-finite JSON constant: {token}")
 
 
-def _coerce_schema_numbers(
-    value: Any, schema_node: Mapping[str, Any], defs: Mapping[str, Any]
-) -> Any:
-    """Coerce protobuf Struct integral floats to int strictly where schema specifies integer."""
-    node = _resolve_schema_node(schema_node, defs)
-    schema_type = node.get("type")
-
-    if schema_type == "integer":
-        coerced = _coerce_exact_int(value)
-        return _COERCE_INVALID if coerced is None else coerced
-
-    if schema_type == "number":
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+def _coerce_struct_numbers(value: Any) -> Any:
+    """Reject non-finite floats and coerce integral protobuf-Struct floats to exact int."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
             return _COERCE_INVALID
-        try:
-            fval = float(value)
-        except OverflowError:
-            return _COERCE_INVALID
-        if not math.isfinite(fval):
-            return _COERCE_INVALID
-        return fval
-
-    if schema_type == "object":
-        if not isinstance(value, dict):
-            return _COERCE_INVALID
-        props = node.get("properties")
-        addl = node.get("additionalProperties")
+        return int(value) if value.is_integer() else value
+    if isinstance(value, dict):
         out: dict[str, Any] = {}
         for k, v in value.items():
-            if isinstance(props, Mapping) and k in props and isinstance(props[k], Mapping):
-                coerced_v = _coerce_schema_numbers(v, props[k], defs)
-            elif isinstance(addl, Mapping):
-                coerced_v = _coerce_schema_numbers(v, addl, defs)
-            else:
-                coerced_v = v
-            if coerced_v is _COERCE_INVALID:
+            coerced = _coerce_struct_numbers(v)
+            if coerced is _COERCE_INVALID:
                 return _COERCE_INVALID
-            out[k] = coerced_v
+            out[k] = coerced
         return out
-
-    if schema_type == "array":
-        if not isinstance(value, list):
-            return _COERCE_INVALID
-        item_schema = node.get("items")
-        if not isinstance(item_schema, Mapping):
-            return value
+    if isinstance(value, list):
         out_list: list[Any] = []
         for elem in value:
-            coerced_e = _coerce_schema_numbers(elem, item_schema, defs)
-            if coerced_e is _COERCE_INVALID:
+            coerced = _coerce_struct_numbers(elem)
+            if coerced is _COERCE_INVALID:
                 return _COERCE_INVALID
-            out_list.append(coerced_e)
+            out_list.append(coerced)
         return out_list
-
     return value
 
 
 def _normalize_ui_view_state(raw: Any) -> tuple[int, dict[str, Any]] | None:
-    """Coerce protobuf Struct floats on ui_view_state and validate against schema."""
+    """Normalize protobuf Struct numbers on ui_view_state and validate against Draft-7 schema."""
     if isinstance(raw, str):
         try:
-            raw = json.loads(raw)
-        except json.JSONDecodeError:
+            raw = json.loads(raw, parse_constant=_reject_non_finite_constant)
+        except (json.JSONDecodeError, ValueError):
             return None
     if not isinstance(raw, dict):
         return None
 
-    schema = _ui_view_schema()
-    raw_defs = schema.get("definitions")
-    defs: Mapping[str, Any] = raw_defs if isinstance(raw_defs, Mapping) else {}
-    cleaned = _coerce_schema_numbers(raw, schema, defs)
+    cleaned = _coerce_struct_numbers(raw)
     if cleaned is _COERCE_INVALID or not isinstance(cleaned, dict):
         return None
 
@@ -830,7 +732,7 @@ class Relay:
     app_resource: str
     session_id: str
     persona_variables: dict[str, Any] | None = None
-    is_resume: bool | None = None
+    is_resume: bool = False
     keepalive_interval_seconds: float = 10.0
     max_idle_seconds: float = 900.0
     max_session_seconds: float = 3600.0
@@ -870,14 +772,7 @@ class Relay:
         self._last_upstream_send_monotonic = now
         self._location_cleared = False
 
-        resuming = (
-            self.is_resume
-            if self.is_resume is not None
-            else (
-                bool(start.sessionId)
-                and start.sessionId.lower() == self.session_id.lower()
-            )
-        )
+        resuming = self.is_resume
         self._max_ui_seq = (start.lastUiSeq or 0) if resuming else 0
         self._text_sanitizer = TurnTextSanitizer()
 
@@ -1093,6 +988,14 @@ class Relay:
         )
         return False
 
+    def _finish_end_session(self) -> ServerEnd:
+        """Mark the session cleanly ended, reset sanitizer state, and emit ServerEnd once."""
+        self._pending_end_session = False
+        self._end_emitted = True
+        self.ended_cleanly = True
+        self._text_sanitizer.reset()
+        return ServerEnd()
+
     async def _pump_upstream_to_browser(self) -> None:
         try:
             async for raw in self.upstream:
@@ -1109,12 +1012,10 @@ class Relay:
                     await self.browser.send_text(serialize_server_msg(out_msg))
         finally:
             if self._pending_end_session and not self._end_emitted:
-                self._pending_end_session = False
-                self._end_emitted = True
-                self.ended_cleanly = True
-                self._text_sanitizer.reset()
                 with contextlib.suppress(Exception):
-                    await self.browser.send_text(serialize_server_msg(ServerEnd()))
+                    await self.browser.send_text(
+                        serialize_server_msg(self._finish_end_session())
+                    )
             self._stop_siblings()
 
     def _maybe_emit_ui_state(self, raw_state: Any) -> ServerUiState | None:
@@ -1204,11 +1105,7 @@ class Relay:
                 self._turn_in_progress = False
                 yield ServerTurnComplete(turnIndex=turn_idx)
                 if self._pending_end_session and not self._end_emitted:
-                    self._pending_end_session = False
-                    self._end_emitted = True
-                    self.ended_cleanly = True
-                    self._text_sanitizer.reset()
-                    yield ServerEnd()
+                    yield self._finish_end_session()
 
         rr = _pick(frame, "recognitionResult", "recognition_result")
         if isinstance(rr, dict):
@@ -1231,10 +1128,7 @@ class Relay:
                 # Hold end-of-session until trailing farewell TTS audio chunks complete.
                 self._pending_end_session = True
             else:
-                self._pending_end_session = False
-                self._end_emitted = True
-                self._text_sanitizer.reset()
-                yield ServerEnd()
+                yield self._finish_end_session()
 
 
 def _filter_citation_item(item: dict[str, Any]) -> dict[str, Any] | None:

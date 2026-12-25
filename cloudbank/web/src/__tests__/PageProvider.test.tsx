@@ -27,25 +27,22 @@ describe('PageProvider', () => {
     ])
   })
 
-  it('defaults to home and navigates between valid pages while updating document.title', () => {
+  it('defaults to home and navigates between valid pages', () => {
     render(
       <PageProvider>
         <Probe />
       </PageProvider>,
     )
     expect(screen.getByTestId('page').textContent).toBe('home')
-    expect(document.title).toBe('Cloudbank — Home')
 
     act(() => {
       fireEvent.click(screen.getByText('savings'))
     })
     expect(screen.getByTestId('page').textContent).toBe('savings')
-    expect(document.title).toBe('Cloudbank — Savings')
 
     act(() => {
       fireEvent.click(screen.getByText('home'))
     })
     expect(screen.getByTestId('page').textContent).toBe('home')
-    expect(document.title).toBe('Cloudbank — Home')
   })
 })

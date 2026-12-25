@@ -8,7 +8,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react'
-import { MAX_CLIENT_TEXT_CHARS, type UiViewStatePayload } from './protocol'
+import { MAX_CLIENT_TEXT_CHARS } from './protocol'
 import type {
   ConversationTurn,
   LocationConsent,
@@ -32,25 +32,26 @@ export interface AgentContextValue {
   sessionId: string | null
   turns: ConversationTurn[]
   activeAgentName: string
-  latestUiState: UiViewStatePayload | null
   errorMessage: string | null
-  sessionExpiredMessage?: string | null
+  sessionExpiredMessage: string | null
   micDenied: boolean
-  captureQueued?: boolean
-  authExpired?: boolean
-  authMode?: AuthMode | null
+  micActive: boolean
+  captureQueued: boolean
+  textQueued: boolean
+  authExpired: boolean
+  authMode: AuthMode | null
   pushToTalk: boolean
-  location?: LocationConsent
-  locationRequestPending?: boolean
-  locationError?: string | null
-  requestBrowserLocation?: () => void
-  clearBrowserLocation?: () => void
+  location: LocationConsent
+  locationRequestPending: boolean
+  locationError: string | null
+  requestBrowserLocation: () => void
+  clearBrowserLocation: () => void
   beginTalking: () => Promise<void>
   endTalking: () => void
   stopMic: () => void
   submitText: (text: string) => void
   reconnect: () => void
-  reloadPage?: () => void
+  reloadPage: () => void
   disconnect: (opts?: { clearTurns?: boolean }) => void
 }
 
@@ -159,13 +160,16 @@ export function AgentProvider({
       sessionId: machineState.sessionId,
       turns: machineState.turns,
       activeAgentName: machineState.activeAgentName,
-      latestUiState: machineState.latestUiState,
       errorMessage: machineState.errorMessage,
       sessionExpiredMessage: machineState.sessionExpiredMessage,
       micDenied: machineState.micDenied,
+      micActive: machineState.micActive,
       captureQueued:
         machineState.phase === 'connecting' &&
         machineState.pendingPostConnect?.kind === 'capture',
+      textQueued:
+        machineState.phase === 'connecting' &&
+        machineState.pendingPostConnect?.kind === 'text',
       authExpired: machineState.authExpired,
       authMode,
       pushToTalk: runtime.pushToTalk,

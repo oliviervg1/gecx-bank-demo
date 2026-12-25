@@ -31,9 +31,8 @@ class SessionRegistry:
         max_sessions: int = DEFAULT_MAX_SESSIONS,
         max_sessions_per_user: int = DEFAULT_MAX_SESSIONS_PER_USER,
     ) -> None:
-        self._semaphore_limit = max_sessions
         self._max_sessions_per_user = max_sessions_per_user
-        self._semaphore = asyncio.Semaphore(self._semaphore_limit)
+        self._semaphore = asyncio.Semaphore(max_sessions)
         self.active_session_count = 0
         self.session_personas: collections.OrderedDict[
             str, tuple[Persona, str | None]
@@ -41,33 +40,6 @@ class SessionRegistry:
         self.session_persona_timestamps: dict[str, float] = {}
         self.active_session_ids: dict[str, int] = {}
         self.active_user_sessions: dict[str, int] = {}
-
-    def configure_limits(
-        self, *, max_sessions: int, max_sessions_per_user: int
-    ) -> None:
-        """Update concurrency caps at startup when no sessions are active."""
-        self._max_sessions_per_user = max_sessions_per_user
-        if self.active_session_count == 0 and max_sessions != self._semaphore_limit:
-            self._semaphore = asyncio.Semaphore(max_sessions)
-            self._semaphore_limit = max_sessions
-
-    def reset(
-        self,
-        *,
-        max_sessions: int | None = None,
-        max_sessions_per_user: int | None = None,
-    ) -> None:
-        """Clear all tracked bindings, active counts, and reset the concurrency semaphore."""
-        self.session_personas.clear()
-        self.session_persona_timestamps.clear()
-        self.active_session_ids.clear()
-        self.active_user_sessions.clear()
-        self.active_session_count = 0
-        if max_sessions_per_user is not None:
-            self._max_sessions_per_user = max_sessions_per_user
-        if max_sessions is not None:
-            self._semaphore_limit = max_sessions
-        self._semaphore = asyncio.Semaphore(self._semaphore_limit)
 
     @property
     def is_at_capacity(self) -> bool:

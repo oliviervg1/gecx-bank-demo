@@ -1,7 +1,6 @@
 import pcmCaptureWorkletUrl from './pcmCaptureWorklet?worker&url'
-import { CHUNK_SAMPLES_100MS, TARGET_SAMPLE_RATE } from './pcmResampler'
+import { CHUNK_SAMPLES_100MS } from './pcmResampler'
 
-export const INPUT_SAMPLE_RATE = TARGET_SAMPLE_RATE
 export const OUTPUT_SAMPLE_RATE = 24000
 export const TRAILING_SILENCE_INTERVAL_MS = 100
 export const MAX_TRAILING_SILENCE_MS = 2500

@@ -63,6 +63,10 @@ _NO_STORE_JSON_HEADERS: Mapping[str, str] = {
 }
 
 
+def _no_store_json(payload: dict[str, Any], status_code: int = 200) -> JSONResponse:
+    return JSONResponse(payload, status_code=status_code, headers=_NO_STORE_JSON_HEADERS)
+
+
 @contextlib.asynccontextmanager
 async def _lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
     settings: ProxySettings = fastapi_app.state.settings
@@ -289,48 +293,28 @@ async def _post_maps_static_url(request: Request) -> Response:
     """Statelessly build a direct Google Static Map URL without proxying bytes or logging secrets."""
     auth = authorize_http_request(request, require_origin=True)
     if not auth.ok:
-        return JSONResponse(
-            {"detail": auth.detail},
-            status_code=auth.status_code,
-            headers=_NO_STORE_JSON_HEADERS,
-        )
+        return _no_store_json({"detail": auth.detail}, status_code=auth.status_code)
 
     media_type = (
         request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     )
     if media_type != "application/json":
-        return JSONResponse(
-            {"detail": "Unsupported Media Type"},
-            status_code=415,
-            headers=_NO_STORE_JSON_HEADERS,
-        )
+        return _no_store_json({"detail": "Unsupported Media Type"}, status_code=415)
 
     raw_len = request.headers.get("content-length")
     if raw_len is not None:
         raw_len_str = raw_len.strip()
         if not raw_len_str.isascii() or not raw_len_str.isdigit():
-            return JSONResponse(
-                {"detail": "invalid Content-Length"},
-                status_code=400,
-                headers=_NO_STORE_JSON_HEADERS,
-            )
+            return _no_store_json({"detail": "invalid Content-Length"}, status_code=400)
         if int(raw_len_str) > MAX_STATIC_MAP_REQUEST_BYTES:
-            return JSONResponse(
-                {"detail": "Payload Too Large"},
-                status_code=413,
-                headers=_NO_STORE_JSON_HEADERS,
-            )
+            return _no_store_json({"detail": "Payload Too Large"}, status_code=413)
 
     body_chunks: list[bytes] = []
     total_bytes = 0
     async for chunk in request.stream():
         total_bytes += len(chunk)
         if total_bytes > MAX_STATIC_MAP_REQUEST_BYTES:
-            return JSONResponse(
-                {"detail": "Payload Too Large"},
-                status_code=413,
-                headers=_NO_STORE_JSON_HEADERS,
-            )
+            return _no_store_json({"detail": "Payload Too Large"}, status_code=413)
         body_chunks.append(chunk)
     raw_body = b"".join(body_chunks)
 
@@ -343,33 +327,23 @@ async def _post_maps_static_url(request: Request) -> Response:
             signing_secret=settings.maps_static_signing_secret,
         )
     except (ValidationError, UnknownMerchantError, UnicodeDecodeError):
-        return JSONResponse(
-            {"detail": "invalid maps static url request"},
-            status_code=400,
-            headers=_NO_STORE_JSON_HEADERS,
-        )
+        return _no_store_json({"detail": "invalid maps static url request"}, status_code=400)
     except MapsStaticConfigError:
         log.warning("maps static url configuration error")
-        return JSONResponse(
-            {"detail": "maps static configuration error"},
-            status_code=500,
-            headers=_NO_STORE_JSON_HEADERS,
-        )
+        return _no_store_json({"detail": "maps static configuration error"}, status_code=500)
 
-    return JSONResponse({"url": url}, status_code=200, headers=_NO_STORE_JSON_HEADERS)
+    return _no_store_json({"url": url})
 
 
 def _auth_ping(request: Request) -> Response:
-    no_store = {"Cache-Control": "no-store"}
     auth = authorize_http_request(request, require_origin=False)
     if not auth.ok:
         return PlainTextResponse(
-            auth.detail, status_code=auth.status_code, headers=no_store
+            auth.detail,
+            status_code=auth.status_code,
+            headers={"Cache-Control": "no-store"},
         )
-    return JSONResponse(
-        {"authenticated": True, "auth_mode": auth.auth_mode},
-        headers=no_store,
-    )
+    return _no_store_json({"authenticated": True, "auth_mode": auth.auth_mode})
 
 
 def create_app(

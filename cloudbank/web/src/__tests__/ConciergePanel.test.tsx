@@ -2,17 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, within, fireEvent, act, cleanup } from '@testing-library/react'
 import App from '../App'
 import { buildSandboxedSuggestionDoc } from '../workbench/ConciergeMessage'
+import { installWebSocketSpy, type FakeSocketInstance } from './testHelpers'
 
-interface CapturedSocket {
-  url: string
-  sent: string[]
-  open: () => void
-  deliver: (msg: Record<string, unknown>) => void
-  close: () => void
-}
-
-let sockets: CapturedSocket[] = []
-const origWS = globalThis.WebSocket
+let sockets: FakeSocketInstance[] = []
+let restoreWS: (() => void) | null = null
 
 const BANNED_TECHNICAL_TOKENS = [
   'gemini-composite-v2',
@@ -32,49 +25,16 @@ const BANNED_TECHNICAL_TOKENS = [
 ]
 
 beforeEach(() => {
-  sockets = []
-  class FakeWS {
-    static readonly CONNECTING = 0
-    static readonly OPEN = 1
-    static readonly CLOSED = 3
-    readyState = FakeWS.CONNECTING
-    onopen: (() => void) | null = null
-    onmessage: ((e: MessageEvent) => void) | null = null
-    onerror: (() => void) | null = null
-    onclose: (() => void) | null = null
-    sent: string[] = []
-    constructor(public url: string) {
-      sockets.push({
-        url,
-        sent: this.sent,
-        open: () => {
-          this.readyState = FakeWS.OPEN
-          this.onopen?.()
-        },
-        deliver: (msg) => {
-          this.onmessage?.({ data: JSON.stringify(msg) } as MessageEvent)
-        },
-        close: () => {
-          this.readyState = FakeWS.CLOSED
-          this.onclose?.()
-        },
-      })
-    }
-    send(d: string) {
-      this.sent.push(d)
-    }
-    close() {
-      this.readyState = FakeWS.CLOSED
-      this.onclose?.()
-    }
-  }
-  ;(globalThis as unknown as { WebSocket: typeof FakeWS }).WebSocket = FakeWS
+  const spy = installWebSocketSpy()
+  sockets = spy.instances
+  restoreWS = spy.restore
   window.history.replaceState({}, '', '/')
 })
 
 afterEach(() => {
   cleanup()
-  ;(globalThis as unknown as { WebSocket: typeof WebSocket }).WebSocket = origWS
+  restoreWS?.()
+  restoreWS = null
   window.history.replaceState({}, '', '/')
 })
 
@@ -778,5 +738,164 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
       })
       ;(globalThis as unknown as { AudioContext: unknown }).AudioContext = origAudioCtx
     }
+  })
+
+  it('updates specialist pill from turn_diagnostics even while staying on another page and clears on return to root_agent', async () => {
+    render(<App />)
+    const ws = sockets[sockets.length - 1]!
+    await act(async () => {
+      ws.open()
+      ws.deliver({ type: 'ready', sessionId: 'sess-specialist' })
+      ws.deliver({
+        type: 'ui_state',
+        state: { seq: 1, page: 'spending', view: 'overview' },
+      })
+    })
+    expect(screen.getByTestId('active-specialist-pill')).toHaveTextContent('Everyday Banking')
+
+    // Transfer to mortgage_agent without emitting a new ui_state immediately updates the pill.
+    await act(async () => {
+      ws.deliver({
+        type: 'turn_diagnostics',
+        turnIndex: 1,
+        agentTransfers: [
+          {
+            targetAgent: 'projects/demo/locations/us/apps/app/agents/opaque-uuid',
+            displayName: 'mortgage_agent',
+          },
+        ],
+      })
+    })
+    expect(screen.getByTestId('active-specialist-pill')).toHaveTextContent('Mortgages')
+
+    // Opaque unknown transfer targets do not clobber the active specialist label.
+    await act(async () => {
+      ws.deliver({
+        type: 'turn_diagnostics',
+        turnIndex: 2,
+        agentTransfers: [{ targetAgent: 'projects/demo/locations/us/apps/app/agents/unknown-123' }],
+      })
+    })
+    expect(screen.getByTestId('active-specialist-pill')).toHaveTextContent('Mortgages')
+
+    // Returning to root_agent clears the specialist pill cleanly.
+    await act(async () => {
+      ws.deliver({
+        type: 'turn_diagnostics',
+        turnIndex: 3,
+        agentTransfers: [{ targetAgent: 'root_agent' }],
+      })
+    })
+    expect(screen.queryByTestId('active-specialist-pill')).toBeNull()
+
+    // Same-ID GoAway resume preserves active specialist; replacement ID or expiry -> fresh session resets to root.
+    await act(async () => {
+      ws.deliver({ type: 'ui_state', state: { seq: 2, page: 'spending', view: 'overview' } })
+    })
+    expect(screen.getByTestId('active-specialist-pill')).toHaveTextContent('Everyday Banking')
+
+    await act(async () => {
+      ws.deliver({ type: 'go_away', sessionId: 'sess-specialist' })
+    })
+    const wsSame = sockets[sockets.length - 1]!
+    await act(async () => {
+      wsSame.open()
+      wsSame.deliver({ type: 'ready', sessionId: 'sess-specialist' })
+    })
+    expect(screen.getByTestId('active-specialist-pill')).toHaveTextContent('Everyday Banking')
+
+    await act(async () => {
+      wsSame.deliver({ type: 'go_away', sessionId: 'sess-specialist' })
+    })
+    const wsReplacement = sockets[sockets.length - 1]!
+    await act(async () => {
+      wsReplacement.open()
+      wsReplacement.deliver({ type: 'ready', sessionId: 'sess-replacement' })
+    })
+    expect(screen.queryByTestId('active-specialist-pill')).toBeNull()
+
+    await act(async () => {
+      wsReplacement.deliver({ type: 'ui_state', state: { seq: 1, page: 'savings' } })
+    })
+    expect(screen.getByTestId('active-specialist-pill')).toHaveTextContent('Savings')
+
+    await act(async () => {
+      wsReplacement.deliver({ type: 'session_expired', message: 'Session paused' })
+    })
+    expect(screen.queryByTestId('active-specialist-pill')).toBeNull()
+  })
+
+  it('marks discarded queued text as not sent on pre-ready close and does not auto-replay on manual Reconnect', async () => {
+    render(<App />)
+    const ws1 = sockets[sockets.length - 1]!
+
+    const input = screen.getByLabelText('Ask your Cloudbank concierge') as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'Queued before timeout' } })
+    fireEvent.submit(input.closest('form')!)
+    expect(screen.getByTestId('concierge-queued-indicator')).toBeInTheDocument()
+
+    // Socket closes before ready -> queued text is discarded and marked as not sent.
+    await act(async () => {
+      ws1.close()
+    })
+    expect(screen.queryByTestId('concierge-queued-indicator')).toBeNull()
+    expect(screen.getByTestId('turn-not-sent-note')).toHaveTextContent(
+      'Not sent. Resubmit after reconnecting.',
+    )
+
+    // Manual Reconnect starts fresh without replaying the discarded message.
+    fireEvent.click(screen.getAllByRole('button', { name: 'Reconnect' })[0]!)
+    const ws2 = sockets[sockets.length - 1]!
+    await act(async () => {
+      ws2.open()
+      ws2.deliver({ type: 'ready', sessionId: 'sess-after-reconnect' })
+    })
+    const replayedTexts = ws2.sent
+      .map((raw) => JSON.parse(raw) as { type: string; text?: string })
+      .filter((m) => m.type === 'text')
+    expect(replayedTexts).toEqual([])
+    expect(screen.getByTestId('turn-not-sent-note')).toHaveTextContent(
+      'Not sent. Resubmit after reconnecting.',
+    )
+  })
+
+  it('preserves draft text and disables duplicate submits while a message is already queued during connecting', async () => {
+    render(<App />)
+    const ws = sockets[sockets.length - 1]!
+
+    // Submit first message while socket is still connecting.
+    const input = screen.getByLabelText('Ask your Cloudbank concierge') as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'First queued question' } })
+    fireEvent.submit(input.closest('form')!)
+    expect(input.value).toBe('')
+    expect(screen.getByTestId('concierge-queued-indicator')).toHaveTextContent(
+      /your message will send once connected/i,
+    )
+
+    // Typing a second question while still connecting keeps Send disabled and preserves the draft.
+    fireEvent.change(input, { target: { value: 'Second follow-up draft' } })
+    const sendBtn = screen.getByRole('button', { name: 'Send message' })
+    expect(sendBtn).toBeDisabled()
+    fireEvent.submit(input.closest('form')!)
+    expect(input.value).toBe('Second follow-up draft')
+    expect(screen.getAllByTestId('turn-user')).toHaveLength(1)
+
+    // Opening the socket flushes only the first queued message and re-enables submitting the draft.
+    await act(async () => {
+      ws.open()
+      ws.deliver({ type: 'ready', sessionId: 'sess-queued' })
+    })
+    expect(screen.queryByTestId('concierge-queued-indicator')).toBeNull()
+    expect(sendBtn).not.toBeDisabled()
+    expect(input.value).toBe('Second follow-up draft')
+    const sentText = ws.sent
+      .map((raw) => JSON.parse(raw) as { type: string; text?: string })
+      .filter((m) => m.type === 'text')
+    expect(sentText).toEqual([{ type: 'text', text: 'First queued question' }])
+
+    // Switching customer persona clears any unsent draft so it cannot be sent to the next persona.
+    fireEvent.click(screen.getByRole('button', { name: /Sarah/i }))
+    const sarahInput = screen.getByLabelText('Ask your Cloudbank concierge') as HTMLInputElement
+    expect(sarahInput.value).toBe('')
   })
 })

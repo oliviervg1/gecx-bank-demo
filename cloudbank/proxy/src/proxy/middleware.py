@@ -160,11 +160,8 @@ def _is_top_level_browser_navigation(scope: Scope) -> bool:
 class ProxyIapMiddleware:
     """Pure ASGI IAP ES256 JWT validator using startup-frozen ProxySettings and IapVerifier."""
 
-    def __init__(
-        self, app: ASGIApp, *, fallback_verifier: IapVerifier | None = None
-    ) -> None:
+    def __init__(self, app: ASGIApp) -> None:
         self.app = app
-        self._fallback_verifier = fallback_verifier or IapVerifier()
 
     def _resolve_verifier(self, scope: Scope) -> IapVerifier:
         fastapi_app = scope.get("app")
@@ -172,7 +169,9 @@ class ProxyIapMiddleware:
             verifier = fastapi_app.state.iap_verifier
             if isinstance(verifier, IapVerifier):
                 return verifier
-        return self._fallback_verifier
+        raise RuntimeError(
+            "ProxyIapMiddleware requires FastAPI app.state.iap_verifier to be an IapVerifier"
+        )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         scope_type = scope["type"]
@@ -326,29 +325,21 @@ def _authorize_request(
         state_map.get("iap_auth_mode") if isinstance(state_map, Mapping) else None
     )
 
-    if settings.has_iap:
-        if require_origin and not settings.is_peer_allowed(
-            client_host, require_iap_for_remote=require_iap_for_remote
-        ):
-            return RequestAuthResult(ok=False, status_code=403, detail="Forbidden")
-        if require_origin and not settings.origin_allowed(headers.get("origin")):
-            return RequestAuthResult(ok=False, status_code=403, detail="Forbidden")
-        if principal is None or active_mode not in ("iam", "gcip"):
-            return RequestAuthResult(ok=False, status_code=401, detail="Unauthorized")
-        if settings.has_token and not settings.auth_token_valid(headers):
-            return RequestAuthResult(ok=False, status_code=401, detail="Unauthorized")
-        return RequestAuthResult(
-            ok=True, auth_mode=str(active_mode), principal=principal
-        )
-
-    if not settings.is_peer_allowed(
+    check_peer = require_origin or not settings.has_iap
+    if check_peer and not settings.is_peer_allowed(
         client_host, require_iap_for_remote=require_iap_for_remote
     ):
         return RequestAuthResult(ok=False, status_code=403, detail="Forbidden")
     if require_origin and not settings.origin_allowed(headers.get("origin")):
         return RequestAuthResult(ok=False, status_code=403, detail="Forbidden")
+    if settings.has_iap and (principal is None or active_mode not in ("iam", "gcip")):
+        return RequestAuthResult(ok=False, status_code=401, detail="Unauthorized")
     if settings.has_token and not settings.auth_token_valid(headers):
         return RequestAuthResult(ok=False, status_code=401, detail="Unauthorized")
+    if settings.has_iap:
+        return RequestAuthResult(
+            ok=True, auth_mode=str(active_mode), principal=principal
+        )
     return RequestAuthResult(
         ok=True, auth_mode="token" if settings.has_token else "local"
     )

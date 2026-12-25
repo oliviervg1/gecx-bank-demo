@@ -4,7 +4,7 @@
 // prose whitespace while preserving intentional line and paragraph breaks.
 
 import type { ServerSearchSuggestionsMsg } from './protocol'
-import type { ConversationTurn } from './sessionTypes'
+import type { ConversationTurn, PendingPostConnectAction } from './sessionTypes'
 
 function capEdgeNewlines(count: number): string {
   if (count >= 2) return '\n\n'
@@ -14,38 +14,13 @@ function capEdgeNewlines(count: number): string {
 
 export function normalizeProseWhitespace(raw: string, preserveEdgeNewlines: boolean = false): string {
   if (!raw) return ''
-  const normalized = raw.replace(/\r\n?/g, '\n')
-  const out: string[] = []
-  let blankPending = false
-  let leadingEmpty = 0
-  let trailingEmpty = 0
-  let seenContent = false
-
-  for (const rawLine of normalized.split('\n')) {
-    const line = rawLine.replace(/[ \t\f\v]+/g, ' ').trim()
-    if (!line) {
-      if (!seenContent) leadingEmpty += 1
-      else {
-        trailingEmpty += 1
-        blankPending = true
-      }
-      continue
-    }
-    seenContent = true
-    trailingEmpty = 0
-    if (blankPending) {
-      out.push('')
-      blankPending = false
-    }
-    out.push(line)
-  }
-
-  if (out.length === 0) {
-    return preserveEdgeNewlines ? capEdgeNewlines(normalized.split('\n').length - 1) : ''
-  }
-  const inner = out.join('\n')
-  if (!preserveEdgeNewlines) return inner
-  return `${capEdgeNewlines(leadingEmpty)}${inner}${capEdgeNewlines(trailingEmpty)}`
+  const normalized = raw
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/[ \t\f\v]+/g, ' ').trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+  return preserveEdgeNewlines ? normalized : normalized.replace(/^\n+|\n+$/g, '')
 }
 
 export function appendOrUpdateUserTranscript(
@@ -236,6 +211,22 @@ export function markActiveAssistantInterrupted(turns: ConversationTurn[]): Conve
     }
   }
   return next
+}
+
+export function markQueuedTextNotSent(
+  turns: ConversationTurn[],
+  pendingPostConnect: PendingPostConnectAction,
+): ConversationTurn[] {
+  if (pendingPostConnect?.kind !== 'text' || turns.length === 0) return turns
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const item = turns[i]
+    if (item && item.role === 'user' && item.text === pendingPostConnect.text && !item.notSent) {
+      const next = [...turns]
+      next[i] = { ...item, notSent: true }
+      return next
+    }
+  }
+  return turns
 }
 
 export function attachSearchSuggestions(

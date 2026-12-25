@@ -20,6 +20,31 @@ function readInitialViewMode(): WorkbenchViewMode {
   return raw === 'mobile' ? 'mobile' : 'split'
 }
 
+function PersonaSelect({
+  persona,
+  onSelect,
+  className = '',
+}: {
+  persona: Persona
+  onSelect: (persona: Persona) => void
+  className?: string
+}) {
+  return (
+    <select
+      aria-label="Customer persona"
+      value={persona}
+      onChange={(e) => onSelect(parsePersona(e.target.value))}
+      className={`${className} min-h-9 px-2.5 py-1 rounded-lg border border-brand-border-strong bg-white text-[0.75rem] font-semibold text-brand-text`.trim()}
+    >
+      {PERSONA_OPTIONS.map((opt) => (
+        <option key={opt.id} value={opt.id}>
+          {opt.name} · {opt.role}
+        </option>
+      ))}
+    </select>
+  )
+}
+
 function SignedOutScreen({ onSignBackIn }: { onSignBackIn: () => void }) {
   return (
     <div
@@ -130,18 +155,7 @@ export function WorkbenchLayout({ bankingContent }: Props) {
         >
           <div className="flex items-center gap-2">
             <span className="text-brand-muted font-medium">Mobile View</span>
-            <select
-              aria-label="Customer persona"
-              value={persona}
-              onChange={(e) => setPersona(parsePersona(e.target.value))}
-              className="min-h-9 px-2.5 py-1 rounded-lg border border-brand-border-strong bg-white text-[0.75rem] font-semibold text-brand-text"
-            >
-              {PERSONA_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.name} · {opt.role}
-                </option>
-              ))}
-            </select>
+            <PersonaSelect persona={persona} onSelect={setPersona} />
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -180,7 +194,7 @@ export function WorkbenchLayout({ bankingContent }: Props) {
             <SignedOutScreen onSignBackIn={auth.signBackIn} />
           ) : mobileConciergeOpen ? (
             <div className="h-full p-3" data-testid="mobile-concierge-drawer">
-              <ConciergePanel headingLevel="h1" />
+              <ConciergePanel key={persona} headingLevel="h1" />
             </div>
           ) : (
             <div className="relative h-full overflow-y-auto px-4">{bankingContent}</div>
@@ -211,18 +225,7 @@ export function WorkbenchLayout({ bankingContent }: Props) {
         </div>
 
         {/* Center: Compact <640px Persona Selector + >=640px Segmented Persona Switcher */}
-        <select
-          aria-label="Customer persona"
-          value={persona}
-          onChange={(e) => setPersona(parsePersona(e.target.value))}
-          className="sm:hidden min-h-9 px-2.5 py-1 rounded-lg border border-brand-border-strong bg-white text-[0.75rem] font-semibold text-brand-text"
-        >
-          {PERSONA_OPTIONS.map((opt) => (
-            <option key={opt.id} value={opt.id}>
-              {opt.name} · {opt.role}
-            </option>
-          ))}
-        </select>
+        <PersonaSelect persona={persona} onSelect={setPersona} className="sm:hidden" />
 
         <div
           role="group"
@@ -311,7 +314,7 @@ export function WorkbenchLayout({ bankingContent }: Props) {
           tabIndex={-1}
           className="flex-1 min-h-0 p-3 lg:p-4 grid grid-cols-1 md:grid-cols-2 gap-3 lg:gap-4 max-w-[100rem] w-full mx-auto"
         >
-          {/* Left Surface: 5-Tab Cloudbank Retail Banking App */}
+          {/* Left Surface: 6-Tab Cloudbank Retail Banking App */}
           <section
             aria-label="Cloudbank Personal Banking"
             className={
@@ -330,7 +333,7 @@ export function WorkbenchLayout({ bankingContent }: Props) {
               'flex-col h-full min-h-0'
             }
           >
-            <ConciergePanel headingLevel={mobileConciergeOpen ? 'h1' : 'h2'} />
+            <ConciergePanel key={persona} headingLevel={mobileConciergeOpen ? 'h1' : 'h2'} />
           </div>
         </main>
       )}

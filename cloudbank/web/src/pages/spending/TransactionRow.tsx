@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { useBankingViewState } from '../../agent/BankingViewStateProvider'
 import type { Transaction } from '../../data/fixture'
 import { ListRow } from '../../components/ListRow'
 import { IconBadge } from '../../components/IconBadge'
@@ -20,7 +21,7 @@ interface Props {
   transaction: Transaction
   highlighted?: boolean
   autoScroll?: boolean
-  statusBadge?: string
+  subtitleBase?: string
   onClick?: () => void
 }
 
@@ -28,12 +29,13 @@ export function TransactionRow({
   transaction,
   highlighted = false,
   autoScroll = true,
-  statusBadge,
+  subtitleBase,
   onClick,
 }: Props) {
   const { id, vendor, category, amount_pence, is_subscription, is_anomaly, month_offset, day } =
     transaction
   const { demoDate } = usePersona()
+  const { getVendorAnomalyStatus } = useBankingViewState()
   const ref = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -57,11 +59,23 @@ export function TransactionRow({
     ? 'px-3 -mx-3 rounded-lg bg-[#fcf9f2] border border-brand-gold-text/45 transition-colors'
     : 'transition-colors'
 
-  const dateLabel = `${day} ${shortMonthForOffset(demoDate, month_offset)}`
-  const categoryLabel = formatCategoryLabel(category)
-  const subtitleParts = [categoryLabel, dateLabel]
-  if (is_subscription) subtitleParts.push('recurring')
-  if (is_anomaly) subtitleParts.push('flagged')
+  const rowAnomalyStatus = is_anomaly ? getVendorAnomalyStatus(vendor) : ''
+  const statusBadge =
+    rowAnomalyStatus === 'unrecognised'
+      ? 'Not recognised'
+      : rowAnomalyStatus === 'confirmed'
+        ? 'Confirmed'
+        : undefined
+
+  const baseSubtitle =
+    subtitleBase ??
+    [
+      formatCategoryLabel(category),
+      `${day} ${shortMonthForOffset(demoDate, month_offset)}`,
+      ...(is_subscription ? ['recurring'] : []),
+    ].join(' · ')
+  const resolvedSubtitle =
+    is_anomaly && !statusBadge ? `${baseSubtitle} · flagged` : baseSubtitle
 
   const right = (
     <div className="text-right tabular-nums">
@@ -89,7 +103,7 @@ export function TransactionRow({
       <ListRow
         icon={<IconBadge icon={styled.icon} tone={tone} />}
         title={vendor}
-        subtitle={subtitleParts.join(' · ')}
+        subtitle={resolvedSubtitle}
         right={right}
         onClick={onClick}
       />

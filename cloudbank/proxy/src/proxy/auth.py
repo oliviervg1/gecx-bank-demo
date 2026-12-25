@@ -30,12 +30,10 @@ class _TimedRequest(Request):
 
     def __init__(
         self,
-        base_request: Request | None = None,
         *,
         timeout: int = _AUTH_REFRESH_TIMEOUT_SECONDS,
     ) -> None:
         super().__init__()
-        self._base_request = base_request
         self._timeout = timeout
 
     def __call__(
@@ -47,22 +45,12 @@ class _TimedRequest(Request):
         timeout: Any = None,
         **kwargs: Any,
     ) -> Any:
-        effective_timeout = self._timeout if timeout is None else timeout
-        if self._base_request is not None:
-            return self._base_request(
-                url,
-                method=method,
-                body=body,
-                headers=headers,
-                timeout=effective_timeout,
-                **kwargs,
-            )
         return super().__call__(
             url,
             method=method,
             body=body,
             headers=headers,
-            timeout=effective_timeout,
+            timeout=self._timeout if timeout is None else timeout,
             **kwargs,
         )
 
@@ -83,9 +71,7 @@ class GoogleTokenProvider:
                 )
                 self._creds = creds
             if not creds.token or creds.expired:
-                timed_request = _TimedRequest(
-                    Request(), timeout=_AUTH_REFRESH_TIMEOUT_SECONDS
-                )
+                timed_request = _TimedRequest(timeout=_AUTH_REFRESH_TIMEOUT_SECONDS)
                 await asyncio.to_thread(creds.refresh, timed_request)
             if creds.token is None:
                 # Not an assert: `python -O` strips assertions, and a refresh

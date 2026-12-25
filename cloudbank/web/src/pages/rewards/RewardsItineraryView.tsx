@@ -31,6 +31,7 @@ interface RewardsItineraryViewProps {
   areaLabel: string
   cityDisplayName: string
   onBuildLiveItinerary?: () => void
+  buildLiveItineraryDisabled?: boolean
 }
 
 export function RewardsItineraryView({
@@ -46,6 +47,7 @@ export function RewardsItineraryView({
   areaLabel,
   cityDisplayName,
   onBuildLiveItinerary,
+  buildLiveItineraryDisabled = false,
 }: RewardsItineraryViewProps) {
   const openStops = stops.filter((stop) => itemsById[stop.id]?.hours_status !== 'closed')
   const combinedSavingsPence = estimateCombinedSavingsPence(openStops)
@@ -87,8 +89,9 @@ export function RewardsItineraryView({
           <button
             type="button"
             data-testid="build-live-itinerary-cta"
+            disabled={buildLiveItineraryDisabled}
             onClick={onBuildLiveItinerary}
-            className="min-h-11 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-brand-green bg-brand-green text-white text-[0.75rem] font-semibold hover:bg-brand-green-deep transition-colors shrink-0"
+            className="min-h-11 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-brand-green bg-brand-green text-white text-[0.75rem] font-semibold hover:bg-brand-green-deep transition-colors shrink-0 disabled:opacity-50"
           >
             <Route size={14} aria-hidden="true" />
             <span>Build live walking route with Concierge</span>

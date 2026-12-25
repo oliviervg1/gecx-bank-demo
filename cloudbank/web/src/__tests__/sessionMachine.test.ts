@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   MAX_RESUME_ATTEMPTS,
+  RESUME_BACKOFF_DELAYS_MS,
   THINKING_WATCHDOG_MS,
   createInitialSessionState,
   reduceSessionMachine,
@@ -309,7 +310,6 @@ describe('sessionMachine.ts: transition invariants, voice floor, continuous mode
       type: 'SCHEDULE_RECONNECT',
       epoch: 2,
       attempt: 1,
-      baseDelayMs: 250,
     })
   })
 
@@ -329,8 +329,8 @@ describe('sessionMachine.ts: transition invariants, voice floor, continuous mode
     })
 
     // Repeated WS_CLOSED failures schedule 250ms, 500ms, 1000ms backoff then transition to error.
+    expect(RESUME_BACKOFF_DELAYS_MS).toEqual([250, 500, 1000])
     let cur = goAwayIdle.state
-    const expectedDelays = [250, 500, 1000]
     for (let i = 0; i < MAX_RESUME_ATTEMPTS; i++) {
       const closed = reduceSessionMachine(cur, {
         type: 'WS_CLOSED',
@@ -342,7 +342,6 @@ describe('sessionMachine.ts: transition invariants, voice floor, continuous mode
         type: 'SCHEDULE_RECONNECT',
         epoch: closed.state.connectionEpoch,
         attempt: i + 1,
-        baseDelayMs: expectedDelays[i],
       })
       const timerFired = reduceSessionMachine(closed.state, {
         type: 'RECONNECT_TIMER_FIRED',
@@ -467,6 +466,7 @@ describe('sessionMachine.ts: transition invariants, voice floor, continuous mode
       msg: { type: 'ready', sessionId: 'sess-a' },
     }).state
     expect(reReadySameId.seenUiSeqKey).toEqual({ sessionId: 'sess-a', maxSeq: 2 })
+    expect(reReadySameId.activeAgentName).toBe('everyday_banking_agent')
 
     // Stale echo seq=2 after GoAway is rejected, whereas seq=3 applies cleanly!
     const staleAfterResume = reduceSessionMachine(reReadySameId, {
@@ -485,14 +485,16 @@ describe('sessionMachine.ts: transition invariants, voice floor, continuous mode
       type: 'APPLY_UI_STATE',
       state: { seq: 3, page: 'mortgage' },
     })
+    expect(freshSeq3.state.activeAgentName).toBe('mortgage_agent')
 
-    // Fresh sessionId ('sess-b') resets maxSeq to 0!
+    // Fresh/replacement sessionId ('sess-b') resets maxSeq to 0 and resets activeAgentName to root_agent!
     const reReadyNewId = reduceSessionMachine(freshSeq3.state, {
       type: 'SERVER_MESSAGE',
       epoch: 2,
       msg: { type: 'ready', sessionId: 'sess-b' },
     }).state
     expect(reReadyNewId.seenUiSeqKey).toEqual({ sessionId: 'sess-b', maxSeq: 0 })
+    expect(reReadyNewId.activeAgentName).toBe('root_agent')
   })
 
   it('halts pending reconnects on AUTH_SESSION_EXPIRED and uses environment-neutral fallback error copy', () => {
@@ -613,7 +615,7 @@ describe('Assistant text turn accumulation and whitespace normalization', () => 
     expect(streamed.turns[0]?.text).toBe('Your BT bill is 4.50% AER and REALLY clear at UNITOM.')
   })
 
-  it('infers rewards_agent, delivers maps_sources in latestUiState across primary and fallback updates, and suppresses duplicate seq', () => {
+  it('infers rewards_agent, emits APPLY_UI_STATE with maps_sources across primary and fallback updates, and suppresses duplicate seq', () => {
     const ready = connectedReadyState('sess-rewards')
     const placeSource = {
       title: 'Venue on Google Maps',
@@ -640,7 +642,6 @@ describe('Assistant text turn accumulation and whitespace normalization', () => 
       },
     )
     expect(tier1Early.state.activeAgentName).toBe('rewards_agent')
-    expect(tier1Early.state.latestUiState?.maps_sources).toEqual([placeSource])
     expect(tier1Early.effects).toContainEqual({
       type: 'APPLY_UI_STATE',
       state: { seq: 1, page: 'rewards', maps_sources: [placeSource] },
@@ -657,7 +658,7 @@ describe('Assistant text turn accumulation and whitespace normalization', () => 
     ).state
     expect(tier1WithText.turns[1]?.text).toBe('Here are offers nearby.')
 
-    // 2. Subsequent ui_state updates latestUiState with multiple sources (places + weather)
+    // 2. Subsequent ui_state emits APPLY_UI_STATE with multiple sources (places + weather)
     const tier2AfterNonPartial = step(
       tier1WithText,
       { type: 'CLIENT_TEXT_SUBMIT', text: 'Weekend plan?' },
@@ -680,12 +681,20 @@ describe('Assistant text turn accumulation and whitespace normalization', () => 
         },
       },
       { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 2 } },
-    ).state
-    expect(tier2AfterNonPartial.latestUiState?.maps_sources).toEqual([placeSource, weatherSource])
+    )
+    expect(tier2AfterNonPartial.effects).toContainEqual({
+      type: 'APPLY_UI_STATE',
+      state: {
+        seq: 2,
+        page: 'rewards',
+        rewards_view: 'itinerary',
+        maps_sources: [placeSource, weatherSource],
+      },
+    })
 
-    // 3. Fallback ui_state arrives on turnCompleted after text -> updates latestUiState cleanly
+    // 3. Fallback ui_state arrives on turnCompleted after text -> emits APPLY_UI_STATE cleanly
     const tier3Late = step(
-      tier2AfterNonPartial,
+      tier2AfterNonPartial.state,
       { type: 'CLIENT_TEXT_SUBMIT', text: 'Florists?' },
       {
         type: 'SERVER_MESSAGE',
@@ -701,11 +710,14 @@ describe('Assistant text turn accumulation and whitespace normalization', () => 
         },
       },
       { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 3 } },
-    ).state
-    expect(tier3Late.latestUiState?.maps_sources).toEqual([placeSource])
+    )
+    expect(tier3Late.effects).toContainEqual({
+      type: 'APPLY_UI_STATE',
+      state: { seq: 3, page: 'rewards', maps_sources: [placeSource] },
+    })
 
     // 4. Duplicate seq (seq 3 replayed) is ignored and emits zero APPLY_UI_STATE effects
-    const dupRes = step(tier3Late, {
+    const dupRes = step(tier3Late.state, {
       type: 'SERVER_MESSAGE',
       epoch: 1,
       msg: {
@@ -715,7 +727,6 @@ describe('Assistant text turn accumulation and whitespace normalization', () => 
     })
     expect(dupRes.effects.filter((e) => e.type === 'APPLY_UI_STATE')).toEqual([])
     expect(dupRes.state.seenUiSeqKey.maxSeq).toBe(3)
-    expect(dupRes.state.latestUiState?.maps_sources).toEqual([placeSource])
 
     // 5. Fresh seq 4 followed by interrupt advances maxSeq cleanly
     const interrupted = step(
@@ -1112,9 +1123,9 @@ describe('Assistant text turn accumulation and whitespace normalization', () => 
             },
           },
         },
-      ).state
-      expect(grantedWithBrowserUi.latestUiState?.rewards_location_source).toBe('browser')
-      const rejected = reduceSessionMachine(grantedWithBrowserUi, {
+      )
+      expect(grantedWithBrowserUi.effects.some((e) => e.type === 'APPLY_UI_STATE')).toBe(true)
+      const rejected = reduceSessionMachine(grantedWithBrowserUi.state, {
         type: 'SERVER_MESSAGE',
         epoch: 1,
         msg: { type: 'error', field: locField, message: `Bad ${locField}` },
@@ -1124,7 +1135,6 @@ describe('Assistant text turn accumulation and whitespace normalization', () => 
         kind: 'revoked',
         sessionId: `sess-err-${locField}`,
       })
-      expect(rejected.state.latestUiState).toBeNull()
       expect(rejected.state.locationError).toBe(`Bad ${locField}`)
       expect(rejected.effects).toEqual([{ type: 'SEND_CLIENT_LOCATION', lat: null, lng: null }])
     }
@@ -1265,7 +1275,7 @@ describe('Assistant text turn accumulation and whitespace normalization', () => 
       uri: 'https://maps.google.com/?cid=6666666666',
       kind: 'place' as const,
     }
-    const contMidResponse = step(
+    const contMidResponseRes = step(
       createInitialSessionState('chloe', 'continuous'),
       { type: 'CONNECT_REQUESTED' },
       { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'ready', sessionId: 'sess-cont' } },
@@ -1279,9 +1289,13 @@ describe('Assistant text turn accumulation and whitespace normalization', () => 
         },
       },
       { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'go_away', sessionId: 'sess-cont' } },
-    ).state
+    )
+    const contMidResponse = contMidResponseRes.state
     expect(contMidResponse.pendingPostConnect).toBeNull()
-    expect(contMidResponse.latestUiState?.maps_sources).toEqual([contSource])
+    expect(contMidResponseRes.effects).toContainEqual({
+      type: 'APPLY_UI_STATE',
+      state: { seq: 1, page: 'rewards', maps_sources: [contSource] },
+    })
 
     const contResumed = step(
       contMidResponse,
@@ -1332,7 +1346,7 @@ describe('Assistant text turn accumulation and whitespace normalization', () => 
     expect(goAwayWithMic.effects.some((e) => e.type === 'STOP_MIC_CAPTURE')).toBe(true)
   })
 
-  it('correlates browser ui_state strictly by rewards_location_grant_id, clears browser latestUiState across grant changes, and rejects stale browser frames on any page without mutating activeAgentName', () => {
+  it('correlates browser ui_state strictly by rewards_location_grant_id and rejects stale browser frames on any page without mutating activeAgentName', () => {
     const withGrantA = step(
       createInitialSessionState('chloe'),
       { type: 'CONNECT_REQUESTED' },
@@ -1352,8 +1366,8 @@ describe('Assistant text turn accumulation and whitespace normalization', () => 
       grantId: 1,
     })
 
-    // 1. Apply browser Grant A payload carrying arrival leg + Maps sources, then verify same-grant resume preserves it
-    const appliedA = reduceSessionMachine(withGrantA.state, {
+    // 1. Apply browser Grant A payload carrying arrival leg + Maps sources, then verify same-grant resume keeps Grant A active
+    const appliedARes = reduceSessionMachine(withGrantA.state, {
       type: 'SERVER_MESSAGE',
       epoch: 1,
       msg: {
@@ -1380,20 +1394,24 @@ describe('Assistant text turn accumulation and whitespace normalization', () => 
           ],
         },
       },
-    }).state
-    expect(appliedA.latestUiState?.rewards_arrival_leg?.to_id).toBe('manchester-unitom')
+    })
+    expect(appliedARes.effects.some((e) => e.type === 'APPLY_UI_STATE')).toBe(true)
 
     const resumedSameGrant = step(
-      appliedA,
+      appliedARes.state,
       { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'go_away', sessionId: 'sess-grant-corr' } },
       { type: 'SERVER_MESSAGE', epoch: 2, msg: { type: 'ready', sessionId: 'sess-grant-corr' } },
     ).state
-    expect(resumedSameGrant.latestUiState?.rewards_arrival_leg?.to_id).toBe('manchester-unitom')
+    expect(resumedSameGrant.location).toEqual({
+      kind: 'set',
+      coords: { lat: 53.4824, lng: -2.2356 },
+      grantId: 1,
+      sessionId: 'sess-grant-corr',
+    })
 
-    // 2. Clearing Grant A wipes browser-derived latestUiState immediately; issuing Grant B
-    //    before any B response leaves latestUiState null (never retaining A's geometry/URLs).
+    // 2. Clearing Grant A revokes location; issuing Grant B advances grantId to 2.
     const clearedA = reduceSessionMachine(resumedSameGrant, { type: 'LOCATION_CLEARED' }).state
-    expect(clearedA.latestUiState).toBeNull()
+    expect(clearedA.location).toEqual({ kind: 'revoked', sessionId: 'sess-grant-corr' })
 
     const withGrantB = reduceSessionMachine(clearedA, {
       type: 'LOCATION_SET',
@@ -1406,9 +1424,8 @@ describe('Assistant text turn accumulation and whitespace normalization', () => 
       grantId: 2,
       sessionId: 'sess-grant-corr',
     })
-    expect(withGrantB.latestUiState).toBeNull()
 
-    // 3. Matching Grant B frame applies cleanly; then direct re-grant (Grant C) without explicit clear also wipes B's latestUiState
+    // 3. Matching Grant B frame applies cleanly; replacement sessionId clears consent so stale Grant B frames are rejected.
     const appliedB = reduceSessionMachine(withGrantB, {
       type: 'SERVER_MESSAGE',
       epoch: 2,
@@ -1430,19 +1447,20 @@ describe('Assistant text turn accumulation and whitespace normalization', () => 
         },
       },
     })
-    expect(appliedB.effects.some((e) => e.type === 'APPLY_UI_STATE')).toBe(true)
-    expect(appliedB.state.latestUiState?.rewards_area_label).toBe('Grant B London')
+    expect(appliedB.effects).toContainEqual({
+      type: 'APPLY_UI_STATE',
+      state: expect.objectContaining({ rewards_area_label: 'Grant B London' }),
+    })
 
-    // Replacement sessionId clears browser-derived latestUiState cleanly
     const replacedSess = step(
       appliedB.state,
       { type: 'SERVER_MESSAGE', epoch: 2, msg: { type: 'go_away', sessionId: 'sess-grant-corr' } },
       { type: 'SERVER_MESSAGE', epoch: 3, msg: { type: 'ready', sessionId: 'sess-replaced-new' } },
     ).state
-    expect(replacedSess.latestUiState).toBeNull()
+    expect(replacedSess.location).toEqual({ kind: 'unchanged' })
 
     // 4. Pivot to savings_agent, then send (a) stale browser-tagged `home` frame and (b) stale browser-tagged `rewards` frame:
-    //    BOTH must be suppressed, advance seenUiSeqKey, leave latestUiState on savings, and keep activeAgentName === 'savings_agent'!
+    //    BOTH must be suppressed, advance seenUiSeqKey, emit zero APPLY_UI_STATE, and keep activeAgentName === 'savings_agent'!
     const onSavings = reduceSessionMachine(appliedB.state, {
       type: 'SERVER_MESSAGE',
       epoch: 2,
@@ -1468,7 +1486,6 @@ describe('Assistant text turn accumulation and whitespace normalization', () => 
     })
     expect(staleBrowserHome.effects.some((e) => e.type === 'APPLY_UI_STATE')).toBe(false)
     expect(staleBrowserHome.state.seenUiSeqKey).toEqual({ sessionId: 'sess-grant-corr', maxSeq: 4 })
-    expect(staleBrowserHome.state.latestUiState?.page).toBe('savings')
     expect(staleBrowserHome.state.activeAgentName).toBe('savings_agent')
 
     const lateGrantARewards = reduceSessionMachine(staleBrowserHome.state, {
@@ -1490,7 +1507,6 @@ describe('Assistant text turn accumulation and whitespace normalization', () => 
       sessionId: 'sess-grant-corr',
       maxSeq: 5,
     })
-    expect(lateGrantARewards.state.latestUiState?.page).toBe('savings')
     expect(lateGrantARewards.state.activeAgentName).toBe('savings_agent')
   })
 
@@ -1590,5 +1606,67 @@ describe('Assistant text turn accumulation and whitespace normalization', () => 
     })
     expect(lateDrain.state.phase).toBe('paused')
     expect(lateDrain.effects).toEqual([])
+  })
+
+  it('guards queued text during connecting from duplicate text submit or PTT clobbering (B-02) and clears pendingPostConnect on terminal resets (B-03)', () => {
+    const connecting = reduceSessionMachine(createInitialSessionState('chloe'), {
+      type: 'CONNECT_REQUESTED',
+    }).state
+    const queuedFirst = reduceSessionMachine(connecting, {
+      type: 'CLIENT_TEXT_SUBMIT',
+      text: 'First message',
+    })
+    expect(queuedFirst.state.pendingPostConnect).toEqual({ kind: 'text', text: 'First message' })
+    expect(queuedFirst.state.turns).toHaveLength(1)
+
+    // Second text submit while connecting is ignored without overwriting or adding a duplicate turn.
+    const dupText = reduceSessionMachine(queuedFirst.state, {
+      type: 'CLIENT_TEXT_SUBMIT',
+      text: 'Second message',
+    })
+    expect(dupText.state).toBe(queuedFirst.state)
+    expect(dupText.effects).toEqual([])
+
+    // PTT press while text is queued does not clobber pendingPostConnect.
+    const pttWhileQueued = reduceSessionMachine(queuedFirst.state, { type: 'PTT_PRESS' })
+    expect(pttWhileQueued.state).toBe(queuedFirst.state)
+    expect(pttWhileQueued.effects).toEqual([])
+
+    // Terminal transitions clear pendingPostConnect, activeAgentName, and turnCompletedWhileSpeaking,
+    // and mark discarded queued text turns as notSent.
+    const disconnected = reduceSessionMachine(queuedFirst.state, { type: 'DISCONNECT_REQUESTED' })
+    expect(disconnected.state.pendingPostConnect).toBeNull()
+    expect(disconnected.state.turnCompletedWhileSpeaking).toBe(false)
+    expect(disconnected.state.turns[0]?.notSent).toBe(true)
+
+    const authExpired = reduceSessionMachine(queuedFirst.state, { type: 'AUTH_SESSION_EXPIRED' })
+    expect(authExpired.state.pendingPostConnect).toBeNull()
+    expect(authExpired.state.turnCompletedWhileSpeaking).toBe(false)
+    expect(authExpired.state.turns[0]?.notSent).toBe(true)
+
+    const wsClosed = reduceSessionMachine(queuedFirst.state, {
+      type: 'WS_CLOSED',
+      epoch: queuedFirst.state.connectionEpoch,
+    })
+    expect(wsClosed.state.phase).toBe('error')
+    expect(wsClosed.state.pendingPostConnect).toBeNull()
+    expect(wsClosed.state.turns[0]?.notSent).toBe(true)
+
+    const sessionExpired = reduceSessionMachine(queuedFirst.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: queuedFirst.state.connectionEpoch,
+      msg: { type: 'session_expired', message: 'Paused' },
+    })
+    expect(sessionExpired.state.phase).toBe('paused')
+    expect(sessionExpired.state.pendingPostConnect).toBeNull()
+    expect(sessionExpired.state.turns[0]?.notSent).toBe(true)
+
+    // CONNECT_REQUESTED also clears stale pendingPostConnect/turnCompletedWhileSpeaking.
+    const reconnected = reduceSessionMachine(
+      { ...disconnected.state, pendingPostConnect: { kind: 'text', text: 'stale' }, turnCompletedWhileSpeaking: true },
+      { type: 'CONNECT_REQUESTED' },
+    )
+    expect(reconnected.state.pendingPostConnect).toBeNull()
+    expect(reconnected.state.turnCompletedWhileSpeaking).toBe(false)
   })
 })

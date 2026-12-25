@@ -7,7 +7,7 @@
 1. Open the Cloudbank web application in Chrome: either your local workstation URL (`http://localhost:5173/`) or the hosted HTTPS Cloud Run demo URL shared by your administrator. If you are testing a hosted deployment configured with invited reviewer sign-in (Identity Platform External Identities), complete the sign-in screen first (see Scenario G below).
 2. Confirm the green **Hold to talk** button appears in the top-right header and the **Cloudbank Concierge** panel on the right displays *"How can I help today, Chloe?"*.
 3. Speaking: press and hold **Hold to talk** while speaking and release when finished, or focus the button and press **Enter** or **Space** to start and again to send. Allow microphone access if your browser prompts you. (Appending `?ptt=0` to the URL switches to continuous listening mode with a live **Listening** / stop control.)
-4. Typing (No-Microphone Input): at any point, even if microphone access is turned off in your browser, click one of the starter questions or type directly into *"Ask your Cloudbank concierge..."* at the bottom of the right-hand panel and press **Send**. Typed messages travel over the same live concierge session, so audio playback and voice-versus-text reply formatting depend on how the live platform handles typed input on that session.
+4. Typing (No-Microphone Input): even if microphone access is turned off in your browser, click one of the starter questions or type directly into *"Ask your Cloudbank concierge..."* at the bottom of the right-hand panel and press **Send**. If the session is still connecting, one typed message is queued and sent automatically once ready while **Send** stays disabled (you can keep typing, then press **Send** once connected); transient reconnect retries keep the queued turn, and if the connection fails terminally before it can send, the turn is marked *"Not sent. Resubmit after reconnecting."* so you can send it again manually after reconnecting. Typed messages travel over the same live concierge session, so audio playback and voice-versus-text reply formatting depend on how the live platform handles typed input on that session.
 5. Switching Customers & Signing Out: use the customer selector in the top bar (available on both desktop and narrow mobile viewports) to switch between **Chloe · Homeowner**, **David · Remortgager**, **Tom · First-Time Buyer**, and **Sarah · Pre-Retirement**. Keep the two sign-out controls distinct:
    - **Profile -> Log out securely** (available in both local and hosted builds) resets the mock banking screen and clears the conversation until you click **Sign back in**. It does not end your hosted login session.
    - **Sign out** in the top header (shown only on hosted deployments, including while the mock banking screen is locked or when a session-expired banner appears) ends your real hosted authentication session so you can sign in with a different account. On the **Profile** tab, you can also test card freeze notifications, which appear as an on-screen toast banner.
@@ -45,11 +45,11 @@ Select **Chloe · Homeowner** in the top bar.
    - **Expected reply:** Explains her **Home Emergency Pot** (`£4,850` toward `£10,000` at `4.50% AER`) reaches its goal in **19 months (June 2028)** instead of **23 months (October 2028)**, **4 months sooner**.
 4. Mortgage Overpayment Comparison
    - **Say or type:** *"What if I overpaid my mortgage by £200 a month instead?"*
-   - **Expected screen:** Left side opens **Mortgage -> Overpayment** with **+£200.00/mo** selected; right-hand pill shows **Mortgages**.
+   - **Expected screen:** Left side opens **Mortgage -> Overpay** with **+£200.00/mo** selected; right-hand pill shows **Mortgages**.
    - **Expected reply:** Confirms `£2,400` over the first year is within her `£21,450` fee-free allowance, shortens her remaining term by **3 years and 2 months** (from 220 to 182 months), saves **`£17,849.18`** in interest, and notes that the figures are an indicative illustration rather than personalised mortgage advice (spoken steadily through the figures in voice mode before returning to normal pace for the closing note).
 5. Fixed-Rate Renewal Options & Closing
    - **Say or type:** *"Compare my fixed-rate renewal options."*
-   - **Expected screen & reply:** Switches **Mortgage** to **Renewal Deals**, comparing her current `£1,399.71/mo` (`4.20%`) against the **2-year Fixed** at `3.89%` (`£1,365.17/mo`, saving `£34.54/mo`) and **5-year Fixed** at `3.74%` (`£1,348.63/mo`, saving `£51.08/mo`).
+   - **Expected screen & reply:** Switches **Mortgage** to **Fixed Rates**, comparing her current `£1,399.71/mo` (`4.20%`) against the **2-year Fixed** at `3.89%` (`£1,365.17/mo`, saving `£34.54/mo`) and **5-year Fixed** at `3.74%` (`£1,348.63/mo`, saving `£51.08/mo`).
    - **Say or type:** *"Thanks, that's everything, goodbye!"*
    - **Expected behaviour:** Speaks a warm goodbye in full before closing the session and returning the header button to **Hold to talk**.
 
@@ -57,12 +57,12 @@ Select **Chloe · Homeowner** in the top bar.
 
 ### Scenario B: Chloe (Unrecognised Charge Flow)
 
-Click **Reconnect** (or switch away and back to **Chloe · Homeowner**) to start a fresh session.
+Start a fresh turn by pressing **Hold to talk** or sending a new message (or switch away and back to **Chloe · Homeowner**) to open a fresh session.
 
 1. Ask *"Show me my spending this month."*
 2. When asked about the `£45` Netflix charge, reply: *"No, I didn't upgrade Netflix, I don't recognise £45."*
 3. **Expected result:**
-   - The Netflix row on **Spending** displays a **"Marked as not recognised"** badge (without affecting any other merchant rows).
+   - The Netflix row on **Spending** displays a **"Not recognised"** badge (while the spending alert banner confirms it is marked as not recognised), without affecting any other merchant rows.
    - The concierge confirms the charge is marked on screen, suggests checking with household members or reviewing card controls on the **Profile** tab, does not claim a back-office fraud dispute has already been completed, and does not offer to move the disputed `£45` into savings.
 
 ---
@@ -72,7 +72,7 @@ Click **Reconnect** (or switch away and back to **Chloe · Homeowner**) to start
 Switch to **Sarah · Pre-Retirement** in the top bar.
 
 1. Exceeding the Fee-Free Allowance: ask *"What happens if I overpay my mortgage by £400 a month?"*
-   - **Expected result:** Opens **Mortgage -> Overpayment** (`+£400.00/mo`), warns that `£4,800` in year one exceeds her remaining `£3,650` fee-free allowance by **`£1,150`** (which may incur an Early Repayment Charge), and reports `£4,340.38` interest saved and `2 years` (`24 months`) shaved off the term.
+   - **Expected result:** Opens **Mortgage -> Overpay** (`+£400.00/mo`), warns that `£4,800` in year one exceeds her remaining `£3,650` fee-free allowance by **`£1,150`** (which may incur an Early Repayment Charge), and reports `£4,340.38` interest saved and `2 years` (`24 months`) shaved off the term.
 2. Exact Fee-Free Boundary: follow up with *"What if I do £250 a month plus a £650 lump sum instead?"*
    - **Expected result:** Confirms `£3,650` matches her remaining fee-free allowance with no Early Repayment Charge warning, saving `£3,216.12` in interest and `1 year and 5 months` (`17 months`).
 

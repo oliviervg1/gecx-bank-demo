@@ -7,8 +7,14 @@ import {
   useBankingViewState,
   type MortgageSubview,
 } from '../../agent/BankingViewStateProvider'
+import {
+  AmountPresetPicker,
+  SectionLabel,
+  StatRow,
+  formatMonthlyPresetLabel,
+} from '../../components/BankingPrimitives'
 import { SegmentedTabPanels, SegmentedTabs } from '../../components/SegmentedTabs'
-import { formatBps, formatGBPFromPence, parsePoundsInputToPence } from '../../util/currency'
+import { formatBps, formatGBPFromPence } from '../../util/currency'
 import { formatIsoDayMonthYear, nextPaymentDateLabel } from '../../util/demoClock'
 import {
   compareRenewalOptions,
@@ -120,18 +126,16 @@ export function MortgagePage() {
           </div>
 
           <dl className="mt-4 divide-y divide-brand-divider border-t border-brand-divider">
-            <div className="flex items-center justify-between py-2.5 text-[0.8125rem]">
-              <dt className="text-brand-muted">Remaining to deposit goal</dt>
-              <dd className="font-semibold text-brand-text">
-                {formatGBPFromPence(readiness.remaining_to_goal_pence)}
-              </dd>
-            </div>
-            <div className="flex items-center justify-between py-2.5 text-[0.8125rem]">
-              <dt className="text-brand-muted">Indicative property budget at goal</dt>
-              <dd className="font-bold text-brand-green text-[0.9375rem]">
-                {formatGBPFromPence(readiness.indicative_budget_with_goal_pence)}
-              </dd>
-            </div>
+            <StatRow
+              label="Remaining to deposit goal"
+              value={formatGBPFromPence(readiness.remaining_to_goal_pence)}
+              valueClassName="text-[0.8125rem] font-semibold text-brand-text"
+            />
+            <StatRow
+              label="Indicative property budget at goal"
+              value={formatGBPFromPence(readiness.indicative_budget_with_goal_pence)}
+              valueClassName="font-bold text-brand-green text-[0.9375rem]"
+            />
           </dl>
 
           <button
@@ -164,24 +168,6 @@ export function MortgagePage() {
           ),
         )
       : 0
-
-  const monthlyOptions = (() => {
-    const list: number[] = [...MONTHLY_OVERPAY_PRESETS]
-    if (monthlyOverpaymentPence > 0 && !list.includes(monthlyOverpaymentPence)) {
-      list.push(monthlyOverpaymentPence)
-      list.sort((a, b) => a - b)
-    }
-    return list
-  })()
-
-  const lumpOptions = (() => {
-    const list: number[] = [...LUMP_OVERPAY_PRESETS]
-    if (lumpSumOverpaymentPence > 0 && !list.includes(lumpSumOverpaymentPence)) {
-      list.push(lumpSumOverpaymentPence)
-      list.sort((a, b) => a - b)
-    }
-    return list
-  })()
 
   return (
     <div className="pb-6">
@@ -328,136 +314,49 @@ export function MortgagePage() {
             return (
               <div data-testid="mortgage-overpay-view">
                 <div className="py-4 border-b border-brand-divider">
-                  <div className="flex items-center justify-between mb-2">
-                    <h2 className="text-[0.6875rem] uppercase tracking-[0.08em] text-brand-muted font-semibold">
-                      Monthly Overpayment
-                    </h2>
-                    <span className="text-[0.8125rem] font-semibold text-brand-green tabular-nums">
-                      +{formatGBPFromPence(monthlyOverpaymentPence)}/mo
-                    </span>
-                  </div>
-
-                  <div
-                    className="flex flex-wrap gap-1.5"
-                    role="group"
-                    aria-label="Monthly overpayment"
-                  >
-                    {monthlyOptions.map((pence) => {
-                      const active = monthlyOverpaymentPence === pence
-                      const label =
-                        pence === 0
-                          ? '+£0'
-                          : pence % 100 === 0
-                            ? `+£${pence / 100}/mo`
-                            : `+${formatGBPFromPence(pence)}/mo`
-                      return (
-                        <button
-                          key={pence}
-                          type="button"
-                          aria-pressed={active}
-                          data-active={active}
-                          onClick={() => setMonthlyOverpaymentPence(pence)}
-                          className={
-                            'min-h-9 px-2.5 py-1.5 rounded-lg text-[0.75rem] font-semibold border transition-colors tabular-nums ' +
-                            (active
-                              ? 'bg-brand-green text-white border-brand-green'
-                              : 'bg-white text-brand-text border-brand-border-strong hover:bg-[#faf9f6]')
-                          }
-                        >
-                          {label}
-                        </button>
-                      )
-                    })}
-                  </div>
-
-                  <div className="mt-2.5 flex items-center gap-2">
-                    <label
-                      htmlFor="mortgage-monthly-input"
-                      className="text-[0.75rem] text-brand-muted"
-                    >
-                      Custom monthly (£):
-                    </label>
-                    <input
-                      id="mortgage-monthly-input"
-                      type="number"
-                      min="0"
-                      step="10"
-                      value={monthlyOverpaymentPence > 0 ? monthlyOverpaymentPence / 100 : ''}
-                      placeholder="0"
-                      onChange={(e) =>
-                        setMonthlyOverpaymentPence(parsePoundsInputToPence(e.target.value))
-                      }
-                      className="min-h-9 w-28 px-2.5 py-1 rounded-lg border border-brand-border-strong bg-white text-[0.8125rem] text-brand-text tabular-nums focus:border-brand-green"
-                    />
-                  </div>
+                  <AmountPresetPicker
+                    title="Monthly Overpayment"
+                    groupLabel="Monthly overpayment"
+                    presets={MONTHLY_OVERPAY_PRESETS}
+                    valuePence={monthlyOverpaymentPence}
+                    onChangePence={setMonthlyOverpaymentPence}
+                    formatPresetLabel={formatMonthlyPresetLabel}
+                    valueDisplay={`+${formatGBPFromPence(monthlyOverpaymentPence)}/mo`}
+                    customInput={{
+                      id: 'mortgage-monthly-input',
+                      label: 'Custom monthly (£):',
+                      step: 10,
+                    }}
+                  />
 
                   {/* Lump-Sum Overpayment */}
                   <div className="mt-4 pt-3 border-t border-brand-divider">
-                    <div className="flex items-center justify-between mb-2">
-                      <h2 className="text-[0.6875rem] uppercase tracking-[0.08em] text-brand-muted font-semibold">
-                        Single Lump-Sum Overpayment
-                      </h2>
-                      <span
-                        data-testid="mortgage-effective-lump"
-                        className="text-[0.8125rem] font-semibold text-brand-green tabular-nums"
-                      >
-                        {formatGBPFromPence(
-                          Math.min(lumpSumOverpaymentPence, mortgage.balance_pence),
-                        )}
-                        {lumpSumOverpaymentPence > mortgage.balance_pence
-                          ? ' (capped at balance)'
-                          : ''}
-                      </span>
-                    </div>
-
-                    <div
-                      className="flex flex-wrap gap-1.5"
-                      role="group"
-                      aria-label="Lump-sum overpayment"
-                    >
-                      {lumpOptions.map((pence) => {
-                        const active = lumpSumOverpaymentPence === pence
-                        const label = pence === 0 ? '£0' : formatGBPFromPence(pence)
-                        return (
-                          <button
-                            key={pence}
-                            type="button"
-                            aria-pressed={active}
-                            data-active={active}
-                            onClick={() => setLumpSumOverpaymentPence(pence)}
-                            className={
-                              'min-h-9 px-2.5 py-1.5 rounded-lg text-[0.75rem] font-semibold border transition-colors tabular-nums ' +
-                              (active
-                                ? 'bg-brand-green text-white border-brand-green'
-                                : 'bg-white text-brand-text border-brand-border-strong hover:bg-[#faf9f6]')
-                            }
-                          >
-                            {label}
-                          </button>
-                        )
-                      })}
-                    </div>
-
-                    <div className="mt-2.5 flex items-center gap-2">
-                      <label
-                        htmlFor="mortgage-lump-input"
-                        className="text-[0.75rem] text-brand-muted"
-                      >
-                        Custom lump sum (£):
-                      </label>
-                      <input
-                        id="mortgage-lump-input"
-                        type="number"
-                        min="0"
-                        step="100"
-                        value={lumpSumOverpaymentPence > 0 ? lumpSumOverpaymentPence / 100 : ''}
-                        placeholder="0"
-                        onChange={(e) =>
-                          setLumpSumOverpaymentPence(parsePoundsInputToPence(e.target.value))
-                        }
-                        className="min-h-9 w-28 px-2.5 py-1 rounded-lg border border-brand-border-strong bg-white text-[0.8125rem] text-brand-text tabular-nums focus:border-brand-green"
-                      />
-                    </div>
+                    <AmountPresetPicker
+                      title="Single Lump-Sum Overpayment"
+                      groupLabel="Lump-sum overpayment"
+                      presets={LUMP_OVERPAY_PRESETS}
+                      valuePence={lumpSumOverpaymentPence}
+                      onChangePence={setLumpSumOverpaymentPence}
+                      formatPresetLabel={(pence) =>
+                        pence === 0 ? '£0' : formatGBPFromPence(pence)
+                      }
+                      valueTestId="mortgage-effective-lump"
+                      valueDisplay={
+                        <>
+                          {formatGBPFromPence(
+                            Math.min(lumpSumOverpaymentPence, mortgage.balance_pence),
+                          )}
+                          {lumpSumOverpaymentPence > mortgage.balance_pence
+                            ? ' (capped at balance)'
+                            : ''}
+                        </>
+                      }
+                      customInput={{
+                        id: 'mortgage-lump-input',
+                        label: 'Custom lump sum (£):',
+                        step: 100,
+                      }}
+                    />
                   </div>
                 </div>
 
@@ -490,43 +389,31 @@ export function MortgagePage() {
 
                   {/* Amortisation Comparison Ledger */}
                   <dl className="mt-4 divide-y divide-brand-divider border-t border-b border-brand-divider tabular-nums">
-                    <div className="flex items-center justify-between py-2.5">
-                      <dt className="text-[0.8125rem] text-brand-muted">
-                        Total interest saved
-                      </dt>
-                      <dd className="text-[1rem] font-bold text-brand-green">
-                        {formatGBPFromPence(overpayResult.interest_saved_pence)}
-                      </dd>
-                    </div>
-                    <div className="flex items-center justify-between py-2.5">
-                      <dt className="text-[0.8125rem] text-brand-muted">
-                        Time shaved off term
-                      </dt>
-                      <dd className="text-[0.875rem] font-semibold text-brand-gold-text">
-                        {formatMonthsDuration(overpayResult.months_saved)}
-                      </dd>
-                    </div>
-                    <div className="flex items-center justify-between py-2.5">
-                      <dt className="text-[0.8125rem] text-brand-muted">
-                        Projected payoff term
-                      </dt>
-                      <dd className="text-[0.875rem] font-medium text-brand-text">
-                        {overpayResult.paid_off
+                    <StatRow
+                      label="Total interest saved"
+                      value={formatGBPFromPence(overpayResult.interest_saved_pence)}
+                      valueClassName="text-[1rem] font-bold text-brand-green"
+                    />
+                    <StatRow
+                      label="Time shaved off term"
+                      value={formatMonthsDuration(overpayResult.months_saved)}
+                      valueClassName="text-[0.875rem] font-semibold text-brand-gold-text"
+                    />
+                    <StatRow
+                      label="Projected payoff term"
+                      value={
+                        overpayResult.paid_off
                           ? formatMonthsDuration(overpayResult.projected_months)
-                          : 'Over 50 years'}
-                      </dd>
-                    </div>
-                    <div className="flex items-center justify-between py-2.5">
-                      <dt className="text-[0.8125rem] text-brand-muted">
-                        New monthly payment
-                      </dt>
-                      <dd className="text-[0.875rem] font-semibold text-brand-text">
-                        {formatGBPFromPence(
-                          mortgage.next_payment.amount_pence + monthlyOverpaymentPence,
-                        )}
-                        /mo
-                      </dd>
-                    </div>
+                          : 'Over 50 years'
+                      }
+                      valueClassName="text-[0.875rem] font-medium text-brand-text"
+                    />
+                    <StatRow
+                      label="New monthly payment"
+                      value={`${formatGBPFromPence(
+                        mortgage.next_payment.amount_pence + monthlyOverpaymentPence,
+                      )}/mo`}
+                    />
                   </dl>
                 </div>
 
@@ -540,9 +427,9 @@ export function MortgagePage() {
           return (
             <div data-testid="mortgage-rates-view">
               <div className="py-4 border-b border-brand-divider tabular-nums">
-                <h2 className="text-[0.6875rem] uppercase tracking-[0.08em] text-brand-muted font-medium">
+                <SectionLabel weight="medium">
                   Current Deal (Ends {formatIsoDayMonthYear(mortgage.fixed_until)})
-                </h2>
+                </SectionLabel>
                 <div className="flex items-baseline justify-between mt-1">
                   <span className="text-[1.25rem] font-bold text-brand-text">
                     {formatBps(mortgage.interest_rate_bps)} {mortgage.rate_type}

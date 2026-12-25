@@ -12,15 +12,12 @@ const TONE_STYLES: Record<IconTone, { background: string; color: string }> = {
 interface Props extends Omit<HTMLAttributes<HTMLDivElement>, 'children'> {
   icon: ComponentType<LucideProps>
   tone: IconTone
-  size?: number
-  iconSize?: number
 }
 
 export function IconBadge({
   icon: Icon,
   tone,
-  size = 40,
-  iconSize = 18,
+  className,
   style,
   ...rest
 }: Props) {
@@ -28,16 +25,14 @@ export function IconBadge({
   return (
     <div
       {...rest}
-      className={`rounded-full flex items-center justify-center shrink-0 ${rest.className ?? ''}`}
+      className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${className ?? ''}`}
       style={{
-        width: size,
-        height: size,
         backgroundColor: tones.background,
         color: tones.color,
         ...style,
       }}
     >
-      <Icon size={iconSize} strokeWidth={1.75} aria-hidden="true" />
+      <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
     </div>
   )
 }

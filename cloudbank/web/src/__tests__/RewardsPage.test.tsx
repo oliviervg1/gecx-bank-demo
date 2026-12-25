@@ -9,6 +9,7 @@ import {
   useBankingViewState,
 } from '../agent/BankingViewStateProvider'
 import type { RewardsCatalog, RewardsDayKey, RewardsMerchant } from '../data/rewardsCatalog'
+import { makeStubAgent } from './testHelpers'
 
 const origFetch = globalThis.fetch
 
@@ -128,33 +129,6 @@ let viewCtx: ReturnType<typeof useBankingViewState> | null = null
 function StateHandle() {
   viewCtx = useBankingViewState()
   return null
-}
-
-function makeStubAgent(overrides: Partial<AgentContextValue> = {}): AgentContextValue {
-  return {
-    phase: 'ready',
-    sessionId: 'sess-stub',
-    micDenied: false,
-    authExpired: false,
-    pushToTalk: true,
-    activeAgentName: 'root_agent',
-    turns: [],
-    latestUiState: null,
-    errorMessage: null,
-    location: { kind: 'unchanged' },
-    locationRequestPending: false,
-    locationError: null,
-    requestBrowserLocation: vi.fn(),
-    clearBrowserLocation: vi.fn(),
-    beginTalking: vi.fn(async () => {}),
-    endTalking: vi.fn(),
-    stopMic: vi.fn(),
-    submitText: vi.fn(),
-    reconnect: vi.fn(),
-    reloadPage: vi.fn(),
-    disconnect: vi.fn(),
-    ...overrides,
-  }
 }
 
 function renderRewards(
@@ -821,6 +795,23 @@ describe('RewardsPage', () => {
       .getAllByTestId('rewards-itinerary-stop-role')
       .map((el) => el.textContent?.trim())
     expect(liveRoles).toEqual(['Lunch', 'Afternoon', 'Dinner'])
+    await act(async () => {
+      await Promise.resolve()
+    })
+  })
+
+  it('disables the manual Walking Itinerary CTA while a concierge message is already queued during connecting', async () => {
+    const submitSpy = vi.fn()
+    renderRewards({ phase: 'connecting', textQueued: true, submitText: submitSpy })
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+
+    const callsBeforeTab = fetchMock.mock.calls.length
+    fireEvent.click(screen.getByRole('tab', { name: 'Walking Itinerary' }))
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(callsBeforeTab))
+    const ctaBtn = screen.getByTestId('build-live-itinerary-cta')
+    expect(ctaBtn).toBeDisabled()
+    fireEvent.click(ctaBtn)
+    expect(submitSpy).not.toHaveBeenCalled()
     await act(async () => {
       await Promise.resolve()
     })
