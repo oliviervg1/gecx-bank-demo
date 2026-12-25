@@ -1,6 +1,6 @@
 # Cloudbank IAP External Identities Sign-In UI (`cloudbank/auth_ui`)
 
-Standalone static authentication page built with React, TypeScript, Vite, the modular `firebase` SDK (`firebase/app` + `firebase/auth`), and `gcip-iap` v2 (`2.0.1`) for hosting on an isolated, publicly accessible Firebase Hosting site used by [Cloud Run Direct IAP External Identities](https://docs.cloud.google.com/iap/docs/authenticate-users-external-identities). See the [Developer & CI/CD Guide](../../docs/guides/developer_workflow_and_cicd_guide.md) for the full tenant setup, cutover, and teardown workflow.
+Standalone static authentication page built with React, TypeScript, Vite, the modular `firebase` SDK (`firebase/app` + `firebase/auth`), and `gcip-iap` v2 (`2.0.1`) for hosting on an isolated, publicly accessible Firebase Hosting site used by [Cloud Run Direct IAP External Identities](https://docs.cloud.google.com/iap/docs/authenticate-users-external-identities). See the [Cloud Run Direct IAP Deployment & GCIP Operator Guide](../../docs/guides/cloud_run_iap_deployment_guide.md) for the full tenant setup, cutover, and teardown workflow.
 
 This sign-in page is intentionally **publicly accessible** on its own secondary Firebase Hosting site (unauthenticated browsers are redirected here by IAP to sign in before IAP sets the session cookie on the protected Cloud Run origin). It is excluded from the Cloud Run container build context (`cloudbank/.dockerignore` and `cloudbank/.gcloudignore`) so the authentication page remains decoupled from the banking SPA.
 

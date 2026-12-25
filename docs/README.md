@@ -11,7 +11,7 @@ docs/
 │   ├── banking_flows.md                             # Multi-product journey requirements and colour-coded flowcharts
 │   ├── end_to_end_walkthrough.md                    # Turn-by-turn tables across Chloe, Sarah, and Tom journeys
 │   ├── tool_first_architecture_guide.md             # Why Python controllers own state, integer math, and silent routing
-│   └── bidi_ui_sync_and_session_runtime.md          # 2-Tier ui_view_state sync, AudioWorklet, sessionMachine, WCAG AA UI
+│   └── bidi_ui_sync_and_session_runtime.md          # Primary + fallback ui_view_state sync, AudioWorklet, sessionMachine, WCAG AA UI
 ├── tools/
 │   ├── README.md                                    # Controller progression diagram and symbol specification index
 │   ├── route_banking_intent.md                      # Root concierge classifier, navigation, and 2-strike unclear spec
@@ -21,7 +21,8 @@ docs/
 │   └── assist_rewards.md                            # Local rewards, Google Maps MCP orchestration, and pilot swap runbook
 └── guides/
     ├── gecx_for_beginners.md                        # 5-minute everyday-analogy introduction (zero unexplained jargon)
-    ├── developer_workflow_and_cicd_guide.md         # Makefile setup, verification gates, manage_app.py, push.sh, and CI
+    ├── developer_workflow_and_cicd_guide.md         # Makefile setup, verification gates, manage_app.py, push.sh, evals, and CI
+    ├── cloud_run_iap_deployment_guide.md            # Single-origin Cloud Run Direct IAP (IAM & GCIP) deployment, revocation, and rollback
     └── qa_tester_guide.md                           # Business-language QA test script across all 4 customer profiles
 ```
 
@@ -35,9 +36,10 @@ docs/
 ### 2. Software & Agent Engineers
 1. [Cloudbank Engineering Blueprint](../cloudbank/README.md): Topology, callback execution order, `context.state` table, and cross-runtime schemas.
 2. [Tool-First Architecture Guide](architecture/tool_first_architecture_guide.md): Silent `target_agent` transfers, server-owned `customer_snapshot`, integer `half_up` math, and detached allowlisted `search_help`.
-3. [Bidi UI Sync & Session Runtime](architecture/bidi_ui_sync_and_session_runtime.md): Two-tier `ui_view_state` delivery (`BankingViewStateProvider`), bundled TypeScript `AudioWorklet`, mode-aware `sessionMachine.ts`, WCAG 2.1 AA `ConciergePanel`, and `locations/eu` live verification results.
+3. [Bidi UI Sync & Session Runtime](architecture/bidi_ui_sync_and_session_runtime.md): Primary + fallback `ui_view_state` delivery (`BankingViewStateProvider`), bundled TypeScript `AudioWorklet`, mode-aware `sessionMachine.ts`, WCAG 2.1 AA `ConciergePanel`, and `locations/eu` live runtime notes.
 4. [Python Controller Specifications](tools/README.md): Deep-dive flowcharts, parameter schemas, and function-symbol references for every tool.
-5. [Developer Workflow & CI/CD Guide](guides/developer_workflow_and_cicd_guide.md): Running `make check`, `make e2e`, and `make audit`, `sync_shared.py`, `manage_app.py`, `./push.sh --yes`, Cloud Run Direct IAP (`deploy_cloud_run.py` in `iam` or `gcip` mode with `manage_gcip_users.py` and `cloudbank/auth_ui`), and SHA-pinned GitHub Actions.
+5. [Developer Workflow & CI/CD Guide](guides/developer_workflow_and_cicd_guide.md): Running `make check`, `make e2e`, and `make audit`, `sync_shared.py`, `manage_app.py`, `./push.sh --yes`, evaluation runners, and SHA-pinned GitHub Actions.
+6. [Cloud Run Direct IAP Deployment & GCIP Operator Guide](guides/cloud_run_iap_deployment_guide.md): Single-origin Cloud Run Direct IAP deployment (`deploy_cloud_run.py` in `iam` or `gcip` mode, `deploy_gcip_iap.py`, `manage_gcip_users.py`, `cloudbank/auth_ui`), revocation, and rollback.
 
 ### 3. Conversation Designers
 1. [Retail Banking Flows](architecture/banking_flows.md): Review the conversational steps, confirmation prompts, and safeguarding signposts.

@@ -24,7 +24,7 @@ CFG_LINES="$(python3 "${SCRIPT_DIR}/scripts/gecx_workspace.py" --config "${SCRIP
   IFS= read -r APP_ID
   IFS= read -r CFG_APP_NAME
   IFS= read -r MAPS_SA
-  IFS= read -r _END_SENTINEL
+  IFS= read -r _
 } <<< "${CFG_LINES}"
 
 if [ -z "$PROJECT" ] || [ "$PROJECT" = "null" ] || [[ "$PROJECT" == \<*\> ]] || \
@@ -152,16 +152,6 @@ if [ "$IS_PROD_TARGET" = "true" ]; then
   fi
 fi
 
-PUSH_EXTRA_ARGS=()
-SYNC_EXTRA_ARGS=(--yes)
-if [ "$ASSUME_YES" = "true" ]; then
-  PUSH_EXTRA_ARGS+=(--yes)
-fi
-if [ "$FORCE_ACTIVE_RUNS" = "true" ]; then
-  PUSH_EXTRA_ARGS+=(--force-active-runs)
-  SYNC_EXTRA_ARGS+=(--force-active-runs)
-fi
-
 TOTAL_STEPS=7
 if [ "$CREATE_VERSION" = "true" ]; then
   TOTAL_STEPS=8
@@ -185,10 +175,21 @@ echo "==> [5/${TOTAL_STEPS}] Running offline Python agent test suite..."
 uv run --locked pytest -v
 
 echo "==> [6/${TOTAL_STEPS}] Performing OVERWRITE import & tool declaration check (${TARGET_RESOURCE})..."
-uv run --locked python scripts/manage_app.py --config "${CONFIG_FILE}" push "${TARGET_RESOURCE}" ${PUSH_EXTRA_ARGS[@]+"${PUSH_EXTRA_ARGS[@]}"}
+PUSH_CMD=(uv run --locked python scripts/manage_app.py --config "${CONFIG_FILE}" push "${TARGET_RESOURCE}")
+if [ "$ASSUME_YES" = "true" ]; then
+  PUSH_CMD+=(--yes)
+fi
+if [ "$FORCE_ACTIVE_RUNS" = "true" ]; then
+  PUSH_CMD+=(--force-active-runs)
+fi
+"${PUSH_CMD[@]}"
 
 echo "==> [7/${TOTAL_STEPS}] Syncing multi-segment NAIVE golden evaluations to '${TARGET_RESOURCE}'..."
-if ! uv run --locked python scripts/run_golden_evals.py --config "${CONFIG_FILE}" sync "${TARGET_RESOURCE}" ${SYNC_EXTRA_ARGS[@]+"${SYNC_EXTRA_ARGS[@]}"}; then
+SYNC_CMD=(uv run --locked python scripts/run_golden_evals.py --config "${CONFIG_FILE}" sync "${TARGET_RESOURCE}" --yes)
+if [ "$FORCE_ACTIVE_RUNS" = "true" ]; then
+  SYNC_CMD+=(--force-active-runs)
+fi
+if ! "${SYNC_CMD[@]}"; then
   echo "error: golden evaluation sync failed after OVERWRITE import; skipping version snapshot. Recover with:" >&2
   echo "  uv run --locked python scripts/run_golden_evals.py --config ${CONFIG_FILE} sync ${TARGET_RESOURCE} --yes" >&2
   exit 1
