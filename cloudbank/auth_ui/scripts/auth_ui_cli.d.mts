@@ -66,3 +66,4 @@ export function buildDeployManifest(validated: ValidatedAuthUiBuildEnv): DeployB
 export function buildContentSecurityPolicy(options: CspOptions): string
 export function renderHostingConfig(options: RenderHostingConfigOptions): RenderedFirebaseConfig
 export function verifyDeployDistManifest(distDir: string, validated: ValidatedAuthUiBuildEnv): void
+export function writePrivateFile(filePath: string, content: string): void

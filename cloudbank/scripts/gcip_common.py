@@ -32,7 +32,7 @@ import secrets
 import stat
 import subprocess
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TextIO
 from urllib.parse import parse_qs, quote, urlparse
@@ -375,8 +375,14 @@ def validate_login_page_uri(uri: str) -> str:
     return candidate
 
 
-def parse_domain_csv(raw: str, label: str = "domains") -> list[str]:
-    """Parse a non-empty comma-separated list of bare DNS domains, failing on empty segments."""
+def _parse_csv(
+    raw: str,
+    *,
+    label: str,
+    validate_item: Callable[[str], str],
+    empty_entry_error: str | None = None,
+) -> list[str]:
+    """Parse a non-empty comma-separated list, deduplicating while preserving order."""
     if "\r" in raw or "\n" in raw:
         raise GcipCliError(f"{label} must not contain control characters")
     if not raw.strip():
@@ -384,54 +390,59 @@ def parse_domain_csv(raw: str, label: str = "domains") -> list[str]:
     parsed: list[str] = []
     seen: set[str] = set()
     for part in raw.split(","):
-        candidate = part.strip().lower()
-        if not candidate or not is_valid_domain(candidate):
-            raise GcipCliError(f"Invalid domain entry in {label}")
-        if candidate not in seen:
-            seen.add(candidate)
-            parsed.append(candidate)
+        trimmed = part.strip()
+        if not trimmed:
+            raise GcipCliError(empty_entry_error or f"Empty entry in {label}")
+        item = validate_item(trimmed)
+        if item not in seen:
+            seen.add(item)
+            parsed.append(item)
     return parsed
+
+
+def parse_domain_csv(raw: str, label: str = "domains") -> list[str]:
+    """Parse a non-empty comma-separated list of bare DNS domains, failing on empty segments."""
+    invalid_msg = f"Invalid domain entry in {label}"
+
+    def _validate_domain(entry: str) -> str:
+        candidate = entry.lower()
+        if not is_valid_domain(candidate):
+            raise GcipCliError(invalid_msg)
+        return candidate
+
+    return _parse_csv(
+        raw,
+        label=label,
+        validate_item=_validate_domain,
+        empty_entry_error=invalid_msg,
+    )
 
 
 def parse_host_csv(raw: str, label: str = "--authorized-domains") -> list[str]:
     """Parse a non-empty comma-separated list of non-loopback hostnames."""
-    if "\r" in raw or "\n" in raw:
-        raise GcipCliError(f"{label} must not contain control characters")
-    if not raw.strip():
-        raise GcipCliError(f"{label} must not be empty")
-    hosts: list[str] = []
-    seen: set[str] = set()
-    for part in raw.split(","):
-        trimmed = part.strip()
-        if not trimmed:
-            raise GcipCliError(f"Empty entry in {label}")
-        host = validate_bare_host(trimmed)
-        if host not in seen:
-            seen.add(host)
-            hosts.append(host)
-    return hosts
+    return _parse_csv(raw, label=label, validate_item=validate_bare_host)
 
 
 def parse_provider_csv(raw: str | None) -> list[str]:
     """Parse allowed GCIP providers; ``None`` defaults to all, explicit empty fails closed."""
     if raw is None:
         return list(DEFAULT_GCIP_PROVIDERS)
-    if "\r" in raw or "\n" in raw:
-        raise GcipCliError("Allowed providers must not contain control characters")
-    if not raw.strip():
-        raise GcipCliError("Allowed providers must not be empty")
-    parsed: list[str] = []
-    seen: set[str] = set()
-    for part in raw.split(","):
-        candidate = part.strip().lower()
-        if not candidate or candidate not in ALLOWED_GCIP_PROVIDERS:
-            raise GcipCliError(
-                "Invalid GCIP provider; expected non-empty comma-separated subset of password,google.com"
-            )
-        if candidate not in seen:
-            seen.add(candidate)
-            parsed.append(candidate)
-    return parsed
+    invalid_msg = (
+        "Invalid GCIP provider; expected non-empty comma-separated subset of password,google.com"
+    )
+
+    def _validate_provider(entry: str) -> str:
+        candidate = entry.lower()
+        if candidate not in ALLOWED_GCIP_PROVIDERS:
+            raise GcipCliError(invalid_msg)
+        return candidate
+
+    return _parse_csv(
+        raw,
+        label="Allowed providers",
+        validate_item=_validate_provider,
+        empty_entry_error=invalid_msg,
+    )
 
 
 def _check_not_in_build_context(
@@ -461,24 +472,13 @@ def _open_nofollow_flags(base_flags: int) -> int:
         return base_flags
 
 
-def _posix_open_flag(name: str) -> int:
-    """Resolve a known POSIX ``os`` open flag."""
-    if name == "O_NOFOLLOW":
-        return os.O_NOFOLLOW
-    if name == "O_NONBLOCK":
-        return os.O_NONBLOCK
-    raise AttributeError(name)
-
-
 def _open_private_read_flags() -> int:
     """Build non-blocking, non-following read flags so FIFOs and symlinks fail closed."""
-    flags = os.O_RDONLY
-    for flag_name in ("O_NOFOLLOW", "O_NONBLOCK"):
-        try:
-            flags |= _posix_open_flag(flag_name)
-        except AttributeError:
-            pass
-    return flags
+    flags = _open_nofollow_flags(os.O_RDONLY)
+    try:
+        return flags | os.O_NONBLOCK
+    except AttributeError:
+        return flags
 
 
 def read_private_file(
@@ -656,6 +656,81 @@ def read_emails(
     return parse_email_lines(raw_text, allow_multiple=allow_multiple, label=label)
 
 
+def _normalize_validated_list(
+    entries: Sequence[str],
+    *,
+    validator: Callable[[str], bool],
+    error_message: str,
+) -> list[str]:
+    """Trim, lowercase, validate, and deduplicate a list of policy entries."""
+    normalized: list[str] = []
+    for raw in entries:
+        cleaned = raw.strip().lower()
+        if not validator(cleaned):
+            raise GcipCliError(error_message)
+        if cleaned not in normalized:
+            normalized.append(cleaned)
+    return normalized
+
+
+def validate_gcip_policy(
+    *,
+    project_id: str,
+    tenant_id: str | None,
+    login_page_uri: str,
+    allowed_emails: Sequence[str] = (),
+    denied_emails: Sequence[str] = (),
+    allowed_domains: Sequence[str] = (),
+    allowed_providers: Sequence[str] | str | None = None,
+    require_tenant_id: bool = True,
+) -> dict[str, Any]:
+    """Validate and normalize an in-memory or file-loaded GCIP Cloud Run deploy policy."""
+    validated_project = validate_project_id(project_id)
+    validated_tenant = ""
+    if tenant_id:
+        validated_tenant = validate_tenant_id(tenant_id)
+    elif require_tenant_id:
+        raise GcipCliError("Invalid Identity Platform tenant ID: ''")
+    validated_uri = validate_login_page_uri(login_page_uri)
+
+    norm_allowed = _normalize_validated_list(
+        allowed_emails,
+        validator=is_valid_email,
+        error_message="Invalid email entry in GCIP allowed_emails",
+    )
+    norm_denied = _normalize_validated_list(
+        denied_emails,
+        validator=is_valid_email,
+        error_message="Invalid email entry in GCIP denied_emails",
+    )
+    norm_domains = _normalize_validated_list(
+        allowed_domains,
+        validator=is_valid_domain,
+        error_message="Invalid domain entry in GCIP allowed_domains",
+    )
+
+    if not norm_allowed and not norm_domains:
+        raise GcipCliError(
+            "--iap-auth-mode=gcip requires at least one entry via "
+            "--iap-allowed-emails-file or --iap-allowed-domains"
+        )
+
+    if allowed_providers is None or isinstance(allowed_providers, str):
+        norm_providers = parse_provider_csv(allowed_providers)
+    else:
+        norm_providers = parse_provider_csv(",".join(allowed_providers))
+
+    return {
+        "gcip_project_id": validated_project,
+        "gcip_tenant_id": validated_tenant,
+        "gcip_login_page_uri": validated_uri,
+        "allowed_emails": norm_allowed,
+        "allowed_domains": norm_domains,
+        "denied_emails": norm_denied,
+        "allowed_providers": norm_providers,
+    }
+
+
 def prepare_gcip_policy(
     *,
     project_id: str,
@@ -669,9 +744,10 @@ def prepare_gcip_policy(
     stdin_stream: TextIO | None = None,
 ) -> dict[str, Any]:
     """Validate all GCIP Cloud Run deploy policy inputs using one shared validator."""
-    validated_project = validate_project_id(project_id)
-    validated_tenant = validate_tenant_id(tenant_id)
-    validated_uri = validate_login_page_uri(login_page_uri)
+    # Validate project, tenant, and URI up front before reading private files.
+    validate_project_id(project_id)
+    validate_tenant_id(tenant_id)
+    validate_login_page_uri(login_page_uri)
 
     if allowed_emails_file == "-" and denied_emails_file == "-":
         raise GcipCliError(
@@ -704,23 +780,16 @@ def prepare_gcip_policy(
     if allowed_domains_raw is not None:
         allowed_domains = parse_domain_csv(allowed_domains_raw, "--iap-allowed-domains")
 
-    if not allowed_emails and not allowed_domains:
-        raise GcipCliError(
-            "--iap-auth-mode=gcip requires at least one entry via "
-            "--iap-allowed-emails-file or --iap-allowed-domains"
-        )
-
-    allowed_providers = parse_provider_csv(allowed_providers_raw)
-
-    return {
-        "gcip_project_id": validated_project,
-        "gcip_tenant_id": validated_tenant,
-        "gcip_login_page_uri": validated_uri,
-        "allowed_emails": allowed_emails,
-        "allowed_domains": allowed_domains,
-        "denied_emails": denied_emails,
-        "allowed_providers": allowed_providers,
-    }
+    return validate_gcip_policy(
+        project_id=project_id,
+        tenant_id=tenant_id,
+        login_page_uri=login_page_uri,
+        allowed_emails=allowed_emails,
+        denied_emails=denied_emails,
+        allowed_domains=allowed_domains,
+        allowed_providers=allowed_providers_raw,
+        require_tenant_id=True,
+    )
 
 
 def render_cloud_run_env_yaml(

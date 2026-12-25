@@ -33,17 +33,21 @@ import logging
 import sys
 from collections import Counter
 from pathlib import Path
-from typing import Any, TypeGuard
+from typing import Any
 
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gecx_workspace import (  # noqa: E402
     DEFAULT_CATALOG_MODE,
+    SAMPLE_DEMO_ONLY_TAG,
     add_config_argument,
+    has_sample_demo_only_tag,
+    is_positive_int,
     load_canonical_personas,
     load_declared_variables,
     load_workspace,
+    positive_int_arg,
     resolve_catalog_mode,
 )
 from manage_app import resolve_app_resource  # noqa: E402
@@ -51,7 +55,6 @@ from manage_app import resolve_app_resource  # noqa: E402
 DEFAULT_TOOL_CALL_BEHAVIOUR = "FAKE"
 TOOL_CALL_BEHAVIOURS = ("FAKE", "REAL")
 MODALITIES = ("text", "audio")
-_SAMPLE_DEMO_ONLY_TAG = "sample_demo_only"
 _PROTECTED_SESSION_VARS = frozenset({"persona_id", "first_name", "customer_snapshot"})
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -69,16 +72,6 @@ def active_catalog_mode(
         app_dir=app_dir,
         workspace_root=workspace_root,
         evals_dir=simulations_dir,
-    )
-
-
-def _is_positive_int(value: Any) -> TypeGuard[int]:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
-
-
-def _has_sample_demo_only_tag(tags: Any) -> bool:
-    return isinstance(tags, list) and any(
-        isinstance(t, str) and t.strip() == _SAMPLE_DEMO_ONLY_TAG for t in tags
     )
 
 
@@ -112,7 +105,7 @@ def _validate_and_hydrate_entry(
         raise ValueError(
             f"{source_name} ({name}): 'tags' must be a non-empty list of non-empty strings."
         )
-    if not _is_positive_int(entry.get("max_turns")):
+    if not is_positive_int(entry.get("max_turns")):
         raise ValueError(
             f"{source_name} ({name}): 'max_turns' must be a positive integer."
         )
@@ -165,7 +158,7 @@ def _validate_and_hydrate_entry(
                 raise ValueError(
                     f"{source_name} ({name}) step #{step_idx}: '{field_name}' must be a non-blank string."
                 )
-        if "max_turns" in step and not _is_positive_int(step["max_turns"]):
+        if "max_turns" in step and not is_positive_int(step["max_turns"]):
             raise ValueError(
                 f"{source_name} ({name}) step #{step_idx}: optional 'max_turns' must be a positive integer."
             )
@@ -245,7 +238,7 @@ def preflight_simulations(
             hydrated = _validate_and_hydrate_entry(
                 entry, idx, sf.name, seen_names, declared_vars, personas
             )
-            if skip_sample_demo and _has_sample_demo_only_tag(hydrated.get("tags")):
+            if skip_sample_demo and has_sample_demo_only_tag(hydrated.get("tags")):
                 skipped_count += 1
                 continue
             active_cases.append(hydrated)
@@ -256,7 +249,7 @@ def preflight_simulations(
         )
 
     skipped_note = (
-        f" (skipped {skipped_count} {_SAMPLE_DEMO_ONLY_TAG} scenario(s) for catalog_mode={mode})"
+        f" (skipped {skipped_count} {SAMPLE_DEMO_ONLY_TAG} scenario(s) for catalog_mode={mode})"
         if skipped_count
         else ""
     )
@@ -353,7 +346,7 @@ def validate_simulation_results(
             continue
         name = str(row.get("name") or "")
         run_num = row.get("run")
-        if not _is_positive_int(run_num):
+        if not is_positive_int(run_num):
             errors.append(f"Result row #{idx} for {name!r} has invalid run index {run_num!r}.")
             continue
         key = (name, int(run_num))
@@ -445,9 +438,9 @@ def run_live_simulations(
     """Preflight, filter, hydrate personas, and execute client-side simulations (never calling push_to_platform)."""
     if behaviour not in TOOL_CALL_BEHAVIOURS:
         raise ValueError(f"behaviour must be one of {TOOL_CALL_BEHAVIOURS}, got {behaviour!r}.")
-    if not _is_positive_int(runs):
+    if not is_positive_int(runs):
         raise ValueError(f"runs must be >= 1, got {runs!r}.")
-    if not _is_positive_int(parallel):
+    if not is_positive_int(parallel):
         raise ValueError(f"parallel must be >= 1, got {parallel!r}.")
     if modality not in MODALITIES:
         raise ValueError(f"modality must be one of {MODALITIES}, got {modality!r}.")
@@ -496,13 +489,6 @@ def run_live_simulations(
     return True, [], raw_results
 
 
-def _positive_int(value: str) -> int:
-    number = int(value)
-    if number < 1:
-        raise argparse.ArgumentTypeError(f"must be >= 1, got {value}")
-    return number
-
-
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI parser for client-side simulation preflight and execution."""
     parser = argparse.ArgumentParser(
@@ -538,8 +524,8 @@ def build_parser() -> argparse.ArgumentParser:
         choices=TOOL_CALL_BEHAVIOURS,
         default=DEFAULT_TOOL_CALL_BEHAVIOUR,
     )
-    p_run.add_argument("--runs", type=_positive_int, default=1)
-    p_run.add_argument("--parallel", type=_positive_int, default=1)
+    p_run.add_argument("--runs", type=positive_int_arg, default=1)
+    p_run.add_argument("--parallel", type=positive_int_arg, default=1)
     p_run.add_argument("--modality", choices=MODALITIES, default="text")
     p_run.add_argument("--tag", action="append", dest="tags", default=None)
     p_run.add_argument("--exclude-tag", action="append", dest="exclude_tags", default=None)

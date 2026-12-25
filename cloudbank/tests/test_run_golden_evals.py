@@ -928,7 +928,7 @@ def test_evaluate_prefix_honest_reporting_counts_and_cleanup(
     monkeypatch.setattr(
         run_golden_evals,
         "resolve_evaluations_by_prefix",
-        lambda _app, _p: [ev_a],
+        lambda _app, _p, **_kw: [ev_a],
     )
     attempts = {"count": 0}
 
@@ -1197,3 +1197,137 @@ def test_active_catalog_mode_follows_configured_app_workspace_and_fails_closed(
     (pilot_ws / "shared" / "rewards_merchants.json").unlink()
     with pytest.raises(ValueError, match="missing rewards catalogue"):
         run_golden_evals.active_catalog_mode(goldens_dir=GOLDENS_DIR, app_dir=pilot_app)
+
+
+def test_run_target_selection_scan_counts_and_pilot_fail_closed_guards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify 0 YAML reads when unfiltered, 1 scan in pilot mode without preflight, and fail-closed empty/malformed/duplicate guards."""
+    ws_root = tmp_path / "ws"
+    goldens_dir = ws_root / "evals" / "goldens"
+    shared_dir = ws_root / "shared"
+    app_dir = ws_root / "cxas_app" / "Cloudbank"
+    goldens_dir.mkdir(parents=True)
+    shared_dir.mkdir(parents=True)
+    app_dir.mkdir(parents=True)
+
+    merchants_path = shared_dir / "rewards_merchants.json"
+    merchants_path.write_text(json.dumps({"catalog_mode": "partner_pilot"}), encoding="utf-8")
+
+    journeys_yaml = goldens_dir / "journeys.yaml"
+    journeys_yaml.write_text(
+        "conversations:\n"
+        "  - conversation: core_balance\n"
+        "    tags: [core]\n"
+        "    turns: [{user: hi, agent: hello}]\n"
+        "  - conversation: rewards_manchester_demo\n"
+        "    tags: [rewards, sample_demo_only]\n"
+        "    turns: [{user: rewards, agent: ok}]\n",
+        encoding="utf-8",
+    )
+    cfg_path = ws_root / "gecx-config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "gcp_project_id": "demo-proj",
+                "location": "eu",
+                "app_name": "Cloudbank",
+                "deployed_app_id": "app-1",
+                "app_dir": "cxas_app/",
+                "goldens_dir": "evals/goldens",
+                "golden_prefixes": ["core_", "rewards_"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    yaml_reads = 0
+    orig_read_text = Path.read_text
+
+    def _counting_read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        nonlocal yaml_reads
+        if self.suffix == ".yaml":
+            yaml_reads += 1
+        return orig_read_text(self, *args, **kwargs)
+
+    live_calls: list[tuple[list[str], set[str] | None]] = []
+
+    def _fake_live_run(
+        _app_res: str,
+        prefixes: list[str],
+        **_kw: Any,
+    ) -> None:
+        live_calls.append((list(prefixes), _kw.get("excluded_names")))
+
+    def _boom_preflight(*_a: Any, **_kw: Any) -> Any:
+        raise AssertionError("live run target selection must not invoke preflight_goldens")
+
+    monkeypatch.setattr(Path, "read_text", _counting_read_text)
+    monkeypatch.setattr(run_golden_evals, "run_live_evaluations", _fake_live_run)
+    monkeypatch.setattr(run_golden_evals, "preflight_goldens", _boom_preflight)
+
+    # 1. Pilot mode scans fixture YAML exactly once and filters sample_demo_only prefixes.
+    run_golden_evals.main(["--config", str(cfg_path), "run", "prod"])
+    assert yaml_reads == 1
+    assert live_calls == [(["core_"], {"rewards_manchester_demo"})]
+
+    # 2. --include-sample-demo and sample_demo mode read zero YAMLs even with an unfinished/broken YAML present.
+    live_calls.clear()
+    yaml_reads = 0
+    broken_yaml = goldens_dir / "wip.yaml"
+    broken_yaml.write_text("::: not valid yaml :::\n", encoding="utf-8")
+
+    run_golden_evals.main(["--config", str(cfg_path), "run", "prod", "--include-sample-demo"])
+    assert yaml_reads == 0
+    assert live_calls == [(["core_", "rewards_"], None)]
+
+    live_calls.clear()
+    merchants_path.write_text(json.dumps({"catalog_mode": "sample_demo"}), encoding="utf-8")
+    run_golden_evals.main(["--config", str(cfg_path), "run", "prod"])
+    assert yaml_reads == 0
+    assert live_calls == [(["core_", "rewards_"], None)]
+
+    # 3. Pilot mode fails closed on malformed YAML, duplicate names, and all-excluded suites (zero live calls).
+    live_calls.clear()
+    merchants_path.write_text(json.dumps({"catalog_mode": "partner_pilot"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="invalid YAML syntax"):
+        run_golden_evals.main(["--config", str(cfg_path), "run", "prod"])
+    assert live_calls == []
+    broken_yaml.unlink()
+
+    journeys_yaml.write_text(
+        "conversations:\n"
+        "  - conversation: dup_conv\n"
+        "    tags: [core]\n"
+        "  - conversation: dup_conv\n"
+        "    tags: [sample_demo_only]\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="duplicate golden display name"):
+        run_golden_evals.main(["--config", str(cfg_path), "run", "prod"])
+    assert live_calls == []
+
+    # All local goldens excluded -> refuse to fall back to [""] or call live runner.
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "gcp_project_id": "demo-proj",
+                "location": "eu",
+                "app_name": "Cloudbank",
+                "deployed_app_id": "app-1",
+                "app_dir": "cxas_app/",
+                "goldens_dir": "evals/goldens",
+            }
+        ),
+        encoding="utf-8",
+    )
+    journeys_yaml.write_text(
+        "conversations:\n"
+        "  - conversation: rewards_only_demo\n"
+        "    tags: [rewards, sample_demo_only]\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="No active golden evaluations remained"):
+        run_golden_evals.main(["--config", str(cfg_path), "run", "prod"])
+    assert live_calls == []

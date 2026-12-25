@@ -39,12 +39,15 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gecx_workspace import (  # noqa: E402
     DEFAULT_CATALOG_MODE,
+    SAMPLE_DEMO_ONLY_TAG,
     Workspace,
     add_config_argument,
     confirm_action,
+    has_sample_demo_only_tag,
     load_canonical_personas,
     load_declared_variables,
     load_workspace,
+    positive_int_arg,
     resolve_catalog_mode,
 )
 from manage_app import (  # noqa: E402
@@ -64,7 +67,6 @@ logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger(__name__)
 
 _SYSTEM_TOOL_ACTIONS = frozenset({"end_session"})
-_SAMPLE_DEMO_ONLY_TAG = "sample_demo_only"
 _PROTECTED_SESSION_VARS = frozenset({"persona_id", "first_name", "customer_snapshot"})
 
 
@@ -141,10 +143,91 @@ def active_catalog_mode(
     )
 
 
-def _has_sample_demo_only_tag(tags: Any) -> bool:
-    return isinstance(tags, list) and any(
-        isinstance(t, str) and t.strip() == _SAMPLE_DEMO_ONLY_TAG for t in tags
+def _iter_validated_golden_documents(
+    goldens_dir: Path,
+) -> list[tuple[Path, dict[str, Any], list[tuple[str, dict[str, Any]]]]]:
+    """Load golden YAMLs and validate top-level structure, unique conversation names, and optional tags."""
+    gdir = Path(goldens_dir)
+    golden_files = sorted(gdir.glob("*.yaml"))
+    if not golden_files:
+        raise ValueError(f"No golden YAML files found in '{gdir}'.")
+
+    documents: list[tuple[Path, dict[str, Any], list[tuple[str, dict[str, Any]]]]] = []
+    seen_names: dict[str, str] = {}
+    for gf in golden_files:
+        raw_text = gf.read_text(encoding="utf-8")
+        if not raw_text.strip():
+            raise ValueError(f"{gf.name}: golden YAML file is empty.")
+        try:
+            data = yaml.safe_load(raw_text)
+        except yaml.YAMLError as exc:
+            raise ValueError(f"{gf.name}: invalid YAML syntax: {exc}") from exc
+        if (
+            not isinstance(data, dict)
+            or not isinstance(data.get("conversations"), list)
+            or not data["conversations"]
+        ):
+            raise ValueError(
+                f"{gf.name}: expected a YAML mapping with a non-empty 'conversations' list."
+            )
+        entries: list[tuple[str, dict[str, Any]]] = []
+        for idx, conv in enumerate(data["conversations"], start=1):
+            if not isinstance(conv, dict):
+                raise ValueError(f"{gf.name}: conversation #{idx} must be a mapping.")
+            name = conv.get("conversation")
+            if (
+                not isinstance(name, str)
+                or not name.strip()
+                or name != name.strip()
+                or name == "Imported_Eval"
+            ):
+                raise ValueError(
+                    f"{gf.name}: conversation #{idx} must declare a valid non-empty 'conversation' name "
+                    "with no leading or trailing whitespace."
+                )
+            if name in seen_names:
+                raise ValueError(
+                    f"{gf.name}: duplicate golden display name {name!r} "
+                    f"(already declared in {seen_names[name]})."
+                )
+            seen_names[name] = gf.name
+            raw_tags = conv.get("tags")
+            if raw_tags is not None and (
+                not isinstance(raw_tags, list)
+                or not all(isinstance(t, str) for t in raw_tags)
+            ):
+                raise ValueError(
+                    f"{gf.name} ({name}): optional 'tags' must be a list of strings."
+                )
+            entries.append((name, conv))
+        documents.append((gf, data, entries))
+    return documents
+
+
+def _partition_golden_names(
+    goldens_dir: Path,
+    *,
+    app_dir: Path | None = None,
+    workspace_root: Path | None = None,
+    include_sample_demo: bool = False,
+    catalog_mode: str | None = None,
+) -> tuple[list[str], set[str]]:
+    """Scan golden YAMLs once when pilot filtering is active; short-circuit when filtering is off."""
+    mode = catalog_mode or active_catalog_mode(
+        goldens_dir=goldens_dir, app_dir=app_dir, workspace_root=workspace_root
     )
+    if include_sample_demo or mode == DEFAULT_CATALOG_MODE:
+        return [], set()
+
+    active_names: list[str] = []
+    excluded: set[str] = set()
+    for _, _, entries in _iter_validated_golden_documents(goldens_dir):
+        for name, conv in entries:
+            if has_sample_demo_only_tag(conv.get("tags")):
+                excluded.add(name)
+            else:
+                active_names.append(name)
+    return active_names, excluded
 
 
 def excluded_sample_demo_golden_names(
@@ -156,30 +239,47 @@ def excluded_sample_demo_golden_names(
     catalog_mode: str | None = None,
 ) -> set[str]:
     """Return golden conversation names excluded because catalog_mode != sample_demo."""
-    mode = catalog_mode or active_catalog_mode(
-        goldens_dir=goldens_dir, app_dir=app_dir, workspace_root=workspace_root
+    _, excluded = _partition_golden_names(
+        goldens_dir,
+        app_dir=app_dir,
+        workspace_root=workspace_root,
+        include_sample_demo=include_sample_demo,
+        catalog_mode=catalog_mode,
     )
-    if include_sample_demo or mode == DEFAULT_CATALOG_MODE:
-        return set()
-    excluded: set[str] = set()
-    for gf in sorted(Path(goldens_dir).glob("*.yaml")):
-        raw_text = gf.read_text(encoding="utf-8")
-        if not raw_text.strip():
-            continue
-        data = yaml.safe_load(raw_text)
-        if not isinstance(data, dict):
-            continue
-        for conv in data.get("conversations") or []:
-            if isinstance(conv, dict) and _has_sample_demo_only_tag(conv.get("tags")):
-                name = str(conv.get("conversation") or "").strip()
-                if name:
-                    excluded.add(name)
     return excluded
 
 
 def golden_prefixes(ws: Workspace) -> list[str]:
     """The journey prefixes to run, or one empty prefix meaning every golden evaluation."""
     return list(ws.golden_prefixes) or [""]
+
+
+def _filter_prefixes_from_partition(
+    configured: list[str],
+    active_names: list[str],
+    excluded: set[str],
+    *,
+    goldens_dir: Path,
+    mode: str,
+) -> list[str]:
+    if not excluded:
+        return configured
+    if not active_names:
+        raise ValueError(
+            f"No active golden evaluations remained in '{goldens_dir}' under catalog_mode={mode!r}."
+        )
+    filtered = [
+        prefix
+        for prefix in configured
+        if not prefix
+        or any(name.startswith(prefix) for name in active_names)
+        or not any(name.startswith(prefix) for name in excluded)
+    ]
+    if not filtered:
+        raise ValueError(
+            f"No active golden prefixes remained in '{goldens_dir}' under catalog_mode={mode!r}."
+        )
+    return filtered
 
 
 def active_golden_prefixes(
@@ -189,33 +289,43 @@ def active_golden_prefixes(
     catalog_mode: str | None = None,
 ) -> list[str]:
     """Return default journey prefixes excluding any prefix backed solely by excluded sample_demo goldens."""
-    configured = golden_prefixes(ws)
-    excluded = excluded_sample_demo_golden_names(
-        ws.goldens_dir,
-        app_dir=ws.app_dir,
-        workspace_root=ws.root,
+    prefixes, _ = select_run_targets(
+        ws,
         include_sample_demo=include_sample_demo,
         catalog_mode=catalog_mode,
     )
-    if not excluded:
-        return configured
+    return prefixes
 
-    manifest = preflight_goldens(
+
+def select_run_targets(
+    ws: Workspace,
+    *,
+    explicit_prefixes: list[str] | None = None,
+    include_sample_demo: bool = False,
+    catalog_mode: str | None = None,
+) -> tuple[list[str], set[str]]:
+    """Resolve ``(prefixes, excluded_names)`` for a live run with zero scans when unfiltered and one scan in pilot mode."""
+    mode = catalog_mode or active_catalog_mode(
+        goldens_dir=ws.goldens_dir, app_dir=ws.app_dir, workspace_root=ws.root
+    )
+    if include_sample_demo or mode == DEFAULT_CATALOG_MODE:
+        return explicit_prefixes or golden_prefixes(ws), set()
+
+    active_names, excluded = _partition_golden_names(
         ws.goldens_dir,
         app_dir=ws.app_dir,
         workspace_root=ws.root,
-        include_sample_demo=include_sample_demo,
-        catalog_mode=catalog_mode,
+        include_sample_demo=False,
+        catalog_mode=mode,
     )
-    active_names = [name for _, names in manifest for name in names]
-    filtered = [
-        prefix
-        for prefix in configured
-        if not prefix
-        or any(name.startswith(prefix) for name in active_names)
-        or not any(name.startswith(prefix) for name in excluded)
-    ]
-    return filtered or configured
+    prefixes = explicit_prefixes or _filter_prefixes_from_partition(
+        golden_prefixes(ws),
+        active_names,
+        excluded,
+        goldens_dir=ws.goldens_dir,
+        mode=mode,
+    )
+    return prefixes, excluded
 
 
 def _resolve_tool_resource(eval_utils: Any, action: str) -> str:
@@ -586,9 +696,7 @@ def preflight_goldens(
 ) -> list[tuple[Path, list[str]]]:
     """Validate and offline-compile active golden YAML files with zero remote RPCs."""
     gdir = Path(goldens_dir)
-    golden_files = sorted(gdir.glob("*.yaml"))
-    if not golden_files:
-        raise ValueError(f"No golden YAML files found in '{gdir}'.")
+    documents = _iter_validated_golden_documents(gdir)
 
     mode = catalog_mode or active_catalog_mode(
         goldens_dir=gdir, app_dir=app_dir, workspace_root=workspace_root
@@ -600,21 +708,10 @@ def preflight_goldens(
     )
 
     offline_eu = _offline_eval_utils(app_dir=app_dir, personas=personas)
-    seen_names: dict[str, str] = {}
     manifest: list[tuple[Path, list[str]]] = []
     skipped_count = 0
 
-    for gf in golden_files:
-        raw_text = gf.read_text(encoding="utf-8")
-        if not raw_text.strip():
-            raise ValueError(f"{gf.name}: golden YAML file is empty.")
-        try:
-            data = yaml.safe_load(raw_text)
-        except yaml.YAMLError as exc:
-            raise ValueError(f"{gf.name}: invalid YAML syntax: {exc}") from exc
-        if not isinstance(data, dict) or not isinstance(data.get("conversations"), list) or not data["conversations"]:
-            raise ValueError(f"{gf.name}: expected a YAML mapping with a non-empty 'conversations' list.")
-
+    for gf, data, entries in documents:
         has_common_params = "common_session_parameters" in data
         raw_common = data.get("common_session_parameters")
         if has_common_params and not isinstance(raw_common, dict):
@@ -625,26 +722,7 @@ def preflight_goldens(
 
         active_names: list[str] = []
         expected_hydrated_by_name: dict[str, dict[str, Any]] = {}
-        for idx, conv in enumerate(data["conversations"], start=1):
-            if not isinstance(conv, dict):
-                raise ValueError(f"{gf.name}: conversation #{idx} must be a mapping.")
-            name = conv.get("conversation")
-            if (
-                not isinstance(name, str)
-                or not name.strip()
-                or name != name.strip()
-                or name == "Imported_Eval"
-            ):
-                raise ValueError(
-                    f"{gf.name}: conversation #{idx} must declare a valid non-empty 'conversation' name "
-                    "with no leading or trailing whitespace."
-                )
-            if name in seen_names:
-                raise ValueError(
-                    f"{gf.name}: duplicate golden display name {name!r} "
-                    f"(already declared in {seen_names[name]})."
-                )
-            seen_names[name] = gf.name
+        for name, conv in entries:
 
             turns = conv.get("turns")
             if not isinstance(turns, list) or not turns:
@@ -687,7 +765,7 @@ def preflight_goldens(
                             f"server-owned identity/snapshot key(s): {protected}."
                         )
 
-            if skip_sample_demo and _has_sample_demo_only_tag(conv.get("tags")):
+            if skip_sample_demo and has_sample_demo_only_tag(conv.get("tags")):
                 skipped_count += 1
                 continue
             active_names.append(name)
@@ -696,7 +774,7 @@ def preflight_goldens(
             logger.info(
                 "Skipping %s (all conversations tagged %s under catalog_mode=%s).",
                 gf.name,
-                _SAMPLE_DEMO_ONLY_TAG,
+                SAMPLE_DEMO_ONLY_TAG,
                 mode,
             )
             continue
@@ -719,7 +797,7 @@ def preflight_goldens(
 
     total = sum(len(names) for _, names in manifest)
     skipped_note = (
-        f" (skipped {skipped_count} {_SAMPLE_DEMO_ONLY_TAG} conversation(s) for catalog_mode={mode})"
+        f" (skipped {skipped_count} {SAMPLE_DEMO_ONLY_TAG} conversation(s) for catalog_mode={mode})"
         if skipped_count
         else ""
     )
@@ -1170,10 +1248,6 @@ def attempt_golden_run(
     return GoldenRunResult(passed=passed, failures=failures, failed_count=failed_count)
 
 
-def _version_kw(app_version: str | None) -> dict[str, Any]:
-    return {"app_version": app_version} if app_version else {}
-
-
 def evaluate_prefix(
     app_resource: str,
     prefix: str,
@@ -1197,12 +1271,8 @@ def evaluate_prefix(
     )
     started = time.monotonic()
     try:
-        evaluation_names = (
-            resolve_evaluations_by_prefix(
-                app_resource, prefix, excluded_names=excluded_names
-            )
-            if excluded_names
-            else resolve_evaluations_by_prefix(app_resource, prefix)
+        evaluation_names = resolve_evaluations_by_prefix(
+            app_resource, prefix, excluded_names=excluded_names
         )
     except Exception as e:
         logger.error("   ❌ Could not list evaluations on %s: %s", app_resource, e)
@@ -1225,7 +1295,7 @@ def evaluate_prefix(
             app_resource,
             evaluation_names,
             tool_call_behaviour,
-            **_version_kw(app_version),
+            app_version=app_version,
         )
         passed = run_result.passed
         failures = run_result.failures
@@ -1257,7 +1327,7 @@ def evaluate_prefix(
                 app_resource,
                 evaluation_names,
                 tool_call_behaviour,
-                **_version_kw(app_version),
+                app_version=app_version,
             )
             rerun_passed = bool(rerun_res.passed)
         except (Exception, SystemExit):
@@ -1279,18 +1349,6 @@ def evaluate_prefix(
     )
 
 
-def run_evaluation_prefix(
-    app_resource: str,
-    prefix: str,
-    tool_call_behaviour: str = DEFAULT_TOOL_CALL_BEHAVIOUR,
-    app_version: str | None = None,
-) -> bool:
-    """Return whether every golden under ``prefix`` passed on first attempt."""
-    return evaluate_prefix(
-        app_resource, prefix, tool_call_behaviour, **_version_kw(app_version)
-    ).passed
-
-
 def _run_pass(
     app_resource: str,
     prefixes: list[str],
@@ -1303,14 +1361,13 @@ def _run_pass(
 ) -> list[PrefixOutcome]:
     outcomes = []
     for prefix in prefixes:
-        extra = {"excluded_names": excluded_names} if excluded_names else {}
         outcome = evaluate_prefix(
             app_resource,
             prefix,
             tool_call_behaviour,
+            app_version=app_version,
             retry_failed=retry_failed,
-            **extra,
-            **_version_kw(app_version),
+            excluded_names=excluded_names,
         )
         outcomes.append(outcome)
         if stop_on_failure and not outcome.passed:
@@ -1366,16 +1423,15 @@ def run_live_evaluations(
     for run_idx in range(1, runs + 1):
         if runs > 1:
             logger.info("==> Evaluation pass %d/%d on %s...", run_idx, runs, app_resource)
-        extra = {"excluded_names": excluded_names} if excluded_names else {}
         passes.append(
             _run_pass(
                 app_resource,
                 prefixes,
                 tool_call_behaviour,
                 stop_on_failure=runs == 1,
+                app_version=app_version,
                 retry_failed=retry_failed,
-                **extra,
-                **_version_kw(app_version),
+                excluded_names=excluded_names,
             )
         )
         if run_idx < runs and delay_seconds > 0:
@@ -1386,13 +1442,6 @@ def run_live_evaluations(
         _log_stability_summary(passes)
     if not all(o.passed for outcomes in passes for o in outcomes):
         sys.exit(1)
-
-
-def _positive_int(value: str) -> int:
-    number = int(value)
-    if number < 1:
-        raise argparse.ArgumentTypeError(f"must be >= 1, got {value}")
-    return number
 
 
 def _non_negative_int(value: str) -> int:
@@ -1452,7 +1501,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=TOOL_CALL_BEHAVIOURS,
         default=DEFAULT_TOOL_CALL_BEHAVIOUR,
     )
-    p_run.add_argument("--runs", type=_positive_int, default=1)
+    p_run.add_argument("--runs", type=positive_int_arg, default=1)
     p_run.add_argument("--delay", type=_non_negative_int, default=0)
     p_run.add_argument("--prefix", action="append", dest="prefixes", default=None)
     p_run.add_argument("--app-version", dest="app_version", default=None)
@@ -1500,26 +1549,20 @@ def main(argv: list[str] | None = None) -> None:
     elif args.action == "cleanup-runs":
         cleanup_active_runs(app_resource, assume_yes=bool(args.assume_yes))
     else:
-        include_sample = bool(args.include_sample_demo)
-        excluded = excluded_sample_demo_golden_names(
-            ws.goldens_dir,
-            app_dir=ws.app_dir,
-            workspace_root=ws.root,
-            include_sample_demo=include_sample,
+        prefixes, excluded = select_run_targets(
+            ws,
+            explicit_prefixes=args.prefixes,
+            include_sample_demo=bool(args.include_sample_demo),
         )
-        prefixes = args.prefixes or active_golden_prefixes(
-            ws, include_sample_demo=include_sample
-        )
-        extra = {"excluded_names": excluded} if excluded else {}
         run_live_evaluations(
             app_resource,
             prefixes,
             tool_call_behaviour=args.behaviour,
             runs=args.runs,
             delay_seconds=args.delay,
+            app_version=args.app_version,
             retry_failed=bool(args.retry_failed),
-            **extra,
-            **_version_kw(args.app_version),
+            excluded_names=excluded or None,
         )
 
 

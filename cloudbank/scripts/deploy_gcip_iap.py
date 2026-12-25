@@ -48,9 +48,9 @@ import re
 import shutil
 import stat
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, TextIO, TypeVar
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 CLOUDBANK_DIR = SCRIPT_DIR.parent
@@ -397,43 +397,129 @@ def _load_and_verify_iam_backup(
     return backup_path, policy
 
 
+_T = TypeVar("_T")
+
+
 def _build_plan_from_state(
     state: Mapping[str, Any],
     *,
     cb_dir: Path,
     env: Mapping[str, str],
-    allowed_emails: Sequence[str],
-    denied_emails: Sequence[str],
     route_all_traffic: bool,
     clear_revision_tags: bool,
+    iap_auth_mode: str = "gcip",
+    restore_iam_member: str | None = None,
 ) -> dcr.CloudRunDeployPlan:
+    """Build a GCIP or IAM rollback CloudRunDeployPlan from validated deployment state."""
+    common_kwargs: dict[str, Any] = {
+        "cloudbank_dir": cb_dir,
+        "env": env,
+        "project": str(state["project"]),
+        "location": str(state["location"]),
+        "app_id": str(state["app_id"]),
+        "region": str(state["region"]),
+        "service": str(state["service"]),
+        "service_account": str(state["service_account"]),
+        "cxas_role": str(state.get("cxas_role") or ""),
+        "extra_hosts": str(state.get("extra_hosts") or ""),
+        "maps_static_api_key_secret": str(state.get("maps_static_api_key_secret") or ""),
+        "maps_static_signing_secret": str(state.get("maps_static_signing_secret") or ""),
+        "route_all_traffic": route_all_traffic,
+        "clear_revision_tags": clear_revision_tags,
+        "assume_yes": True,
+    }
+    if iap_auth_mode == "iam":
+        return dcr.build_cloud_run_deploy_plan(
+            **common_kwargs,
+            iap_auth_mode="iam",
+            iap_members=restore_iam_member,
+        )
     return dcr.build_cloud_run_deploy_plan(
-        cloudbank_dir=cb_dir,
-        env=env,
-        project=str(state["project"]),
-        location=str(state["location"]),
-        app_id=str(state["app_id"]),
-        region=str(state["region"]),
-        service=str(state["service"]),
-        service_account=str(state["service_account"]),
-        cxas_role=str(state.get("cxas_role") or ""),
-        extra_hosts=str(state.get("extra_hosts") or ""),
-        maps_static_api_key_secret=str(state.get("maps_static_api_key_secret") or ""),
-        maps_static_signing_secret=str(state.get("maps_static_signing_secret") or ""),
+        **common_kwargs,
         iap_auth_mode="gcip",
         gcip_project_id=str(state["project"]),
         gcip_tenant_id=str(state["tenant_id"]),
         gcip_login_page_uri=f"https://{state['site']}.web.app/?apiKey={state['web_api_key']}",
         in_memory_gcip_policy={
-            "allowed_emails": list(allowed_emails),
-            "denied_emails": list(denied_emails),
+            "allowed_emails": list(state["allowed_emails"]),
+            "denied_emails": list(state["denied_emails"]),
             "allowed_domains": list(state["allowed_domains"]),
             "allowed_providers": list(state["providers"]),
         },
+    )
+
+
+def _load_active_deployment_state(
+    raw_state_dir: str,
+    *,
+    cb_dir: Path,
+    command: str,
+) -> tuple[Path, dict[str, Any]]:
+    """Load deployment state and fail closed if the deployment has already been torn down."""
+    state_dir = _ensure_state_dir(raw_state_dir, cb_dir=cb_dir)
+    state = _load_deployment_state(state_dir, cb_dir=cb_dir)
+    if state["teardown_complete"]:
+        raise GcipCliError(
+            f"Refusing {command}: deployment in --state-dir has already been torn down"
+        )
+    return state_dir, state
+
+
+def _apply_gcip_policy_update(
+    state_dir: Path,
+    candidate_state: Mapping[str, Any],
+    *,
+    cb_dir: Path,
+    deploy_env: Mapping[str, str],
+    rest_client: GcpRestClient | None,
+    route_all_traffic: bool,
+    clear_revision_tags: bool,
+    confirm_action_desc: str,
+    assume_yes: bool,
+    stdin_stream: TextIO | None,
+    stdout_stream: TextIO | None,
+    mutate_accounts: Callable[[GcpRestClient], _T],
+) -> _T:
+    """Preflight, confirm, run account mutations, roll out Cloud Run, and persist ``candidate_state``."""
+    candidate_plan = _build_plan_from_state(
+        candidate_state,
+        cb_dir=cb_dir,
+        env=deploy_env,
         route_all_traffic=route_all_traffic,
         clear_revision_tags=clear_revision_tags,
-        assume_yes=True,
     )
+    preflight = dcr.run_cloud_run_preflight(
+        candidate_plan, env=deploy_env, check_existing_traffic=True
+    )
+    if preflight.project_number != candidate_state["project_number"]:
+        raise GcipCliError("Live project number does not match recorded deployment state")
+    client = (
+        rest_client
+        if rest_client is not None
+        else GcpRestClient(quota_project=str(candidate_state["project"]))
+    )
+    _verify_live_iap_matches_state(client, candidate_state)
+
+    require_confirmation(
+        confirm_action_desc,
+        assume_yes=assume_yes,
+        stdin_stream=stdin_stream,
+    )
+    account_result = mutate_accounts(client)
+    dcr.execute_cloud_run_deploy(
+        candidate_plan,
+        preflight=preflight,
+        env=deploy_env,
+        stdout_stream=stdout_stream,
+        rest_client=client,
+    )
+    write_private_json(
+        state_dir / _DEPLOYMENT_STATE_FILENAME,
+        candidate_state,
+        build_context_root=cb_dir,
+        label=_DEPLOYMENT_STATE_FILENAME,
+    )
+    return account_result
 
 
 def _check_provider_email_alignment(
@@ -802,10 +888,7 @@ def cmd_add_users(
     """Provision newly added reviewers and roll out Cloud Run without losing denies or traffic consent."""
     cb_dir = cloudbank_dir.resolve()
     deploy_env = _clean_deploy_env(env)
-    state_dir = _ensure_state_dir(args.state_dir, cb_dir=cb_dir)
-    state = _load_deployment_state(state_dir, cb_dir=cb_dir)
-    if state["teardown_complete"]:
-        raise GcipCliError("Refusing add-users: deployment in --state-dir has already been torn down")
+    state_dir, state = _load_active_deployment_state(args.state_dir, cb_dir=cb_dir, command="add-users")
     if args.password_emails_file is None and args.google_emails_file is None:
         raise GcipCliError("Specify at least one of --password-emails-file or --google-emails-file")
 
@@ -833,46 +916,35 @@ def cmd_add_users(
         )
 
     candidate_allowed = sorted(set(state["allowed_emails"]) | set(new_pw) | set(new_google))
-    candidate_plan = _build_plan_from_state(
-        state,
+    candidate_state = {**state, "allowed_emails": candidate_allowed}
+
+    def _provision_added(client: GcpRestClient) -> None:
+        if new_pw:
+            gcip_mgr.provision_password_accounts(
+                client, project=state["project"], tenant_id=state["tenant_id"], emails=new_pw
+            )
+        if new_google:
+            gcip_mgr.provision_google_accounts(
+                client,
+                project=state["project"],
+                tenant_id=state["tenant_id"],
+                emails=new_google,
+                allow_existing_google_placeholder=True,
+            )
+
+    _apply_gcip_policy_update(
+        state_dir,
+        candidate_state,
         cb_dir=cb_dir,
-        env=deploy_env,
-        allowed_emails=candidate_allowed,
-        denied_emails=state["denied_emails"],
+        deploy_env=deploy_env,
+        rest_client=rest_client,
         route_all_traffic=bool(args.route_all_traffic),
         clear_revision_tags=bool(args.clear_revision_tags),
-    )
-    preflight = dcr.run_cloud_run_preflight(candidate_plan, env=deploy_env, check_existing_traffic=True)
-    if preflight.project_number != state["project_number"]:
-        raise GcipCliError("Live project number does not match recorded deployment state")
-    client = rest_client if rest_client is not None else GcpRestClient(quota_project=state["project"])
-    _verify_live_iap_matches_state(client, state)
-
-    require_confirmation(
-        f"adding {len(new_pw) + len(new_google)} reviewer(s) and redeploying {state['project']}/{state['service']}",
+        confirm_action_desc=f"adding {len(new_pw) + len(new_google)} reviewer(s) and redeploying {state['project']}/{state['service']}",
         assume_yes=bool(args.yes),
         stdin_stream=stdin_stream,
-    )
-
-    if new_pw:
-        gcip_mgr.provision_password_accounts(client, project=state["project"], tenant_id=state["tenant_id"], emails=new_pw)
-    if new_google:
-        gcip_mgr.provision_google_accounts(
-            client,
-            project=state["project"],
-            tenant_id=state["tenant_id"],
-            emails=new_google,
-            allow_existing_google_placeholder=True,
-        )
-
-    dcr.execute_cloud_run_deploy(
-        candidate_plan, preflight=preflight, env=deploy_env, stdout_stream=stdout_stream, rest_client=client
-    )
-    write_private_json(
-        state_dir / _DEPLOYMENT_STATE_FILENAME,
-        {**state, "allowed_emails": candidate_allowed},
-        build_context_root=cb_dir,
-        label=_DEPLOYMENT_STATE_FILENAME,
+        stdout_stream=stdout_stream,
+        mutate_accounts=_provision_added,
     )
     return {
         "command": "add-users",
@@ -895,10 +967,7 @@ def cmd_revoke_users(
     """Revoke reviewer(s) in Cloud Run policy (blocking domain grants too) and persist after rollout."""
     cb_dir = cloudbank_dir.resolve()
     deploy_env = _clean_deploy_env(env)
-    state_dir = _ensure_state_dir(args.state_dir, cb_dir=cb_dir)
-    state = _load_deployment_state(state_dir, cb_dir=cb_dir)
-    if state["teardown_complete"]:
-        raise GcipCliError("Refusing revoke-users: deployment in --state-dir has already been torn down")
+    state_dir, state = _load_active_deployment_state(args.state_dir, cb_dir=cb_dir, command="revoke-users")
 
     revoked = read_emails(email_file=args.emails_file, email_stdin=False, allow_multiple=True, build_context_root=cb_dir, label="--emails-file")
     revoked_set = set(revoked)
@@ -910,41 +979,36 @@ def cmd_revoke_users(
             "run 'deploy_gcip_iap.py teardown' instead to decommission the GCIP deployment"
         )
 
-    candidate_plan = _build_plan_from_state(
-        state,
+    candidate_state = {
+        **state,
+        "allowed_emails": candidate_allowed,
+        "denied_emails": candidate_denied,
+    }
+
+    def _disable_revoked(client: GcpRestClient) -> int:
+        if not args.disable_accounts:
+            return 0
+        return sum(
+            1
+            for email in revoked
+            if gcip_mgr.disable_account_by_email(
+                client, project=state["project"], tenant_id=state["tenant_id"], email=email
+            ).get("disabled")
+        )
+
+    disabled_count = _apply_gcip_policy_update(
+        state_dir,
+        candidate_state,
         cb_dir=cb_dir,
-        env=deploy_env,
-        allowed_emails=candidate_allowed,
-        denied_emails=candidate_denied,
+        deploy_env=deploy_env,
+        rest_client=rest_client,
         route_all_traffic=bool(args.route_all_traffic),
         clear_revision_tags=bool(args.clear_revision_tags),
-    )
-    preflight = dcr.run_cloud_run_preflight(candidate_plan, env=deploy_env, check_existing_traffic=True)
-    if preflight.project_number != state["project_number"]:
-        raise GcipCliError("Live project number does not match recorded deployment state")
-    client = rest_client if rest_client is not None else GcpRestClient(quota_project=state["project"])
-    _verify_live_iap_matches_state(client, state)
-
-    require_confirmation(
-        f"revoking {len(revoked)} reviewer(s) and redeploying {state['project']}/{state['service']}",
+        confirm_action_desc=f"revoking {len(revoked)} reviewer(s) and redeploying {state['project']}/{state['service']}",
         assume_yes=bool(args.yes),
         stdin_stream=stdin_stream,
-    )
-
-    disabled_count = 0
-    if args.disable_accounts:
-        for email in revoked:
-            if gcip_mgr.disable_account_by_email(client, project=state["project"], tenant_id=state["tenant_id"], email=email).get("disabled"):
-                disabled_count += 1
-
-    dcr.execute_cloud_run_deploy(
-        candidate_plan, preflight=preflight, env=deploy_env, stdout_stream=stdout_stream, rest_client=client
-    )
-    write_private_json(
-        state_dir / _DEPLOYMENT_STATE_FILENAME,
-        {**state, "allowed_emails": candidate_allowed, "denied_emails": candidate_denied},
-        build_context_root=cb_dir,
-        label=_DEPLOYMENT_STATE_FILENAME,
+        stdout_stream=stdout_stream,
+        mutate_accounts=_disable_revoked,
     )
     return {
         "command": "revoke-users",
@@ -1023,24 +1087,14 @@ def cmd_teardown(
         iam_backup_path, iam_backup_policy = _load_and_verify_iam_backup(
             state_dir, restore_member=restore_member, cb_dir=cb_dir
         )
-        iam_plan = dcr.build_cloud_run_deploy_plan(
-            cloudbank_dir=cb_dir,
+        iam_plan = _build_plan_from_state(
+            state,
+            cb_dir=cb_dir,
             env=deploy_env,
-            project=project,
-            location=state["location"],
-            app_id=state["app_id"],
-            region=region,
-            service=service,
-            service_account=state["service_account"],
-            cxas_role=state["cxas_role"],
-            extra_hosts=state["extra_hosts"],
-            maps_static_api_key_secret=state["maps_static_api_key_secret"],
-            maps_static_signing_secret=state["maps_static_signing_secret"],
             iap_auth_mode="iam",
-            iap_members=restore_member,
+            restore_iam_member=restore_member,
             route_all_traffic=bool(args.route_all_traffic),
             clear_revision_tags=bool(args.clear_revision_tags),
-            assume_yes=True,
         )
         dcr.run_cloud_run_preflight(iam_plan, env=deploy_env, check_existing_traffic=True, check_iam_gcip_clear=False)
 
@@ -1061,7 +1115,8 @@ def cmd_teardown(
             stdout_to_stderr=True,
         )
     else:
-        assert iam_backup_path is not None and iam_backup_policy is not None and iam_plan is not None
+        if iam_backup_path is None or iam_backup_policy is None or iam_plan is None:
+            raise GcipCliError("Internal error: IAM rollback plan and backup must be initialized before teardown")
         run_subprocess(
             [
                 "gcloud", "iap", "web", "set-iam-policy", str(iam_backup_path),

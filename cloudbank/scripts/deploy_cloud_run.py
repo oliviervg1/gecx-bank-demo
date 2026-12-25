@@ -50,8 +50,6 @@ if str(SCRIPT_DIR) not in sys.path:
 from gcip_common import (  # noqa: E402
     GcipCliError,
     is_valid_domain,
-    is_valid_email,
-    parse_provider_csv,
     prepare_gcip_policy,
     redact_sensitive,
     reject_forbidden_argv_flags,
@@ -61,7 +59,7 @@ from gcip_common import (  # noqa: E402
     run_subprocess,
     validate_bare_host,
     validate_distinct_secret_names,
-    validate_login_page_uri,
+    validate_gcip_policy,
     validate_oauth_client_id,
     validate_project_id,
     validate_region,
@@ -379,13 +377,48 @@ def _verify_no_public_run_invoker(
         )
 
 
+def _service_traffic(svc: Mapping[str, Any]) -> tuple[list[Any], list[Any]]:
+    """Return ``(status_traffic, spec_traffic)`` lists from a Cloud Run service description."""
+    status_traffic = _as_mapping(svc.get("status")).get("traffic") or []
+    spec_traffic = _as_mapping(svc.get("spec")).get("traffic") or []
+    return list(status_traffic), list(spec_traffic)
+
+
+def _collect_traffic_tags(status_traffic: Sequence[Any], spec_traffic: Sequence[Any]) -> list[str]:
+    """Return sorted unique ``tag->revision`` descriptions for all tagged traffic entries."""
+    tags = {
+        f"{item['tag']}->{item.get('revisionName') or 'latest'}"
+        for item in (*status_traffic, *spec_traffic)
+        if isinstance(item, Mapping) and str(item.get("tag") or "")
+    }
+    return sorted(tags)
+
+
+def _is_revision_reconciled(
+    svc: Mapping[str, Any],
+    *,
+    expected_rev: str,
+    expected_gen: int,
+    expected_img: str,
+    allow_higher_gen: bool = False,
+) -> bool:
+    """Return True when Cloud Run metadata/status are Ready and reconciled on the expected revision."""
+    status = _as_mapping(svc.get("status"))
+    meta = _as_mapping(svc.get("metadata"))
+    gen = int(meta.get("generation") or 0)
+    gen_ok = gen >= expected_gen if allow_higher_gen else gen == expected_gen
+    return (
+        status.get("latestCreatedRevisionName") == expected_rev
+        and status.get("latestReadyRevisionName") == expected_rev
+        and gen_ok
+        and int(status.get("observedGeneration") or -1) == gen
+        and _service_container_image(svc) == expected_img
+        and _service_ready_status(svc) == "True"
+    )
+
+
 def _find_traffic_issues(svc: Mapping[str, Any], expected_rev: str) -> tuple[list[str], list[str]]:
-    status_traffic = (
-        svc.get("status", {}).get("traffic") if isinstance(svc.get("status"), Mapping) else None
-    ) or []
-    spec_traffic = (
-        svc.get("spec", {}).get("traffic") if isinstance(svc.get("spec"), Mapping) else None
-    ) or []
+    status_traffic, spec_traffic = _service_traffic(svc)
 
     stale_splits: list[str] = []
     untagged_expected_100 = 0
@@ -417,12 +450,7 @@ def _find_traffic_issues(svc: Mapping[str, Any], expected_rev: str) -> tuple[lis
     if untagged_spec != 1:
         stale_splits.append("spec:multiple-or-missing-traffic")
 
-    stale_tags: list[str] = []
-    for item in (*status_traffic, *spec_traffic):
-        if isinstance(item, Mapping) and str(item.get("tag") or ""):
-            stale_tags.append(f"{item['tag']}->{item.get('revisionName') or 'latest'}")
-
-    return sorted(set(stale_splits)), sorted(set(stale_tags))
+    return sorted(set(stale_splits)), _collect_traffic_tags(status_traffic, spec_traffic)
 
 
 def check_existing_service_traffic_safety(
@@ -434,17 +462,12 @@ def check_existing_service_traffic_safety(
 ) -> None:
     """Fail closed before cloud mutations if an existing service has pinned splits or tags without consent."""
     status = _as_mapping(svc.get("status"))
-    spec = _as_mapping(svc.get("spec"))
-    status_traffic = status.get("traffic") or []
-    spec_traffic = spec.get("traffic") or []
+    status_traffic, spec_traffic = _service_traffic(svc)
 
-    tags: list[str] = []
-    for item in (*status_traffic, *spec_traffic):
-        if isinstance(item, Mapping) and str(item.get("tag") or ""):
-            tags.append(f"{item['tag']}->{item.get('revisionName') or 'latest'}")
+    tags = _collect_traffic_tags(status_traffic, spec_traffic)
     if tags and not clear_revision_tags:
         raise GcipCliError(
-            f"Cloud Run service '{service}' has existing revision traffic tags ({', '.join(sorted(set(tags)))}); "
+            f"Cloud Run service '{service}' has existing revision traffic tags ({', '.join(tags)}); "
             "re-run with --clear-revision-tags to explicitly clear them"
         )
 
@@ -503,18 +526,10 @@ def _verify_and_reconcile_traffic(
         "--quiet",
     ]
     svc = _gcloud_json(describe_args, label="Cloud Run service describe", env=env)
-    status = _as_mapping(svc.get("status"))
-    meta = _as_mapping(svc.get("metadata"))
 
-    pre_ok = (
-        status.get("latestCreatedRevisionName") == expected_rev
-        and status.get("latestReadyRevisionName") == expected_rev
-        and int(meta.get("generation") or 0) == expected_gen
-        and int(status.get("observedGeneration") or 0) == expected_gen
-        and _service_container_image(svc) == expected_img
-        and _service_ready_status(svc) == "True"
-    )
-    if not pre_ok:
+    if not _is_revision_reconciled(
+        svc, expected_rev=expected_rev, expected_gen=expected_gen, expected_img=expected_img
+    ):
         raise GcipCliError(
             f"Cloud Run service '{service}' is not reconciled to expected revision "
             f"'{expected_rev}' (generation '{expected_gen}', Ready=True); aborting before IAP mutation"
@@ -549,32 +564,20 @@ def _verify_and_reconcile_traffic(
         run_subprocess(traffic_cmd, base_env=env, stdout_to_stderr=stdout_to_stderr)
 
     final_svc = _gcloud_json(describe_args, label="final Cloud Run service describe", env=env)
-    f_status = _as_mapping(final_svc.get("status"))
-    f_meta = _as_mapping(final_svc.get("metadata"))
-    f_spec = _as_mapping(final_svc.get("spec"))
-    f_st_traffic = f_status.get("traffic") or []
-    f_sp_traffic = f_spec.get("traffic") or []
-    f_gen = int(f_meta.get("generation") or 0)
-    has_any_tag = any(
-        isinstance(t, Mapping) and str(t.get("tag") or "") for t in (*f_st_traffic, *f_sp_traffic)
-    )
+    f_st_traffic, f_sp_traffic = _service_traffic(final_svc)
+    final_splits, final_tags = _find_traffic_issues(final_svc, expected_rev)
     verified_ok = (
-        f_status.get("latestCreatedRevisionName") == expected_rev
-        and f_status.get("latestReadyRevisionName") == expected_rev
-        and f_gen >= expected_gen
-        and int(f_status.get("observedGeneration") or -1) == f_gen
-        and _service_container_image(final_svc) == expected_img
-        and _service_ready_status(final_svc) == "True"
-        and len(f_st_traffic) == 1
-        and f_st_traffic[0].get("revisionName") == expected_rev
-        and int(f_st_traffic[0].get("percent") or 0) == 100
-        and len(f_sp_traffic) == 1
-        and int(f_sp_traffic[0].get("percent") or 0) == 100
-        and (
-            bool(f_sp_traffic[0].get("latestRevision", False))
-            or f_sp_traffic[0].get("revisionName") == expected_rev
+        _is_revision_reconciled(
+            final_svc,
+            expected_rev=expected_rev,
+            expected_gen=expected_gen,
+            expected_img=expected_img,
+            allow_higher_gen=True,
         )
-        and not has_any_tag
+        and len(f_st_traffic) == 1
+        and len(f_sp_traffic) == 1
+        and not final_splits
+        and not final_tags
     )
     if not verified_ok:
         raise GcipCliError(
@@ -582,66 +585,6 @@ def _verify_and_reconcile_traffic(
             f"(expected sole 100% untagged Ready route to '{expected_rev}')"
         )
     return final_svc
-
-
-def _build_in_memory_gcip_policy(
-    *,
-    project_id: str,
-    tenant_id: str | None,
-    login_page_uri: str,
-    allowed_emails: Sequence[str],
-    denied_emails: Sequence[str],
-    allowed_domains: Sequence[str],
-    allowed_providers: Sequence[str],
-    require_gcip_tenant: bool,
-) -> dict[str, Any]:
-    """Validate an in-memory GCIP policy supplied directly by Python callers (zero temp files)."""
-    validated_project = validate_project_id(project_id)
-    validated_tenant = ""
-    if tenant_id:
-        validated_tenant = validate_tenant_id(tenant_id)
-    elif require_gcip_tenant:
-        raise GcipCliError("Invalid Identity Platform tenant ID: ''")
-    validated_uri = validate_login_page_uri(login_page_uri)
-
-    norm_allowed: list[str] = []
-    for addr in allowed_emails:
-        cleaned = addr.strip().lower()
-        if not is_valid_email(cleaned):
-            raise GcipCliError("Invalid email entry in GCIP allowed_emails")
-        if cleaned not in norm_allowed:
-            norm_allowed.append(cleaned)
-
-    norm_denied: list[str] = []
-    for addr in denied_emails:
-        cleaned = addr.strip().lower()
-        if not is_valid_email(cleaned):
-            raise GcipCliError("Invalid email entry in GCIP denied_emails")
-        if cleaned not in norm_denied:
-            norm_denied.append(cleaned)
-
-    norm_domains: list[str] = []
-    for dom in allowed_domains:
-        cleaned = dom.strip().lower()
-        if not is_valid_domain(cleaned):
-            raise GcipCliError("Invalid domain entry in GCIP allowed_domains")
-        if cleaned not in norm_domains:
-            norm_domains.append(cleaned)
-
-    if not norm_allowed and not norm_domains:
-        raise GcipCliError(
-            "--iap-auth-mode=gcip requires at least one entry via allowed emails or allowed domains"
-        )
-    norm_providers = parse_provider_csv(",".join(allowed_providers))
-    return {
-        "gcip_project_id": validated_project,
-        "gcip_tenant_id": validated_tenant,
-        "gcip_login_page_uri": validated_uri,
-        "allowed_emails": norm_allowed,
-        "allowed_domains": norm_domains,
-        "denied_emails": norm_denied,
-        "allowed_providers": norm_providers,
-    }
 
 
 def _resolve_optional(cli_val: str | None, env: Mapping[str, str], env_key: str) -> tuple[str | None, bool]:
@@ -836,15 +779,21 @@ def build_cloud_run_deploy_plan(
                 "--iap-members, --iap-domains, and --iap-oauth-* cannot be combined with --iap-auth-mode=gcip"
             )
         if in_memory_gcip_policy is not None:
-            gcip_policy = _build_in_memory_gcip_policy(
+            raw_providers = in_memory_gcip_policy.get("allowed_providers")
+            if raw_providers is None:
+                raise GcipCliError("Allowed providers must not be empty")
+            for list_key in ("allowed_emails", "denied_emails", "allowed_domains"):
+                if list_key in in_memory_gcip_policy and in_memory_gcip_policy[list_key] is None:
+                    raise GcipCliError(f"GCIP policy field '{list_key}' must not be None")
+            gcip_policy = validate_gcip_policy(
                 project_id=gcip_proj_val if gcip_proj_set and gcip_proj_val is not None else resolved_project,
                 tenant_id=gcip_tid_val,
                 login_page_uri=gcip_uri_val or "",
                 allowed_emails=in_memory_gcip_policy.get("allowed_emails", ()),
                 denied_emails=in_memory_gcip_policy.get("denied_emails", ()),
                 allowed_domains=in_memory_gcip_policy.get("allowed_domains", ()),
-                allowed_providers=in_memory_gcip_policy.get("allowed_providers", ()),
-                require_gcip_tenant=require_gcip_tenant,
+                allowed_providers=raw_providers,
+                require_tenant_id=require_gcip_tenant,
             )
         else:
             if (allowed_file == "-" or denied_file == "-") and not assume_yes:
@@ -1332,7 +1281,8 @@ def _bind_iap_access(
     )
 
     if plan.iap_auth_mode == "gcip":
-        assert plan.gcip_policy is not None
+        if plan.gcip_policy is None:
+            raise GcipCliError("GCIP deployment plan missing gcip_policy")
         tenant_id = validate_tenant_id(str(plan.gcip_policy.get("gcip_tenant_id") or ""))
         login_page_uri = str(plan.gcip_policy["gcip_login_page_uri"])
         if set_iap_gcip_fn is not None:

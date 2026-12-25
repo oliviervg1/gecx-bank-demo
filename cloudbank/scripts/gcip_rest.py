@@ -19,8 +19,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Literal, overload
 
 import google.auth
 import requests
@@ -53,20 +53,32 @@ class GcipApiError(GcipCliError):
         self.error_code = error_code
 
 
-def _default_adc_token() -> str:
-    """Obtain a short-lived OAuth2 access token from Application Default Credentials."""
-    try:
-        credentials, _ = google.auth.default(scopes=[CLOUD_PLATFORM_SCOPE])
-        credentials.refresh(GoogleAuthRequest())
-    except Exception as exc:
-        raise GcipCliError(
-            "Failed to obtain Application Default Credentials access token "
-            f"({type(exc).__name__}); run 'gcloud auth application-default login'"
-        ) from None
-    token = credentials.token
-    if not token:
-        raise GcipCliError("Application Default Credentials returned an empty access token")
-    return str(token)
+class _TimedAuthRequest(GoogleAuthRequest):
+    """google-auth HTTP transport enforcing an explicit token-refresh timeout."""
+
+    def __init__(self, *, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> None:
+        super().__init__()
+        self._timeout = timeout
+
+    def __call__(
+        self,
+        url: str,
+        method: str = "GET",
+        body: Any = None,
+        headers: Any = None,
+        timeout: Any = None,
+        **kwargs: Any,
+    ) -> Any:
+        # google-auth's stub types `timeout` as `int`, though `requests` accepts `float`.
+        effective_timeout: Any = self._timeout if timeout is None else timeout
+        return super().__call__(
+            url,
+            method=method,
+            body=body,
+            headers=headers,
+            timeout=effective_timeout,
+            **kwargs,
+        )
 
 
 def _extract_api_error(resp: requests.Response) -> tuple[str, str]:
@@ -93,15 +105,74 @@ def _extract_api_error(resp: requests.Response) -> tuple[str, str]:
 
 @dataclass
 class GcpRestClient:
-    """Bounded-timeout Google Cloud REST helper with ADC auth and automatic redaction."""
+    """Bounded-timeout Google Cloud REST helper with cached ADC auth and automatic redaction."""
 
     quota_project: str
     session: requests.Session | None = None
-    token_provider: Callable[[], str] = _default_adc_token
+    token_provider: Callable[[], str] | None = None
     timeout: float = DEFAULT_TIMEOUT_SECONDS
+    _session: requests.Session = field(init=False, repr=False)
+    _credentials: Any = field(default=None, init=False, repr=False)
+    _auth_request: _TimedAuthRequest | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self._session = self.session if self.session is not None else requests.Session()
+
+    def _get_token(self) -> str:
+        """Return a valid bearer token from an explicit provider or cached ADC credentials."""
+        if self.token_provider is not None:
+            try:
+                return self.token_provider()
+            except GcipCliError:
+                raise
+            except Exception as exc:
+                raise GcipCliError(
+                    f"Credential provider failed ({type(exc).__name__})"
+                ) from None
+
+        try:
+            if self._auth_request is None:
+                self._auth_request = _TimedAuthRequest(timeout=self.timeout)
+            if self._credentials is None:
+                self._credentials, _ = google.auth.default(
+                    scopes=[CLOUD_PLATFORM_SCOPE],
+                    request=self._auth_request,
+                )
+            if not self._credentials.token or self._credentials.expired:
+                self._credentials.refresh(self._auth_request)
+        except Exception as exc:
+            raise GcipCliError(
+                "Failed to obtain Application Default Credentials access token "
+                f"({type(exc).__name__}); run 'gcloud auth application-default login'"
+            ) from None
+        token = self._credentials.token
+        if not token:
+            raise GcipCliError("Application Default Credentials returned an empty access token")
+        return str(token)
+
+    @overload
+    def request_json(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: Mapping[str, str] | None = None,
+        json_body: Mapping[str, Any] | None = None,
+        sensitive_values: Sequence[str] = (),
+        allow_404: Literal[False] = False,
+    ) -> dict[str, Any]: ...
+
+    @overload
+    def request_json(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: Mapping[str, str] | None = None,
+        json_body: Mapping[str, Any] | None = None,
+        sensitive_values: Sequence[str] = (),
+        allow_404: Literal[True],
+    ) -> dict[str, Any] | None: ...
 
     def request_json(
         self,
@@ -126,14 +197,7 @@ class GcpRestClient:
         Returns:
             Parsed JSON dictionary response, or ``None`` if ``allow_404`` matched 404.
         """
-        try:
-            token = self.token_provider()
-        except GcipCliError:
-            raise
-        except Exception as exc:
-            raise GcipCliError(
-                f"Credential provider failed ({type(exc).__name__})"
-            ) from None
+        token = self._get_token()
 
         scrub = (*sensitive_values, token)
         headers: dict[str, str] = {
