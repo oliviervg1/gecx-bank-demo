@@ -72,7 +72,7 @@ describe('protocol.ts: validated with Ajv against shared/ws_protocol.schema.json
           view: 'subscriptions',
           period: 'this_month',
           highlight_vendor: 'Netflix',
-          anomaly_status: 'confirmed',
+          anomaly_by_vendor: { Netflix: 'confirmed' },
         },
       },
       {

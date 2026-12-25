@@ -24,11 +24,19 @@ describe('currency & basis-point formatters', () => {
     expect(formatBps(4057)).toBe('40.57%')
   })
 
-  it('parses pounds strings into clamped non-negative integer pence', () => {
+  it('parses pounds strings into clamped non-negative integer pence with exact half-up rounding', () => {
     expect(parsePoundsInputToPence('45.50')).toBe(4550)
     expect(parsePoundsInputToPence('0')).toBe(0)
     expect(parsePoundsInputToPence('-10')).toBe(0)
+    expect(parsePoundsInputToPence('0.0049')).toBe(0)
+    expect(parsePoundsInputToPence('0.005')).toBe(1)
+    expect(parsePoundsInputToPence('5e-3')).toBe(1)
+    expect(parsePoundsInputToPence('1.005')).toBe(101)
+    expect(parsePoundsInputToPence('10.075')).toBe(1008)
+    expect(parsePoundsInputToPence('19.995')).toBe(2000)
     expect(parsePoundsInputToPence('not-a-number')).toBe(0)
+    expect(parsePoundsInputToPence('NaN')).toBe(0)
+    expect(parsePoundsInputToPence('Infinity')).toBe(0)
     expect(parsePoundsInputToPence('99999999')).toBe(1_000_000_000)
   })
 })

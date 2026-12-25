@@ -10,7 +10,6 @@ import re
 import shutil
 import subprocess
 import sys
-import types
 from pathlib import Path
 from typing import Any, Literal, get_args, get_origin, get_type_hints
 
@@ -31,7 +30,6 @@ from conftest import (
     make_seeded_state,
     roundtrip_protobuf_struct,
 )
-from cxas_scrapi.utils.eval_utils import EvalUtils
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT7
 
@@ -147,7 +145,7 @@ def _active_catalog_mode() -> str:
 
 
 def test_sync_shared_check_passes_with_zero_drift() -> None:
-    """Verify canonical callbacks, controller blocks, prompts, and eval snapshots match checked-in files."""
+    """Verify canonical callbacks, controller blocks, tool fakes, and prompts match checked-in files."""
     assert sync_shared.main(["--check"]) == 0
 
 
@@ -388,11 +386,11 @@ def test_ws_protocol_schema_deduplicates_ui_view_state_and_caps_audio_frames(
                 "page": "spending",
                 "view": "overview",
                 "highlight_vendor": "Netflix",
-                "anomaly_status": "unrecognised",
                 "anomaly_by_vendor": {"Netflix": "unrecognised"},
             },
         }
     )
+    assert "anomaly_status" not in ui_view_state_schema["properties"]
 
 
 def test_acyclic_single_parent_agent_topology() -> None:
@@ -721,6 +719,95 @@ def test_synced_controller_common_and_deterministic_rewards_regeneration(
     assert target_rewards.read_bytes() == checked_in_bytes
 
 
+def test_cxas_python_tool_and_fake_source_byte_ceiling() -> None:
+    """Enforce the 256 KiB hard ceiling on all bundled tools/fakes and reserve headroom on sample_demo."""
+    hard_limit_bytes = 256 * 1024
+    sample_reserve_bytes = 245_000
+    catalog_mode = json.loads(
+        (SHARED_DIR / "rewards_merchants.json").read_text(encoding="utf-8")
+    ).get("catalog_mode")
+    targets = sorted(
+        list((BUNDLE_DIR / "tools").rglob("python_code.py"))
+        + list((BUNDLE_DIR / "toolsets").rglob("python_code.py"))
+    )
+    assert len(targets) >= len(CONTROLLER_NAMES) + 2, (
+        f"Expected all controllers plus Maps/Search tool fakes, found {len(targets)}"
+    )
+    for path in targets:
+        size = path.stat().st_size
+        rel = path.relative_to(CLOUDBANK_DIR)
+        assert size <= hard_limit_bytes, (
+            f"{rel} is {size:,} bytes, exceeding the 256 KiB ({hard_limit_bytes:,} B) CXAS hard limit"
+        )
+        if catalog_mode == "sample_demo":
+            assert size <= sample_reserve_bytes, (
+                f"{rel} is {size:,} bytes on sample_demo, exceeding the "
+                f"{sample_reserve_bytes:,}-byte headroom reserve"
+            )
+
+
+def test_synced_maps_fake_merchant_projection_and_lookup() -> None:
+    """Verify google_maps fake projects exactly the 8 required keys and serves place/postcode lookups."""
+    canonical = json.loads(
+        (SHARED_DIR / "rewards_merchants.json").read_text(encoding="utf-8")
+    )
+    fake_path = (
+        BUNDLE_DIR
+        / "toolsets"
+        / "google_maps"
+        / "tool_fake_config"
+        / "code_block"
+        / "python_code.py"
+    )
+    fake_ns: dict[str, Any] = {}
+    exec(compile(fake_path.read_text(encoding="utf-8"), str(fake_path), "exec"), fake_ns)
+
+    projected = fake_ns["_REWARDS_MERCHANTS"]
+    assert len(projected) == len(canonical["merchants"])
+    expected_keys = frozenset(
+        {
+            "name",
+            "neighbourhood",
+            "address",
+            "postcode",
+            "lat",
+            "lng",
+            "place_id",
+            "fallback_hours_by_day",
+        }
+    )
+    for proj, full in zip(projected, canonical["merchants"], strict=True):
+        expected = {k: v for k, v in full.items() if k in expected_keys}
+        assert proj == expected
+        assert set(proj.keys()) <= expected_keys
+        assert "id" not in proj
+        assert "short_blurb" not in proj
+
+    sample = projected[0]
+    place_resp = fake_ns["_fake_search_places"]({"textQuery": sample["name"]})
+    assert place_resp["places"] and sample["name"] in place_resp["summary"]
+
+    # Pick a merchant whose normalized name is not a substring of any earlier merchant's postcode match
+    norm_fn = fake_ns["_norm"]
+    distinct_postcode_merchant = next(
+        (
+            m
+            for m in projected
+            if not any(
+                norm_fn(str(other["name"])) in norm_fn(str(m["postcode"]))
+                for other in projected
+            )
+        ),
+        None,
+    )
+    if distinct_postcode_merchant is not None:
+        post_resp = fake_ns["_fake_search_places"](
+            {"textQuery": distinct_postcode_merchant["postcode"]}
+        )
+        assert post_resp["places"]
+        assert distinct_postcode_merchant["neighbourhood"] in post_resp["summary"]
+
+
 def _is_session_state_ref(node: ast.AST, *, is_callback: bool = False) -> bool:
     if (
         isinstance(node, ast.Attribute)
@@ -1006,6 +1093,7 @@ def _replay_golden_conversation(
     sp = conv.get("session_parameters") or {}
     assert "persona_id" not in sp or sp["persona_id"] == pid
     assert "customer_snapshot" not in sp
+    assert "first_name" not in sp
     assert set(sp.keys()) <= declared_vars
 
     replay_state = make_seeded_state(
@@ -1114,13 +1202,8 @@ def test_goldens_and_simulations_integrity(
     assert (GOLDENS_DIR / "rewards_journeys.yaml").is_file()
 
     seen_personas: set[str] = set()
-    eval_utils = EvalUtils.__new__(EvalUtils)
-    eval_utils.app_name = "projects/test-proj/locations/eu/apps/cloudbank"
-    eval_utils.tool_map, eval_utils.agent_map = run_golden_evals._load_local_bundle_maps(
-        BUNDLE_DIR, eval_utils.app_name
-    )
-    eval_utils._process_dataset_turn = types.MethodType(
-        run_golden_evals.build_ordered_turn_steps, eval_utils
+    eval_utils = run_golden_evals._offline_eval_utils(
+        app_dir=BUNDLE_DIR, personas=raw_fixtures
     )
 
     rewards_turn_states_by_conv: dict[str, list[dict[str, Any]]] = {}
@@ -1135,9 +1218,11 @@ def test_goldens_and_simulations_integrity(
         assert pid in PERSONA_IDS, f"Unknown persona_id {pid!r} in {gf.name}"
         seen_personas.add(pid)
         assert common["demo_date"] == "2026-11-24"
-        assert common["first_name"] == raw_fixtures[pid]["user"]["first_name"]
-        assert common["customer_snapshot"] == raw_fixtures[pid], (
-            f"customer_snapshot in {gf.name} drifted from {pid}.json"
+        assert "customer_snapshot" not in common, (
+            f"Golden {gf.name} should omit inline customer_snapshot (hydrated at runtime by run_golden_evals.py)"
+        )
+        assert "first_name" not in common, (
+            f"Golden {gf.name} should omit inline first_name (hydrated at runtime by run_golden_evals.py)"
         )
 
         stock_sample_demo_rewards_goldens = {
@@ -1182,6 +1267,10 @@ def test_goldens_and_simulations_integrity(
         for ev in compiled:
             turns = ev["golden"]["turns"]
             assert turns
+            first_vars = turns[0]["steps"][0]["userInput"]["variables"]
+            assert first_vars["persona_id"] == pid
+            assert first_vars["first_name"] == raw_fixtures[pid]["user"]["first_name"]
+            assert first_vars["customer_snapshot"] == raw_fixtures[pid]
             for turn in turns:
                 kinds = [
                     next(iter(step.get("expectation", {})))
@@ -1455,7 +1544,6 @@ def test_golden_replay_seeds_common_location_and_handles_turn_clear(
     sample_yaml = (
         "common_session_parameters:\n"
         '  persona_id: "chloe"\n'
-        '  first_name: "Chloe"\n'
         '  demo_date: "2026-11-24"\n'
         '  time_of_day: "afternoon"\n'
         "  customer_location:\n"
@@ -1463,7 +1551,6 @@ def test_golden_replay_seeds_common_location_and_handles_turn_clear(
         "    lng: -2.0943\n"
         '    source: "browser"\n'
         "    grant_id: 1\n"
-        "  customer_snapshot: {}\n"
         "\n"
         "conversations:\n"
         '  - conversation: "common_location_and_turn_clear"\n'
@@ -1495,26 +1582,21 @@ def test_golden_replay_seeds_common_location_and_handles_turn_clear(
         '              day_preference: "saturday"\n'
         f"        agent: {json.dumps(t2_reply, ensure_ascii=False)}\n"
     )
-    with_snap = sync_shared._rewrite_yaml_session_blocks(
-        sample_yaml, "common_session_parameters", raw_fixtures
-    )
-    parsed = yaml.safe_load(with_snap)
+    parsed = yaml.safe_load(sample_yaml)
     conv = parsed["conversations"][0]
 
     tmp_yaml = tmp_path / "common_location_clear.yaml"
-    tmp_yaml.write_text(with_snap, encoding="utf-8")
-    eval_utils = EvalUtils.__new__(EvalUtils)
-    eval_utils.app_name = "projects/test-proj/locations/eu/apps/cloudbank"
-    eval_utils.tool_map, eval_utils.agent_map = run_golden_evals._load_local_bundle_maps(
-        BUNDLE_DIR, eval_utils.app_name
-    )
-    eval_utils._process_dataset_turn = types.MethodType(
-        run_golden_evals.build_ordered_turn_steps, eval_utils
+    tmp_yaml.write_text(sample_yaml, encoding="utf-8")
+    eval_utils = run_golden_evals._offline_eval_utils(
+        app_dir=BUNDLE_DIR, personas=raw_fixtures
     )
     compiled = eval_utils.load_golden_evals_from_yaml(str(tmp_yaml))
     assert len(compiled) == 1
     c_turns = compiled[0]["golden"]["turns"]
-    assert c_turns[0]["steps"][0]["userInput"]["variables"]["customer_location"]["lat"] == 57.1497
+    t1_vars = c_turns[0]["steps"][0]["userInput"]["variables"]
+    assert t1_vars["customer_location"]["lat"] == 57.1497
+    assert t1_vars["first_name"] == "Chloe"
+    assert t1_vars["customer_snapshot"] == raw_fixtures["chloe"]
     assert c_turns[1]["steps"][0]["userInput"]["variables"]["customer_location"] == {}
 
     turn_states = _replay_golden_conversation(

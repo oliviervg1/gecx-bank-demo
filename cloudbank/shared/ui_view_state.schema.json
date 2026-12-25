@@ -160,10 +160,6 @@
     "highlight_vendor": {
       "$ref": "#/definitions/safeString120"
     },
-    "anomaly_status": {
-      "type": "string",
-      "enum": ["confirmed", "unrecognised"]
-    },
     "anomaly_by_vendor": {
       "type": "object",
       "propertyNames": {

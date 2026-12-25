@@ -28,22 +28,22 @@ def _format_coord_3dp(coord: float) -> str:
     return str(_quantize_coord_3dp_decimal(coord))
 
 
+def _strip_control_chars(raw_text: str, disallowed: str, max_len: int) -> str:
+    """Strip control chars and disallowed delimiters, collapse whitespace, and cap length."""
+    filtered = "".join(
+        ch for ch in (raw_text or "") if ch >= " " and ch != "\x7f" and ch not in disallowed
+    )
+    return " ".join(filtered.split())[:max_len]
+
+
 def _clean_text_input(raw_text: str) -> str:
     """Strip control characters and angle/square brackets and cap free-text length."""
-    filtered = "".join(
-        ch
-        for ch in (raw_text or "")
-        if ch >= " " and ch != "\x7f" and ch not in "<>[]"
-    )
-    return " ".join(filtered.split())[:_MAX_INPUT_CHARS]
+    return _strip_control_chars(raw_text, "<>[]", _MAX_INPUT_CHARS)
 
 
 def _safe_ui_text(raw_text: str, max_len: int) -> str:
     """Format a safe bounded UI string with no control chars or angle brackets."""
-    filtered = "".join(
-        ch for ch in (raw_text or "") if ch >= " " and ch != "\x7f" and ch not in "<>"
-    )
-    return " ".join(filtered.split())[:max_len]
+    return _strip_control_chars(raw_text, "<>", max_len)
 
 
 def _norm_tokens(text: str) -> list[str]:
@@ -183,7 +183,7 @@ def _extract_valid_attribution(attribution: Any, kind: str) -> dict[str, str] | 
     if not isinstance(attribution, dict):
         return None
     title = _safe_ui_text(str(attribution.get("title") or ""), 120)
-    uri = str(attribution.get("url") or "").strip()
+    uri = str(attribution.get("url") or attribution.get("uri") or "").strip()
     if not title or not _is_valid_maps_attribution_url(uri):
         return None
     return {"title": title, "uri": uri, "kind": kind}

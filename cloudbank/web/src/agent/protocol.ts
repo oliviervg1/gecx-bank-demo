@@ -95,7 +95,6 @@ export interface UiViewStatePayload {
   category?: SpendCategory | string
   vendor?: string
   highlight_vendor?: string
-  anomaly_status?: WireAnomalyStatus
   anomaly_by_vendor?: Record<string, WireAnomalyStatus>
   extra_monthly_pence?: number
   custom_target_pence?: number

@@ -26,7 +26,6 @@ function makeMerchant(index: number): RewardsMerchant {
       sunday: '10:00-16:00',
     },
     indoor: true,
-    short_blurb: 'Independent venue.',
     itinerary_slot: 'morning',
   }
 }

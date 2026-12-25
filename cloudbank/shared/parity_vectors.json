@@ -3,7 +3,7 @@
   "demo_date": "2026-11-24",
   "kernels": {
     "half_up": "For non-negative integers n >= 0 and d > 0: Python (n * 2 + d) // (2 * d); TypeScript const num = n * 2 + d, den = 2 * d; return (num - (num % den)) / den.",
-    "to_pence": "Python-only model-float conversion: fx = float(x); if not math.isfinite(fx) return 0; else int(math.floor(max(0.0, min(fx, 10_000_000.0)) * 100.0 + 0.5)).",
+    "to_pence": "Exact decimal half-up pound-to-pence conversion clamped to [0, £10M]: non-finite or <= 0 returns 0; Python uses Decimal(str(clamped)) * 100 with ROUND_HALF_UP; TypeScript parses canonical decimal digits of Math.min(num, 10_000_000) for num >= 0.005.",
     "monthly_interest_step": "interest_pence = half_up(balance_pence * rate_bps, 120_000).",
     "savings_projection": "target_pence = custom_target_pence if custom_target_pence > 0 else goal_target_pence. If balance_pence >= target_pence: months_to_goal = 0, unreachable = false, projected_balance_pence = balance_pence, total_interest_earned_pence = 0. Else iterate m = 1..600: interest = half_up(pot * gross_rate_bps, 120_000); pot += interest + monthly_contribution_pence + extra_monthly_pence; total_interest += interest; if pot >= target_pence return months_to_goal = m. If loop finishes 600 months without reaching target_pence: months_to_goal = null, unreachable = true.",
     "annual_interest_on_balance_pence": "12-step monthly compounding of gross_rate_bps starting from balance_pence with zero monthly contributions (summing the 12 monthly half_up(pot * gross_rate_bps, 120_000) steps).",
@@ -55,6 +55,86 @@
       "n": 9009000000,
       "d": 120000,
       "expected": 75075
+    }
+  ],
+  "pounds_input_to_pence_cases": [
+    {
+      "id": "zero",
+      "raw_str": "0",
+      "raw_num": 0.0,
+      "expected": 0
+    },
+    {
+      "id": "negative_clamped_to_zero",
+      "raw_str": "-250",
+      "raw_num": -250.0,
+      "expected": 0
+    },
+    {
+      "id": "below_half_penny_rounds_to_zero",
+      "raw_str": "0.0049",
+      "raw_num": 0.0049,
+      "expected": 0
+    },
+    {
+      "id": "exact_half_penny_rounds_up_to_one",
+      "raw_str": "0.005",
+      "raw_num": 0.005,
+      "expected": 1
+    },
+    {
+      "id": "exponent_half_penny_rounds_up",
+      "raw_str": "5e-3",
+      "raw_num": 0.005,
+      "expected": 1
+    },
+    {
+      "id": "binary_float_tie_1_005_rounds_up",
+      "raw_str": "1.005",
+      "raw_num": 1.005,
+      "expected": 101
+    },
+    {
+      "id": "binary_float_tie_10_075_rounds_up",
+      "raw_str": "10.075",
+      "raw_num": 10.075,
+      "expected": 1008
+    },
+    {
+      "id": "just_below_half_penny_19_994",
+      "raw_str": "19.994",
+      "raw_num": 19.994,
+      "expected": 1999
+    },
+    {
+      "id": "half_penny_19_995_rounds_up",
+      "raw_str": "19.995",
+      "raw_num": 19.995,
+      "expected": 2000
+    },
+    {
+      "id": "just_above_half_penny_19_996",
+      "raw_str": "19.996",
+      "raw_num": 19.996,
+      "expected": 2000
+    },
+    {
+      "id": "standard_45_50_pounds",
+      "raw_str": "45.50",
+      "raw_num": 45.5,
+      "expected": 4550
+    },
+    {
+      "id": "near_cap_half_penny_rounds_to_cap",
+      "raw_str": "9999999.995",
+      "raw_num": 9999999.995,
+      "expected": 1000000000
+    },
+    {
+      "id": "above_cap_clamped_to_10m",
+      "raw_str": "999999999",
+      "raw_num": 999999999.0,
+      "expected": 1000000000
     }
   ],
   "persona_spending": {

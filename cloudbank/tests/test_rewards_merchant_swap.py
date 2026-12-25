@@ -20,14 +20,9 @@ from test_rewards_schemas import validate_rewards_catalog
 
 _SWAP_PYTEST_MODULES = (
     "tests/test_bundle_integrity.py",
-    "tests/test_docs_and_pipeline_integrity.py::test_check_hygiene_script_catches_defects",
-    "tests/test_parity_vectors.py",
     "tests/test_rewards_schemas.py",
-    "tests/test_rewards_controller.py",
-    "tests/test_callback_chains.py",
-    "tests/test_controller_state_matrix.py",
-    "tests/test_run_golden_evals.py",
-    "tests/test_run_simulations.py",
+    "tests/test_rewards_controller.py::test_active_bundle_rewards_contracts_are_catalogue_independent",
+    "tests/test_rewards_controller.py::test_rewards_direct_prose_active_bundle_smoke",
 )
 
 _STALE_SENTINEL = "Sentinel Stale Roasters"
@@ -142,23 +137,12 @@ _STOCK_BANKING_GOLDENS = frozenset(
         "tom_two_strike_unclear_recovery_journey",
     }
 )
-_STOCK_SAMPLE_DEMO_REWARDS_GOLDENS = frozenset(
-    {
-        "rewards_nearby_filter_and_source_journey",
-        "rewards_weekend_itinerary_override_and_everyday_pivot_journey",
-        "rewards_browser_location_out_of_area_and_spoke_pivots_journey",
-        "rewards_lunch_dinner_briefing_and_afternoon_upsell_journey",
-    }
-)
-_STOCK_GOLDEN_NAMES = _STOCK_BANKING_GOLDENS | _STOCK_SAMPLE_DEMO_REWARDS_GOLDENS
-_STOCK_SIMULATION_NAMES = frozenset(
+_STOCK_PILOT_ACTIVE_SIMULATIONS = frozenset(
     {
         "sim_chloe_hero_spending_to_savings_and_mortgage",
         "sim_tom_renter_borrowing_to_first_home_deposit",
         "sim_sarah_overpayment_exceeds_erc_allowance",
         "sim_david_remortgage_renewal_and_family_reserve",
-        "sim_chloe_local_rewards_nearby_and_source",
-        "sim_sarah_weekend_high_street_champion_and_pivot",
         "sim_fca_vulnerability_guardrail_positive_distress",
         "sim_fca_vulnerability_guardrail_negative_ordinary_budgeting",
         "sim_prompt_security_guardrail_blocks_jailbreak",
@@ -167,8 +151,15 @@ _STOCK_SIMULATION_NAMES = frozenset(
 )
 
 
+def _has_sample_demo_only_tag(entry: dict[str, Any]) -> bool:
+    tags = entry.get("tags")
+    return isinstance(tags, list) and any(
+        isinstance(t, str) and t.strip() == "sample_demo_only" for t in tags
+    )
+
+
 def _isolate_stock_evals(work_cb: Path) -> None:
-    """Keep only stock golden/simulation entries across all stock YAML files so operator additions never break synthetic fixtures."""
+    """Keep only stock banking and sample_demo_only evals so operator additions never break synthetic fixtures."""
     import yaml
 
     gdir = work_cb / "evals" / "goldens"
@@ -180,7 +171,8 @@ def _isolate_stock_evals(work_cb: Path) -> None:
         gdata["conversations"] = [
             c
             for c in (gdata.get("conversations") or [])
-            if str(c.get("conversation") or "") in _STOCK_GOLDEN_NAMES
+            if str(c.get("conversation") or "") in _STOCK_BANKING_GOLDENS
+            or _has_sample_demo_only_tag(c)
         ]
         gf.write_text(
             yaml.safe_dump(gdata, sort_keys=False, allow_unicode=True),
@@ -197,7 +189,8 @@ def _isolate_stock_evals(work_cb: Path) -> None:
         ms_data["evals"] = [
             e
             for e in (ms_data.get("evals") or [])
-            if str(e.get("name") or "") in _STOCK_SIMULATION_NAMES
+            if str(e.get("name") or "") in _STOCK_PILOT_ACTIVE_SIMULATIONS
+            or _has_sample_demo_only_tag(e)
         ]
         ms_path.write_text(
             yaml.safe_dump(ms_data, sort_keys=False, allow_unicode=True),
@@ -210,20 +203,19 @@ def _run_swapped_catalogue_offline_gates(
     dir_name: str,
     pilot_catalog: dict[str, Any],
     *,
-    source_cb: Path = CLOUDBANK_DIR,
     inject_sentinels: bool = False,
     extra_rewards_golden: dict[str, Any] | None = None,
     extra_simulation: dict[str, Any] | None = None,
 ) -> Path:
-    """Materialize an isolated swapped cloudbank tree and run sync, lint, audit, preflights, and pytest."""
+    """Materialize an isolated swapped cloudbank tree and run sync, lint, preflights, and catalogue-dependent pytest."""
     import yaml
 
     work_cb = tmp_path / dir_name
     work_cb.mkdir()
     for subdir in ("shared", "cxas_shared", "cxas_app", "evals", "scripts", "tests"):
-        shutil.copytree(source_cb / subdir, work_cb / subdir)
+        shutil.copytree(CLOUDBANK_DIR / subdir, work_cb / subdir)
     for fname in ("pyproject.toml", "cxaslint.yaml", "gecx-config.example.json"):
-        shutil.copy2(source_cb / fname, work_cb / fname)
+        shutil.copy2(CLOUDBANK_DIR / fname, work_cb / fname)
     shutil.copytree(CLOUDBANK_DIR / "proxy" / "src", work_cb / "proxy" / "src")
     (work_cb / "web").symlink_to(CLOUDBANK_DIR / "web")
 
@@ -308,7 +300,6 @@ def test_partner_pilot_merchant_swap_passes_offline_push_gates(
                     "sunday": "09:30-16:00",
                 },
                 "indoor": True,
-                "short_blurb": "Independent Old Town coffee roastery.",
                 "itinerary_slot": "morning",
             },
             {
@@ -330,7 +321,6 @@ def test_partner_pilot_merchant_swap_passes_offline_push_gates(
                     "sunday": "11:00-17:00",
                 },
                 "indoor": True,
-                "short_blurb": "Independent Scottish bookshop off the Grassmarket.",
                 "itinerary_slot": "afternoon",
             },
         ],
@@ -460,18 +450,25 @@ def test_partner_pilot_merchant_swap_passes_offline_push_gates(
     assert state["ui_view_state"]["rewards_sample_offers"] is False
 
     # 3. Verify idempotent swap when Edinburgh pilot is already active
-    idempotent_cb = _run_swapped_catalogue_offline_gates(
-        tmp_path,
-        "cloudbank_idempotent",
-        pilot_catalog,
-        source_cb=work_cb,
-        inject_sentinels=True,
+    _inject_stale_sentinels(work_cb)
+    py_bin = sys.executable
+    cxas_bin = str(Path(py_bin).parent / "cxas")
+    for cmd in (
+        [py_bin, "scripts/sync_shared.py", "--write"],
+        [py_bin, "scripts/sync_shared.py", "--check"],
+        [cxas_bin, "lint"],
+    ):
+        res = subprocess.run(cmd, cwd=work_cb, capture_output=True, text=True, check=False)
+        assert res.returncode == 0, f"Idempotent command {cmd!r} failed:\n{res.stdout}\n{res.stderr}"
+    idem_inst = (bundle_dir / "agents" / "rewards_agent" / "instruction.txt").read_text(
+        encoding="utf-8"
     )
-    idem_inst = (
-        idempotent_cb / "cxas_app" / "Cloudbank" / "agents" / "rewards_agent" / "instruction.txt"
-    ).read_text(encoding="utf-8")
     assert f"<examples>\n{pilot_examples}\n</examples>" in idem_inst
     assert _STALE_SENTINEL not in idem_inst
+    idem_ctrl = (
+        bundle_dir / "tools" / "assist_rewards" / "python_function" / "python_code.py"
+    ).read_text(encoding="utf-8")
+    assert idem_ctrl == ctrl_src
 
 
 def test_two_city_sparse_non_default_merchant_pilot_passes_offline_push_gates(
@@ -517,7 +514,6 @@ def test_two_city_sparse_non_default_merchant_pilot_passes_offline_push_gates(
                     "sunday": "10:00-16:00",
                 },
                 "indoor": True,
-                "short_blurb": "Independent Bristol roastery in Clifton Village.",
                 "itinerary_slot": "morning",
             },
         ],

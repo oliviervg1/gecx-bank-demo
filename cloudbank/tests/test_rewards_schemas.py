@@ -173,7 +173,6 @@ def test_sparse_partner_pilot_catalog_passes_push_validator() -> None:
                     "sunday": "closed",
                 },
                 "indoor": True,
-                "short_blurb": "Independent pilot florist in Edinburgh Old Town.",
                 "itinerary_slot": "late_morning",
             }
         ],
@@ -229,7 +228,6 @@ def test_sparse_partner_pilot_catalog_passes_push_validator() -> None:
             "sunday": "closed",
         },
         "indoor": True,
-        "short_blurb": "Independent test venue.",
         "itinerary_slot": "morning",
     }
     invalid_reward_variants = (

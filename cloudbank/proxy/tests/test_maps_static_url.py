@@ -77,7 +77,6 @@ _ISOLATED_CATALOG: dict[str, Any] = {
                 "sunday": "10:00-16:00",
             },
             "indoor": True,
-            "short_blurb": "Stop one.",
             "itinerary_slot": "morning",
         },
         {
@@ -99,7 +98,6 @@ _ISOLATED_CATALOG: dict[str, Any] = {
                 "sunday": "11:00-17:00",
             },
             "indoor": True,
-            "short_blurb": "Stop two.",
             "itinerary_slot": "afternoon",
         },
     ],

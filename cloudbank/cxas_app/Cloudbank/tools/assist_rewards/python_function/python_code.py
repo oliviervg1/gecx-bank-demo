@@ -188,7 +188,7 @@ def assist_rewards(
             return _handle_switch_intent(clean_switch)
 
         rewards_st = dict(context.state.get("rewards_state") or {})
-        return _dispatch_rewards(
+        result = _dispatch_rewards(
             rewards_st,
             (query_type or "").strip(),
             _clean_text_input(categories),
@@ -200,6 +200,8 @@ def assist_rewards(
             (stop_count or "").strip(),
             _clean_text_input(merchant_name),
         )
+        context.state["rewards_state"] = rewards_st
+        return result
     except Exception as exc:
         logger.error("assist_rewards failed (%s)", type(exc).__name__)
         return {
@@ -250,1598 +252,74 @@ _REWARDS_CITIES: dict[str, dict[str, Any]] = {
     },
 }
 _REWARDS_MERCHANTS: tuple[dict[str, Any], ...] = (
-    {
-        "id": "manchester-siop-shop",
-        "name": "Siop Shop",
-        "city": "manchester",
-        "neighbourhood": "Northern Quarter",
-        "address": "53 Tib Street, Manchester",
-        "postcode": "M4 1LS",
-        "lat": 53.4845,
-        "lng": -2.234,
-        "category": "coffee_and_bakery",
-        "reward_type": "free_perk",
-        "reward_badge": "Free doughnut",
-        "estimated_saving_pence": 380,
-        "offer_title": "with any speciality coffee",
-        "typical_spend_pence": 1200,
-        "fallback_hours_by_day": {
-            "weekday": "08:30-16:00",
-            "saturday": "10:00-16:00",
-            "sunday": "10:00-16:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent Northern Quarter coffee bar and handmade doughnut shop on Tib Street.",
-        "itinerary_slot": "morning",
-        "pronunciation_hint": "Siop Shop as Shop Shop",
-    },
-    {
-        "id": "manchester-pollen-bakery",
-        "name": "Pollen Bakery",
-        "city": "manchester",
-        "neighbourhood": "Ancoats",
-        "address": "8 New Union Street, Manchester",
-        "postcode": "M4 6FQ",
-        "lat": 53.4838,
-        "lng": -2.2247,
-        "category": "coffee_and_bakery",
-        "reward_type": "percentage_off",
-        "discount_pct": 15,
-        "offer_title": "viennoiserie and sourdough bakes",
-        "typical_spend_pence": 1400,
-        "fallback_hours_by_day": {
-            "weekday": "08:00-16:00",
-            "saturday": "08:30-16:00",
-            "sunday": "08:30-16:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent Ancoats sourdough bakery and viennoiserie kitchen overlooking New Islington Marina.",
-        "itinerary_slot": "morning",
-    },
-    {
-        "id": "manchester-foundation-coffee",
-        "name": "Foundation Coffee House",
-        "city": "manchester",
-        "neighbourhood": "Northern Quarter",
-        "address": "Sevendale House, Lever Street, Manchester",
-        "postcode": "M1 1JB",
-        "lat": 53.4825,
-        "lng": -2.2345,
-        "category": "coffee_and_bakery",
-        "reward_type": "cashback",
-        "discount_pct": 12,
-        "offer_title": "artisan coffee and breakfast bowls",
-        "typical_spend_pence": 1300,
-        "fallback_hours_by_day": {
-            "weekday": "07:30-18:00",
-            "saturday": "08:30-18:00",
-            "sunday": "09:00-17:30",
-        },
-        "indoor": True,
-        "short_blurb": "Spacious Northern Quarter independent coffee house serving seasonal roasts and brunch.",
-        "itinerary_slot": "morning",
-    },
-    {
-        "id": "manchester-evelyns-cafe-bar",
-        "name": "Evelyn's Cafe Bar",
-        "city": "manchester",
-        "neighbourhood": "Northern Quarter",
-        "address": "44 Tib Street, Manchester",
-        "postcode": "M4 1LA",
-        "lat": 53.4829,
-        "lng": -2.2357,
-        "category": "dining",
-        "reward_type": "percentage_off",
-        "discount_pct": 15,
-        "offer_title": "brunch and lunch dishes",
-        "typical_spend_pence": 2800,
-        "fallback_hours_by_day": {
-            "weekday": "09:00-22:00",
-            "saturday": "09:00-22:30",
-            "sunday": "09:00-21:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent Tib Street kitchen serving seasonal brunch, bowls, and small plates.",
-        "itinerary_slot": "lunch",
-    },
-    {
-        "id": "manchester-bundobust",
-        "name": "Bundobust Manchester",
-        "city": "manchester",
-        "neighbourhood": "Piccadilly",
-        "address": "61 Piccadilly, Manchester",
-        "postcode": "M1 2AG",
-        "lat": 53.4809,
-        "lng": -2.2346,
-        "category": "dining",
-        "reward_type": "fixed_off",
-        "discount_pence": 500,
-        "min_spend_pence": 2500,
-        "offer_title": "Indian street food and craft beer",
-        "typical_spend_pence": 3000,
-        "fallback_hours_by_day": {
-            "weekday": "12:00-22:00",
-            "saturday": "12:00-22:30",
-            "sunday": "12:00-21:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent vegetarian Indian street food canteen and craft beer taproom near Piccadilly.",
-        "itinerary_slot": "lunch",
-    },
-    {
-        "id": "manchester-rudys-ancoats",
-        "name": "Rudy's Pizza Napoletana",
-        "city": "manchester",
-        "neighbourhood": "Ancoats",
-        "address": "9 Cotton Street, Manchester",
-        "postcode": "M4 5BF",
-        "lat": 53.4841,
-        "lng": -2.2293,
-        "category": "dining",
-        "reward_type": "cashback",
-        "discount_pct": 10,
-        "offer_title": "Neapolitan pizza and sides",
-        "typical_spend_pence": 2600,
-        "fallback_hours_by_day": {
-            "weekday": "12:00-22:00",
-            "saturday": "12:00-22:30",
-            "sunday": "12:00-21:30",
-        },
-        "indoor": True,
-        "short_blurb": "Neighbourhood pizzeria in Cutting Room Square making slow-fermented Neapolitan dough daily.",
-        "itinerary_slot": "lunch",
-    },
-    {
-        "id": "manchester-mackie-mayor",
-        "name": "Mackie Mayor",
-        "city": "manchester",
-        "neighbourhood": "Northern Quarter",
-        "address": "1 Eagle Street, Manchester",
-        "postcode": "M4 5BU",
-        "lat": 53.4855,
-        "lng": -2.2349,
-        "category": "food_markets",
-        "reward_type": "fixed_off",
-        "discount_pence": 400,
-        "min_spend_pence": 2000,
-        "offer_title": "independent food hall kitchens",
-        "typical_spend_pence": 2600,
-        "fallback_hours_by_day": {
-            "weekday": "09:00-22:00",
-            "saturday": "09:00-22:00",
-            "sunday": "09:00-18:00",
-        },
-        "indoor": True,
-        "short_blurb": "Restored Victorian market hall bringing together independent kitchens, bakeries, and wine bars.",
-        "itinerary_slot": "lunch",
-    },
-    {
-        "id": "manchester-ancoats-general-store",
-        "name": "Ancoats General Store",
-        "city": "manchester",
-        "neighbourhood": "Ancoats",
-        "address": "57 Great Ancoats Street, Manchester",
-        "postcode": "M4 5AB",
-        "lat": 53.4835,
-        "lng": -2.2309,
-        "category": "food_markets",
-        "reward_type": "percentage_off",
-        "discount_pct": 10,
-        "offer_title": "local deli provisions and craft drinks",
-        "typical_spend_pence": 2200,
-        "fallback_hours_by_day": {
-            "weekday": "07:30-21:30",
-            "saturday": "08:00-21:30",
-            "sunday": "08:30-20:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent neighbourhood grocer, bakery counter, and refill pantry in Ancoats.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "manchester-unitom",
-        "name": "UNITOM",
-        "city": "manchester",
-        "neighbourhood": "Northern Quarter",
-        "address": "1a Stevenson Square, Manchester",
-        "postcode": "M1 1DN",
-        "lat": 53.4829,
-        "lng": -2.2339,
-        "category": "shops",
-        "reward_type": "percentage_off",
-        "discount_pct": 15,
-        "offer_title": "design books and prints",
-        "typical_spend_pence": 2400,
-        "fallback_hours_by_day": {
-            "weekday": "10:00-18:00",
-            "saturday": "10:00-18:00",
-            "sunday": "11:00-17:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent art, magazine, and design shop on Stevenson Square.",
-        "itinerary_slot": "late_morning",
-        "pronunciation_hint": "UNITOM as Unitom",
-    },
-    {
-        "id": "manchester-piccadilly-records",
-        "name": "Piccadilly Records",
-        "city": "manchester",
-        "neighbourhood": "Northern Quarter",
-        "address": "53 Oldham Street, Manchester",
-        "postcode": "M1 1JR",
-        "lat": 53.4829,
-        "lng": -2.2357,
-        "category": "shops",
-        "reward_type": "fixed_off",
-        "discount_pence": 500,
-        "min_spend_pence": 3000,
-        "offer_title": "vinyl records and independent releases",
-        "typical_spend_pence": 3200,
-        "fallback_hours_by_day": {
-            "weekday": "10:00-18:00",
-            "saturday": "10:00-18:00",
-            "sunday": "11:00-17:00",
-        },
-        "indoor": True,
-        "short_blurb": "Landmark independent Manchester record shop curating vinyl, CDs, and local music.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "manchester-frog-flowers",
-        "name": "Frog Flowers",
-        "city": "manchester",
-        "neighbourhood": "Northern Quarter",
-        "address": "51 Turner Street, Manchester",
-        "postcode": "M4 1DN",
-        "lat": 53.4835,
-        "lng": -2.2367,
-        "category": "florists",
-        "reward_type": "percentage_off",
-        "discount_pct": 15,
-        "offer_title": "seasonal bouquets and plants",
-        "typical_spend_pence": 3000,
-        "fallback_hours_by_day": {
-            "weekday": "09:30-17:30",
-            "saturday": "10:00-17:00",
-            "sunday": "closed",
-        },
-        "indoor": True,
-        "short_blurb": "Independent Northern Quarter florist specialising in seasonal cut stems and houseplants.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "manchester-flourish-florist",
-        "name": "Flourish Manchester",
-        "city": "manchester",
-        "neighbourhood": "Northern Quarter",
-        "address": "68 Oldham Street, Manchester",
-        "postcode": "M4 1LE",
-        "lat": 53.4834,
-        "lng": -2.2341,
-        "category": "florists",
-        "reward_type": "free_perk",
-        "reward_badge": "Free mini plant",
-        "estimated_saving_pence": 600,
-        "offer_title": "with seasonal cut-stem orders",
-        "typical_spend_pence": 2800,
-        "fallback_hours_by_day": {
-            "weekday": "10:00-17:30",
-            "saturday": "10:00-17:30",
-            "sunday": "11:00-16:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent botanical studio offering British-grown blooms, dried stems, and planters.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "manchester-yoga-soul",
-        "name": "Yoga Soul Manchester",
-        "city": "manchester",
-        "neighbourhood": "Northern Quarter",
-        "address": "49a Newton Street, Manchester",
-        "postcode": "M1 1FT",
-        "lat": 53.4818,
-        "lng": -2.2333,
-        "category": "wellness",
-        "reward_type": "free_perk",
-        "reward_badge": "Free guest pass",
-        "estimated_saving_pence": 1400,
-        "offer_title": "on drop-in studio yoga classes",
-        "typical_spend_pence": 2000,
-        "fallback_hours_by_day": {
-            "weekday": "07:00-20:30",
-            "saturday": "08:30-16:00",
-            "sunday": "09:00-16:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent Northern Quarter yoga and breathwork studio welcoming all experience levels.",
-        "itinerary_slot": "morning",
-    },
-    {
-        "id": "manchester-form-pilates",
-        "name": "Form Pilates Studio",
-        "city": "manchester",
-        "neighbourhood": "Ancoats",
-        "address": "24 Blossom Street, Manchester",
-        "postcode": "M4 5AF",
-        "lat": 53.4841,
-        "lng": -2.2302,
-        "category": "wellness",
-        "reward_type": "cashback",
-        "discount_pct": 15,
-        "offer_title": "reformer pilates and recovery sessions",
-        "typical_spend_pence": 2400,
-        "fallback_hours_by_day": {
-            "weekday": "07:00-20:00",
-            "saturday": "08:00-17:00",
-            "sunday": "09:00-15:00",
-        },
-        "indoor": True,
-        "short_blurb": "Boutique Ancoats reformer pilates and mobility studio in a converted mill space.",
-        "itinerary_slot": "afternoon",
-    },
-    {
-        "id": "manchester-home",
-        "name": "HOME Manchester",
-        "city": "manchester",
-        "neighbourhood": "First Street",
-        "address": "2 Tony Wilson Place, Manchester",
-        "postcode": "M15 4FN",
-        "lat": 53.4729,
-        "lng": -2.2466,
-        "category": "activities",
-        "reward_type": "two_for_one",
-        "estimated_saving_pence": 1200,
-        "offer_title": "independent cinema tickets",
-        "typical_spend_pence": 2400,
-        "fallback_hours_by_day": {
-            "weekday": "11:00-22:00",
-            "saturday": "11:00-22:00",
-            "sunday": "11:00-21:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent arts centre with cinema screens, contemporary galleries, and theatre.",
-        "itinerary_slot": "afternoon",
-        "pronunciation_hint": "HOME Manchester as Home Manchester",
-    },
-    {
-        "id": "manchester-craft-design-centre",
-        "name": "Manchester Craft and Design Centre",
-        "city": "manchester",
-        "neighbourhood": "Northern Quarter",
-        "address": "17 Oak Street, Manchester",
-        "postcode": "M4 5JD",
-        "lat": 53.4841,
-        "lng": -2.2358,
-        "category": "activities",
-        "reward_type": "two_for_one",
-        "estimated_saving_pence": 1500,
-        "offer_title": "weekend maker studio workshops",
-        "typical_spend_pence": 3000,
-        "fallback_hours_by_day": {
-            "weekday": "10:00-17:30",
-            "saturday": "10:00-17:30",
-            "sunday": "11:00-17:00",
-        },
-        "indoor": True,
-        "short_blurb": "Victorian fish market housing over thirty independent designer-maker studios and craft classes.",
-        "itinerary_slot": "afternoon",
-    },
-    {
-        "id": "leeds-laynes-espresso",
-        "name": "Laynes",
-        "city": "leeds",
-        "neighbourhood": "City Centre",
-        "address": "16 New Station Street, Leeds",
-        "postcode": "LS1 5DL",
-        "lat": 53.7954,
-        "lng": -1.5451,
-        "category": "coffee_and_bakery",
-        "reward_type": "free_perk",
-        "reward_badge": "Free pastry",
-        "estimated_saving_pence": 350,
-        "offer_title": "with any speciality coffee",
-        "typical_spend_pence": 1200,
-        "fallback_hours_by_day": {
-            "weekday": "07:30-16:00",
-            "saturday": "08:30-16:00",
-            "sunday": "09:00-15:30",
-        },
-        "indoor": True,
-        "short_blurb": "Independent coffee roaster and bakery kitchen beside Leeds Station.",
-        "itinerary_slot": "morning",
-    },
-    {
-        "id": "leeds-kapow-coffee",
-        "name": "Kapow Coffee",
-        "city": "leeds",
-        "neighbourhood": "Thornton's Arcade",
-        "address": "15 Thornton's Arcade, Leeds",
-        "postcode": "LS1 6LQ",
-        "lat": 53.7987,
-        "lng": -1.5428,
-        "category": "coffee_and_bakery",
-        "reward_type": "percentage_off",
-        "discount_pct": 15,
-        "offer_title": "filter coffee and seasonal bakes",
-        "typical_spend_pence": 1100,
-        "fallback_hours_by_day": {
-            "weekday": "08:00-17:00",
-            "saturday": "09:00-17:00",
-            "sunday": "10:00-16:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent espresso bar tucked inside Thornton's Arcade pouring rotating UK roasters.",
-        "itinerary_slot": "morning",
-    },
-    {
-        "id": "leeds-mrs-athas",
-        "name": "Mrs Atha's",
-        "city": "leeds",
-        "neighbourhood": "City Centre",
-        "address": "18 Central Road, Leeds",
-        "postcode": "LS1 6DE",
-        "lat": 53.7966,
-        "lng": -1.5411,
-        "category": "coffee_and_bakery",
-        "reward_type": "cashback",
-        "discount_pct": 10,
-        "offer_title": "morning coffee and brunch plates",
-        "typical_spend_pence": 1400,
-        "fallback_hours_by_day": {
-            "weekday": "08:00-16:30",
-            "saturday": "08:30-17:00",
-            "sunday": "09:00-16:30",
-        },
-        "indoor": True,
-        "short_blurb": "Family-run independent Leeds coffee shop known for homemade cakes and hot brunches.",
-        "itinerary_slot": "morning",
-    },
-    {
-        "id": "leeds-friends-of-ham",
-        "name": "Friends of Ham",
-        "city": "leeds",
-        "neighbourhood": "City Centre",
-        "address": "4-8 New Station Street, Leeds",
-        "postcode": "LS1 5DL",
-        "lat": 53.7954,
-        "lng": -1.5451,
-        "category": "dining",
-        "reward_type": "fixed_off",
-        "discount_pence": 500,
-        "min_spend_pence": 2500,
-        "offer_title": "sharing boards and lunch",
-        "typical_spend_pence": 3000,
-        "fallback_hours_by_day": {
-            "weekday": "12:00-22:00",
-            "saturday": "12:00-22:30",
-            "sunday": "12:00-20:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent charcuterie, cheese, and craft drinks kitchen in central Leeds.",
-        "itinerary_slot": "lunch",
-    },
-    {
-        "id": "leeds-bundobust",
-        "name": "Bundobust Leeds",
-        "city": "leeds",
-        "neighbourhood": "Mill Hill",
-        "address": "6 Mill Hill, Leeds",
-        "postcode": "LS1 5DQ",
-        "lat": 53.7953,
-        "lng": -1.5455,
-        "category": "dining",
-        "reward_type": "percentage_off",
-        "discount_pct": 15,
-        "offer_title": "Gujarati street food and craft beer",
-        "typical_spend_pence": 2600,
-        "fallback_hours_by_day": {
-            "weekday": "12:00-22:00",
-            "saturday": "12:00-22:30",
-            "sunday": "12:00-21:00",
-        },
-        "indoor": True,
-        "short_blurb": "Original Leeds home of vegetarian Gujarati street food paired with independent Yorkshire beers.",
-        "itinerary_slot": "lunch",
-    },
-    {
-        "id": "leeds-whitelocks",
-        "name": "Whitelock's Ale House",
-        "city": "leeds",
-        "neighbourhood": "Briggate",
-        "address": "Turk's Head Yard, Briggate, Leeds",
-        "postcode": "LS1 6HB",
-        "lat": 53.7972,
-        "lng": -1.5429,
-        "category": "dining",
-        "reward_type": "cashback",
-        "discount_pct": 12,
-        "offer_title": "Yorkshire pub lunches and ales",
-        "typical_spend_pence": 2800,
-        "fallback_hours_by_day": {
-            "weekday": "11:00-23:00",
-            "saturday": "11:00-23:00",
-            "sunday": "12:00-21:30",
-        },
-        "indoor": True,
-        "short_blurb": "Historic independent Victorian pub tucked off Briggate serving seasonal Yorkshire dishes.",
-        "itinerary_slot": "lunch",
-    },
-    {
-        "id": "leeds-kirkgate-market-kitchen",
-        "name": "Kirkgate Market Kitchen",
-        "city": "leeds",
-        "neighbourhood": "Kirkgate",
-        "address": "Vicar Lane, Leeds",
-        "postcode": "LS2 7HY",
-        "lat": 53.7976,
-        "lng": -1.5383,
-        "category": "food_markets",
-        "reward_type": "fixed_off",
-        "discount_pence": 300,
-        "min_spend_pence": 1500,
-        "offer_title": "independent food market stalls",
-        "typical_spend_pence": 1800,
-        "fallback_hours_by_day": {
-            "weekday": "08:00-17:30",
-            "saturday": "08:00-17:30",
-            "sunday": "closed",
-        },
-        "indoor": True,
-        "short_blurb": "Historic indoor market hall featuring independent street food kitchens and Yorkshire produce.",
-        "itinerary_slot": "lunch",
-    },
-    {
-        "id": "leeds-george-and-joseph",
-        "name": "George & Joseph Cheesemongers",
-        "city": "leeds",
-        "neighbourhood": "Chapel Allerton",
-        "address": "140 Harrogate Road, Leeds",
-        "postcode": "LS7 4NZ",
-        "lat": 53.8308,
-        "lng": -1.5382,
-        "category": "food_markets",
-        "reward_type": "percentage_off",
-        "discount_pct": 10,
-        "offer_title": "Yorkshire farmhouse cheeses and deli",
-        "typical_spend_pence": 2400,
-        "fallback_hours_by_day": {
-            "weekday": "09:30-17:30",
-            "saturday": "09:00-17:00",
-            "sunday": "10:00-15:00",
-        },
-        "indoor": True,
-        "short_blurb": "Specialist independent Leeds cheesemonger championing small Yorkshire dairies and chutneys.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "leeds-village-books",
-        "name": "Village",
-        "city": "leeds",
-        "neighbourhood": "Thornton's Arcade",
-        "address": "10-12 Thornton's Arcade, Leeds",
-        "postcode": "LS1 6LQ",
-        "lat": 53.7987,
-        "lng": -1.5428,
-        "category": "shops",
-        "reward_type": "percentage_off",
-        "discount_pct": 15,
-        "offer_title": "books, zines, and prints",
-        "typical_spend_pence": 2200,
-        "fallback_hours_by_day": {
-            "weekday": "10:30-17:30",
-            "saturday": "10:00-17:30",
-            "sunday": "11:00-16:30",
-        },
-        "indoor": True,
-        "short_blurb": "Independent art bookshop and gallery inside historic Thornton's Arcade.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "leeds-jumbo-records",
-        "name": "Jumbo Records",
-        "city": "leeds",
-        "neighbourhood": "Merrion Centre",
-        "address": "1-3 Merrion Centre, Leeds",
-        "postcode": "LS2 8NG",
-        "lat": 53.8016,
-        "lng": -1.544,
-        "category": "shops",
-        "reward_type": "fixed_off",
-        "discount_pence": 500,
-        "min_spend_pence": 3000,
-        "offer_title": "independent vinyl and music",
-        "typical_spend_pence": 3200,
-        "fallback_hours_by_day": {
-            "weekday": "09:30-17:30",
-            "saturday": "09:30-17:30",
-            "sunday": "11:00-16:00",
-        },
-        "indoor": True,
-        "short_blurb": "Long-standing independent Leeds record store stocking vinyl, gig tickets, and local bands.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "leeds-the-plant-point",
-        "name": "The Plant Point",
-        "city": "leeds",
-        "neighbourhood": "Corn Exchange",
-        "address": "Leeds Corn Exchange, Call Lane, Leeds",
-        "postcode": "LS1 7BR",
-        "lat": 53.7959,
-        "lng": -1.5402,
-        "category": "florists",
-        "reward_type": "percentage_off",
-        "discount_pct": 15,
-        "offer_title": "indoor plants and dried stems",
-        "typical_spend_pence": 2600,
-        "fallback_hours_by_day": {
-            "weekday": "10:00-17:30",
-            "saturday": "10:00-17:30",
-            "sunday": "10:30-16:30",
-        },
-        "indoor": True,
-        "short_blurb": "Independent botanical studio and florist inside Leeds Corn Exchange.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "leeds-daisy-chain-florist",
-        "name": "The Daisy Chain",
-        "city": "leeds",
-        "neighbourhood": "Grand Arcade",
-        "address": "25 Grand Arcade, Leeds",
-        "postcode": "LS1 6PG",
-        "lat": 53.8002,
-        "lng": -1.5403,
-        "category": "florists",
-        "reward_type": "free_perk",
-        "reward_badge": "Free gift wrap",
-        "estimated_saving_pence": 450,
-        "offer_title": "on hand-tied seasonal bouquets",
-        "typical_spend_pence": 2800,
-        "fallback_hours_by_day": {
-            "weekday": "09:30-17:00",
-            "saturday": "09:30-17:00",
-            "sunday": "closed",
-        },
-        "indoor": True,
-        "short_blurb": "Independent Grand Arcade florist creating seasonal British bouquets and potted arrangements.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "leeds-yoga-hero",
-        "name": "Yoga Hero",
-        "city": "leeds",
-        "neighbourhood": "Leeds Dock",
-        "address": "Leeds Dock, Boulevard, Leeds",
-        "postcode": "LS10 1PZ",
-        "lat": 53.7905,
-        "lng": -1.5318,
-        "category": "wellness",
-        "reward_type": "free_perk",
-        "reward_badge": "Free intro class",
-        "estimated_saving_pence": 1200,
-        "offer_title": "for waterfront yoga and pilates",
-        "typical_spend_pence": 1800,
-        "fallback_hours_by_day": {
-            "weekday": "07:00-20:30",
-            "saturday": "08:30-16:30",
-            "sunday": "09:00-16:00",
-        },
-        "indoor": True,
-        "short_blurb": "Community-focused yoga and mindfulness studio overlooking the water at Leeds Dock.",
-        "itinerary_slot": "morning",
-    },
-    {
-        "id": "leeds-calls-recovery",
-        "name": "Calls Recovery & Sauna",
-        "city": "leeds",
-        "neighbourhood": "The Calls",
-        "address": "36 The Calls, Leeds",
-        "postcode": "LS2 7EY",
-        "lat": 53.7945,
-        "lng": -1.5371,
-        "category": "wellness",
-        "reward_type": "cashback",
-        "discount_pct": 15,
-        "offer_title": "contrast sauna and cold plunge sessions",
-        "typical_spend_pence": 2500,
-        "fallback_hours_by_day": {
-            "weekday": "07:30-21:00",
-            "saturday": "08:30-19:00",
-            "sunday": "09:00-18:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent Nordic-style sauna and recovery space by the River Aire on The Calls.",
-        "itinerary_slot": "afternoon",
-    },
-    {
-        "id": "leeds-corn-exchange-makers",
-        "name": "Leeds Corn Exchange",
-        "city": "leeds",
-        "neighbourhood": "Call Lane",
-        "address": "Call Lane, Leeds",
-        "postcode": "LS1 7BR",
-        "lat": 53.7959,
-        "lng": -1.5402,
-        "category": "activities",
-        "reward_type": "two_for_one",
-        "estimated_saving_pence": 1400,
-        "offer_title": "weekend maker workshops",
-        "typical_spend_pence": 2800,
-        "fallback_hours_by_day": {
-            "weekday": "10:00-18:00",
-            "saturday": "10:00-18:00",
-            "sunday": "10:30-16:30",
-        },
-        "indoor": True,
-        "short_blurb": "Victorian domed landmark hosting independent makers, boutiques, and weekend workshops.",
-        "itinerary_slot": "afternoon",
-    },
-    {
-        "id": "leeds-hyde-park-picture-house",
-        "name": "Hyde Park Picture House",
-        "city": "leeds",
-        "neighbourhood": "Hyde Park",
-        "address": "73 Brudenell Road, Leeds",
-        "postcode": "LS6 1JD",
-        "lat": 53.8117,
-        "lng": -1.5707,
-        "category": "activities",
-        "reward_type": "two_for_one",
-        "estimated_saving_pence": 1100,
-        "offer_title": "independent cinema screenings",
-        "typical_spend_pence": 2200,
-        "fallback_hours_by_day": {
-            "weekday": "12:00-22:30",
-            "saturday": "11:00-22:30",
-            "sunday": "11:00-22:00",
-        },
-        "indoor": True,
-        "short_blurb": "Grade II listed gas-lit independent cinema screening world cinema and restorations.",
-        "itinerary_slot": "afternoon",
-    },
-    {
-        "id": "bristol-primrose-cafe",
-        "name": "Primrose Cafe",
-        "city": "bristol",
-        "neighbourhood": "Clifton Village",
-        "address": "1 Boyce's Avenue, Clifton, Bristol",
-        "postcode": "BS8 4AA",
-        "lat": 51.4554,
-        "lng": -2.6183,
-        "category": "coffee_and_bakery",
-        "reward_type": "percentage_off",
-        "discount_pct": 15,
-        "offer_title": "morning coffee and bakes",
-        "typical_spend_pence": 1400,
-        "fallback_hours_by_day": {
-            "weekday": "08:30-17:00",
-            "saturday": "08:30-17:30",
-            "sunday": "09:00-17:00",
-        },
-        "indoor": True,
-        "short_blurb": "Neighbourhood Clifton Village cafe known for homemade cakes and morning coffee.",
-        "itinerary_slot": "morning",
-    },
-    {
-        "id": "bristol-harts-bakery",
-        "name": "Hart's Bakery",
-        "city": "bristol",
-        "neighbourhood": "Temple Meads",
-        "address": "Arch 35 Lower Approach Road, Bristol",
-        "postcode": "BS1 6QS",
-        "lat": 51.449,
-        "lng": -2.5819,
-        "category": "coffee_and_bakery",
-        "reward_type": "free_perk",
-        "reward_badge": "Free sourdough bun",
-        "estimated_saving_pence": 350,
-        "offer_title": "with any hot drink",
-        "typical_spend_pence": 1200,
-        "fallback_hours_by_day": {
-            "weekday": "07:00-15:00",
-            "saturday": "08:00-15:00",
-            "sunday": "closed",
-        },
-        "indoor": True,
-        "short_blurb": "Independent railway-arch bakery turning out sourdough loaves, pastel de nata, and seasonal bakes.",
-        "itinerary_slot": "morning",
-    },
-    {
-        "id": "bristol-small-street-espresso",
-        "name": "Small Street Espresso",
-        "city": "bristol",
-        "neighbourhood": "Old City",
-        "address": "23 Small Street, Bristol",
-        "postcode": "BS1 1DW",
-        "lat": 51.4548,
-        "lng": -2.5943,
-        "category": "coffee_and_bakery",
-        "reward_type": "cashback",
-        "discount_pct": 12,
-        "offer_title": "single-origin espresso and pastries",
-        "typical_spend_pence": 1100,
-        "fallback_hours_by_day": {
-            "weekday": "07:30-16:00",
-            "saturday": "09:00-16:30",
-            "sunday": "09:30-16:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent Old City coffee bar highlighting small-batch UK roasters and local bakes.",
-        "itinerary_slot": "morning",
-    },
-    {
-        "id": "bristol-no1-harbourside",
-        "name": "No. 1 Harbourside",
-        "city": "bristol",
-        "neighbourhood": "Harbourside",
-        "address": "1 Canons Road, Harbourside, Bristol",
-        "postcode": "BS1 5UH",
-        "lat": 51.4509,
-        "lng": -2.5984,
-        "category": "dining",
-        "reward_type": "fixed_off",
-        "discount_pence": 500,
-        "min_spend_pence": 2500,
-        "offer_title": "seasonal harbourside lunch",
-        "typical_spend_pence": 2800,
-        "fallback_hours_by_day": {
-            "weekday": "11:00-23:00",
-            "saturday": "11:00-23:00",
-            "sunday": "11:00-22:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent waterfront kitchen focused on local West Country produce.",
-        "itinerary_slot": "lunch",
-    },
-    {
-        "id": "bristol-root-wapping-wharf",
-        "name": "Root",
-        "city": "bristol",
-        "neighbourhood": "Wapping Wharf",
-        "address": "Unit 9 Cargo 1, Gaol Ferry Steps, Bristol",
-        "postcode": "BS1 6WP",
-        "lat": 51.447,
-        "lng": -2.5991,
-        "category": "dining",
-        "reward_type": "percentage_off",
-        "discount_pct": 15,
-        "offer_title": "vegetable-led small plates",
-        "typical_spend_pence": 3400,
-        "fallback_hours_by_day": {
-            "weekday": "12:00-22:00",
-            "saturday": "12:00-22:00",
-            "sunday": "12:00-16:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent shipping-container restaurant celebrating seasonal Somerset vegetables and growers.",
-        "itinerary_slot": "lunch",
-    },
-    {
-        "id": "bristol-caper-and-cure",
-        "name": "Caper and Cure",
-        "city": "bristol",
-        "neighbourhood": "Stokes Croft",
-        "address": "108A Stokes Croft, Bristol",
-        "postcode": "BS1 3RU",
-        "lat": 51.4641,
-        "lng": -2.5895,
-        "category": "dining",
-        "reward_type": "cashback",
-        "discount_pct": 10,
-        "offer_title": "seasonal West Country dining",
-        "typical_spend_pence": 3600,
-        "fallback_hours_by_day": {
-            "weekday": "12:00-22:00",
-            "saturday": "12:00-22:30",
-            "sunday": "12:00-20:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent neighbourhood bistro on Stokes Croft serving rotating local tasting plates.",
-        "itinerary_slot": "lunch",
-    },
-    {
-        "id": "bristol-st-nicholas-market",
-        "name": "St Nicholas Market Food Hall",
-        "city": "bristol",
-        "neighbourhood": "Old City",
-        "address": "Corn Street, Bristol",
-        "postcode": "BS1 1JQ",
-        "lat": 51.4544,
-        "lng": -2.5935,
-        "category": "food_markets",
-        "reward_type": "fixed_off",
-        "discount_pence": 300,
-        "min_spend_pence": 1500,
-        "offer_title": "independent street food traders",
-        "typical_spend_pence": 1800,
-        "fallback_hours_by_day": {
-            "weekday": "09:30-17:00",
-            "saturday": "09:30-17:00",
-            "sunday": "closed",
-        },
-        "indoor": True,
-        "short_blurb": "Georgian covered market packed with independent Bristol street food stalls and delis.",
-        "itinerary_slot": "lunch",
-    },
-    {
-        "id": "bristol-better-food-wapping",
-        "name": "Better Food Wapping Wharf",
-        "city": "bristol",
-        "neighbourhood": "Wapping Wharf",
-        "address": "1-5 Gaol Ferry Steps, Bristol",
-        "postcode": "BS1 6WE",
-        "lat": 51.4464,
-        "lng": -2.5998,
-        "category": "food_markets",
-        "reward_type": "percentage_off",
-        "discount_pct": 10,
-        "offer_title": "organic local groceries and deli",
-        "typical_spend_pence": 2600,
-        "fallback_hours_by_day": {
-            "weekday": "08:00-20:00",
-            "saturday": "08:30-20:00",
-            "sunday": "09:00-18:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent organic grocer and ethical deli sourcing fruit, veg, and bread around Bristol.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "bristol-heron-books",
-        "name": "Heron Books",
-        "city": "bristol",
-        "neighbourhood": "Clifton Village",
-        "address": "7a Regent Street, Clifton, Bristol",
-        "postcode": "BS8 4HW",
-        "lat": 51.4537,
-        "lng": -2.618,
-        "category": "shops",
-        "reward_type": "percentage_off",
-        "discount_pct": 15,
-        "offer_title": "fiction and local guides",
-        "typical_spend_pence": 2000,
-        "fallback_hours_by_day": {
-            "weekday": "09:30-17:30",
-            "saturday": "09:30-17:30",
-            "sunday": "11:00-16:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent Clifton bookshop with curated fiction, non-fiction, and cards.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "bristol-rough-trade",
-        "name": "Rough Trade Bristol",
-        "city": "bristol",
-        "neighbourhood": "Old City",
-        "address": "3 New Bridewell, Nelson Street, Bristol",
-        "postcode": "BS1 2QD",
-        "lat": 51.4571,
-        "lng": -2.5931,
-        "category": "shops",
-        "reward_type": "fixed_off",
-        "discount_pence": 500,
-        "min_spend_pence": 3000,
-        "offer_title": "vinyl records and books",
-        "typical_spend_pence": 3200,
-        "fallback_hours_by_day": {
-            "weekday": "10:00-19:00",
-            "saturday": "10:00-19:00",
-            "sunday": "11:00-17:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent record store, bookshop, and live music space on Nelson Street.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "bristol-floral-design",
-        "name": "Bristol Floral Design",
-        "city": "bristol",
-        "neighbourhood": "Clifton Village",
-        "address": "1 Waterloo Street, Clifton, Bristol",
-        "postcode": "BS8 4BT",
-        "lat": 51.4551,
-        "lng": -2.6205,
-        "category": "florists",
-        "reward_type": "percentage_off",
-        "discount_pct": 15,
-        "offer_title": "hand-tied bouquets",
-        "typical_spend_pence": 3000,
-        "fallback_hours_by_day": {
-            "weekday": "09:00-17:30",
-            "saturday": "09:30-17:00",
-            "sunday": "closed",
-        },
-        "indoor": True,
-        "short_blurb": "Independent Clifton florist crafting seasonal bouquets from British growers.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "bristol-wild-leaf",
-        "name": "Wild Leaf",
-        "city": "bristol",
-        "neighbourhood": "Gloucester Road",
-        "address": "64 Gloucester Road, Bristol",
-        "postcode": "BS7 8BH",
-        "lat": 51.4735,
-        "lng": -2.5915,
-        "category": "florists",
-        "reward_type": "free_perk",
-        "reward_badge": "Free care kit",
-        "estimated_saving_pence": 500,
-        "offer_title": "with any houseplant purchase",
-        "typical_spend_pence": 2400,
-        "fallback_hours_by_day": {
-            "weekday": "10:00-17:30",
-            "saturday": "10:00-17:30",
-            "sunday": "11:00-16:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent Gloucester Road botanical shop specialising in rare houseplants and ceramics.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "bristol-trika-yoga",
-        "name": "Trika Yoga",
-        "city": "bristol",
-        "neighbourhood": "Bedminster",
-        "address": "126 North Street, Bristol",
-        "postcode": "BS3 1HF",
-        "lat": 51.4405,
-        "lng": -2.6067,
-        "category": "wellness",
-        "reward_type": "free_perk",
-        "reward_badge": "Free guest class",
-        "estimated_saving_pence": 1300,
-        "offer_title": "on yoga and breathwork sessions",
-        "typical_spend_pence": 2000,
-        "fallback_hours_by_day": {
-            "weekday": "07:00-20:30",
-            "saturday": "08:30-16:30",
-            "sunday": "09:00-16:00",
-        },
-        "indoor": True,
-        "short_blurb": "Warm independent South Bristol studio running daily vinyasa, yin, and restorative classes.",
-        "itinerary_slot": "morning",
-    },
-    {
-        "id": "bristol-clifton-pilates",
-        "name": "Clifton Pilates Studio",
-        "city": "bristol",
-        "neighbourhood": "Clifton Village",
-        "address": "28 Princess Victoria Street, Clifton, Bristol",
-        "postcode": "BS8 4BU",
-        "lat": 51.4547,
-        "lng": -2.6202,
-        "category": "wellness",
-        "reward_type": "cashback",
-        "discount_pct": 15,
-        "offer_title": "small-group pilates classes",
-        "typical_spend_pence": 2600,
-        "fallback_hours_by_day": {
-            "weekday": "07:30-19:30",
-            "saturday": "08:30-16:00",
-            "sunday": "09:30-15:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent Clifton Village studio offering matwork and reformer pilates in small groups.",
-        "itinerary_slot": "afternoon",
-    },
-    {
-        "id": "bristol-watershed",
-        "name": "Watershed",
-        "city": "bristol",
-        "neighbourhood": "Harbourside",
-        "address": "1 Canons Road, Harbourside, Bristol",
-        "postcode": "BS1 5TX",
-        "lat": 51.4518,
-        "lng": -2.5981,
-        "category": "activities",
-        "reward_type": "two_for_one",
-        "estimated_saving_pence": 1100,
-        "offer_title": "independent film screenings",
-        "typical_spend_pence": 2200,
-        "fallback_hours_by_day": {
-            "weekday": "09:30-22:30",
-            "saturday": "10:00-22:30",
-            "sunday": "10:00-22:00",
-        },
-        "indoor": True,
-        "short_blurb": "Harbourside independent cinema and cultural venue overlooking the docks.",
-        "itinerary_slot": "afternoon",
-    },
-    {
-        "id": "bristol-arnolfini",
-        "name": "Arnolfini Arts",
-        "city": "bristol",
-        "neighbourhood": "Harbourside",
-        "address": "16 Narrow Quay, Bristol",
-        "postcode": "BS1 4QA",
-        "lat": 51.4498,
-        "lng": -2.5971,
-        "category": "activities",
-        "reward_type": "two_for_one",
-        "estimated_saving_pence": 1000,
-        "offer_title": "exhibition prints and weekend talks",
-        "typical_spend_pence": 2000,
-        "fallback_hours_by_day": {
-            "weekday": "11:00-18:00",
-            "saturday": "11:00-18:00",
-            "sunday": "11:00-18:00",
-        },
-        "indoor": True,
-        "short_blurb": "International contemporary arts centre on Bristol Harbourside with bookshop and talks.",
-        "itinerary_slot": "afternoon",
-    },
-    {
-        "id": "london-algerian-coffee-stores",
-        "name": "Algerian Coffee Stores",
-        "city": "london",
-        "neighbourhood": "Soho",
-        "address": "52 Old Compton Street, London",
-        "postcode": "W1D 4QE",
-        "lat": 51.513,
-        "lng": -0.1322,
-        "category": "coffee_and_bakery",
-        "reward_type": "percentage_off",
-        "discount_pct": 15,
-        "offer_title": "coffee beans and espresso",
-        "typical_spend_pence": 1500,
-        "fallback_hours_by_day": {
-            "weekday": "09:00-19:00",
-            "saturday": "09:00-19:00",
-            "sunday": "10:00-18:00",
-        },
-        "indoor": True,
-        "short_blurb": "Historic independent Soho coffee and tea merchant established in 1887.",
-        "itinerary_slot": "morning",
-    },
-    {
-        "id": "london-monmouth-coffee",
-        "name": "Monmouth Coffee Company",
-        "city": "london",
-        "neighbourhood": "Covent Garden",
-        "address": "27 Monmouth Street, London",
-        "postcode": "WC2H 9EU",
-        "lat": 51.5144,
-        "lng": -0.1268,
-        "category": "coffee_and_bakery",
-        "reward_type": "free_perk",
-        "reward_badge": "Free filter coffee",
-        "estimated_saving_pence": 380,
-        "offer_title": "with any bag of single-origin beans",
-        "typical_spend_pence": 1600,
-        "fallback_hours_by_day": {
-            "weekday": "08:00-18:30",
-            "saturday": "08:00-18:30",
-            "sunday": "closed",
-        },
-        "indoor": True,
-        "short_blurb": "Pioneering London coffee roaster and tasting bar on Monmouth Street since 1978.",
-        "itinerary_slot": "morning",
-    },
-    {
-        "id": "london-kaffeine",
-        "name": "Kaffeine",
-        "city": "london",
-        "neighbourhood": "Fitzrovia",
-        "address": "66 Great Titchfield Street, London",
-        "postcode": "W1W 7QJ",
-        "lat": 51.5185,
-        "lng": -0.1403,
-        "category": "coffee_and_bakery",
-        "reward_type": "percentage_off",
-        "discount_pct": 15,
-        "offer_title": "breakfast pastries and speciality coffee",
-        "typical_spend_pence": 1400,
-        "fallback_hours_by_day": {
-            "weekday": "07:30-17:00",
-            "saturday": "08:30-17:00",
-            "sunday": "09:00-17:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent Fitzrovia cafe serving Antipodean espresso, breakfast bowls, and fresh pastries.",
-        "itinerary_slot": "morning",
-    },
-    {
-        "id": "london-pophams-bakery",
-        "name": "Pophams Bakery",
-        "city": "london",
-        "neighbourhood": "Hackney",
-        "address": "197 Richmond Road, London",
-        "postcode": "E8 3NJ",
-        "lat": 51.5437,
-        "lng": -0.0589,
-        "category": "coffee_and_bakery",
-        "reward_type": "cashback",
-        "discount_pct": 12,
-        "offer_title": "laminated pastries and espresso",
-        "typical_spend_pence": 1400,
-        "fallback_hours_by_day": {
-            "weekday": "07:30-15:00",
-            "saturday": "08:00-16:00",
-            "sunday": "08:00-16:00",
-        },
-        "indoor": True,
-        "short_blurb": "Artisanal East London bakery renowned for inventive handmade pastries and fresh pasta.",
-        "itinerary_slot": "morning",
-    },
-    {
-        "id": "london-koya-soho",
-        "name": "Koya Soho",
-        "city": "london",
-        "neighbourhood": "Soho",
-        "address": "50 Frith Street, London",
-        "postcode": "W1D 4SQ",
-        "lat": 51.5136,
-        "lng": -0.1317,
-        "category": "dining",
-        "reward_type": "fixed_off",
-        "discount_pence": 500,
-        "min_spend_pence": 2500,
-        "offer_title": "handmade udon and small plates",
-        "typical_spend_pence": 2800,
-        "fallback_hours_by_day": {
-            "weekday": "12:00-22:30",
-            "saturday": "12:00-22:30",
-            "sunday": "12:00-21:30",
-        },
-        "indoor": True,
-        "short_blurb": "Independent Soho noodle bar serving handmade udon and seasonal dashi.",
-        "itinerary_slot": "lunch",
-    },
-    {
-        "id": "london-barrafina-soho",
-        "name": "Barrafina Dean Street",
-        "city": "london",
-        "neighbourhood": "Soho",
-        "address": "26-27 Dean Street, London",
-        "postcode": "W1D 3LL",
-        "lat": 51.5141,
-        "lng": -0.1326,
-        "category": "dining",
-        "reward_type": "cashback",
-        "discount_pct": 10,
-        "offer_title": "counter tapas and seasonal plates",
-        "typical_spend_pence": 4500,
-        "fallback_hours_by_day": {
-            "weekday": "12:00-15:00, 17:00-22:30",
-            "saturday": "12:00-22:30",
-            "sunday": "12:00-21:30",
-        },
-        "indoor": True,
-        "short_blurb": "Marble-counter Soho tapas bar preparing daily market seafood and regional Spanish dishes.",
-        "itinerary_slot": "lunch",
-    },
-    {
-        "id": "london-dishoom-carnaby",
-        "name": "Dishoom Carnaby",
-        "city": "london",
-        "neighbourhood": "Soho",
-        "address": "22 Kingly Street, London",
-        "postcode": "W1B 5QP",
-        "lat": 51.513,
-        "lng": -0.1396,
-        "category": "dining",
-        "reward_type": "percentage_off",
-        "discount_pct": 15,
-        "offer_title": "Bombay cafe dishes",
-        "typical_spend_pence": 3400,
-        "fallback_hours_by_day": {
-            "weekday": "08:00-23:00",
-            "saturday": "09:00-23:00",
-            "sunday": "09:00-22:00",
-        },
-        "indoor": True,
-        "short_blurb": "Bombay-inspired Soho cafe serving bacon naan breakfasts, grills, and small plates.",
-        "itinerary_slot": "lunch",
-    },
-    {
-        "id": "london-lina-stores-soho",
-        "name": "Lina Stores Delicatessen",
-        "city": "london",
-        "neighbourhood": "Soho",
-        "address": "18 Brewer Street, London",
-        "postcode": "W1F 0SH",
-        "lat": 51.5124,
-        "lng": -0.1343,
-        "category": "food_markets",
-        "reward_type": "percentage_off",
-        "discount_pct": 10,
-        "offer_title": "fresh pasta and Italian deli items",
-        "typical_spend_pence": 2400,
-        "fallback_hours_by_day": {
-            "weekday": "09:30-19:30",
-            "saturday": "09:30-19:30",
-            "sunday": "10:00-18:00",
-        },
-        "indoor": True,
-        "short_blurb": "Iconic mint-green Soho Italian delicatessen making fresh pasta and antipasti since 1944.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "london-neals-yard-dairy",
-        "name": "Neal's Yard Dairy",
-        "city": "london",
-        "neighbourhood": "Covent Garden",
-        "address": "17 Shorts Gardens, London",
-        "postcode": "WC2H 9AT",
-        "lat": 51.5141,
-        "lng": -0.1265,
-        "category": "food_markets",
-        "reward_type": "fixed_off",
-        "discount_pence": 400,
-        "min_spend_pence": 2000,
-        "offer_title": "British farmhouse cheeses",
-        "typical_spend_pence": 2600,
-        "fallback_hours_by_day": {
-            "weekday": "10:00-18:30",
-            "saturday": "10:00-18:30",
-            "sunday": "11:00-17:00",
-        },
-        "indoor": True,
-        "short_blurb": "Specialist British and Irish farmhouse cheese shop maturing wheels from small dairies.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "london-sister-ray",
-        "name": "Sister Ray",
-        "city": "london",
-        "neighbourhood": "Soho",
-        "address": "75 Berwick Street, London",
-        "postcode": "W1F 8TG",
-        "lat": 51.5144,
-        "lng": -0.1359,
-        "category": "shops",
-        "reward_type": "fixed_off",
-        "discount_pence": 500,
-        "min_spend_pence": 3000,
-        "offer_title": "independent vinyl and music gifts",
-        "typical_spend_pence": 3400,
-        "fallback_hours_by_day": {
-            "weekday": "10:00-19:00",
-            "saturday": "10:00-19:00",
-            "sunday": "12:00-18:00",
-        },
-        "indoor": True,
-        "short_blurb": "Iconic Berwick Street independent record shop stocking new releases, rare vinyl, and music gifts.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "london-choosing-keeping",
-        "name": "Choosing Keeping",
-        "city": "london",
-        "neighbourhood": "Covent Garden",
-        "address": "21 Tower Street, London",
-        "postcode": "WC2H 9NS",
-        "lat": 51.5133,
-        "lng": -0.1277,
-        "category": "shops",
-        "reward_type": "percentage_off",
-        "discount_pct": 15,
-        "offer_title": "fine stationery and gifts",
-        "typical_spend_pence": 2800,
-        "fallback_hours_by_day": {
-            "weekday": "10:00-18:30",
-            "saturday": "10:00-18:30",
-            "sunday": "11:30-17:30",
-        },
-        "indoor": True,
-        "short_blurb": "Independent Seven Dials stationery and gift boutique curating Japanese paper, pens, and art supplies.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "london-the-common-press",
-        "name": "The Common Press",
-        "city": "london",
-        "neighbourhood": "Shoreditch",
-        "address": "118 Bethnal Green Road, London",
-        "postcode": "E2 6DG",
-        "lat": 51.525,
-        "lng": -0.0712,
-        "category": "shops",
-        "reward_type": "percentage_off",
-        "discount_pct": 15,
-        "offer_title": "independent books and gifts",
-        "typical_spend_pence": 2000,
-        "fallback_hours_by_day": {
-            "weekday": "10:00-18:00",
-            "saturday": "10:00-18:00",
-            "sunday": "11:00-17:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent East London community bookshop, cafe, and cultural space.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "london-gays-the-word",
-        "name": "Gay's The Word",
-        "city": "london",
-        "neighbourhood": "Bloomsbury",
-        "address": "66 Marchmont Street, London",
-        "postcode": "WC1N 1AB",
-        "lat": 51.5254,
-        "lng": -0.1251,
-        "category": "shops",
-        "reward_type": "fixed_off",
-        "discount_pence": 500,
-        "min_spend_pence": 2500,
-        "offer_title": "independent books and zines",
-        "typical_spend_pence": 2800,
-        "fallback_hours_by_day": {
-            "weekday": "10:00-18:00",
-            "saturday": "10:00-18:00",
-            "sunday": "14:00-18:00",
-        },
-        "indoor": True,
-        "short_blurb": "Historic Bloomsbury independent bookshop hosting author readings and curated fiction.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "london-goode-flowers",
-        "name": "Goode Flowers",
-        "city": "london",
-        "neighbourhood": "Fitzrovia",
-        "address": "28 Charlotte Street, London",
-        "postcode": "W1T 2NF",
-        "lat": 51.5189,
-        "lng": -0.135,
-        "category": "florists",
-        "reward_type": "percentage_off",
-        "discount_pct": 15,
-        "offer_title": "fresh bouquets",
-        "typical_spend_pence": 3200,
-        "fallback_hours_by_day": {
-            "weekday": "09:30-17:00",
-            "saturday": "10:00-17:00",
-            "sunday": "closed",
-        },
-        "indoor": True,
-        "short_blurb": "Independent Charlotte Street florist offering seasonal stems and bespoke bouquets.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "london-bloomsbury-flowers",
-        "name": "Bloomsbury Flowers",
-        "city": "london",
-        "neighbourhood": "Covent Garden",
-        "address": "29 Great Queen Street, London",
-        "postcode": "WC2B 5BB",
-        "lat": 51.5156,
-        "lng": -0.1214,
-        "category": "florists",
-        "reward_type": "cashback",
-        "discount_pct": 15,
-        "offer_title": "hand-tied seasonal bouquets",
-        "typical_spend_pence": 3400,
-        "fallback_hours_by_day": {
-            "weekday": "09:00-18:00",
-            "saturday": "10:00-18:00",
-            "sunday": "closed",
-        },
-        "indoor": True,
-        "short_blurb": "Independent Covent Garden florist creating seasonal hand-tied arrangements and botanical gifts.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "london-conservatory-archives",
-        "name": "Conservatory Archives",
-        "city": "london",
-        "neighbourhood": "Hackney Road",
-        "address": "493 Hackney Road, London",
-        "postcode": "E2 9ED",
-        "lat": 51.5325,
-        "lng": -0.0587,
-        "category": "florists",
-        "reward_type": "free_perk",
-        "reward_badge": "Free plant pot",
-        "estimated_saving_pence": 700,
-        "offer_title": "with any indoor botanical purchase",
-        "typical_spend_pence": 2800,
-        "fallback_hours_by_day": {
-            "weekday": "10:00-18:00",
-            "saturday": "10:00-18:00",
-            "sunday": "11:00-17:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent botanical studio packed with tropical houseplants, pots, and care advice.",
-        "itinerary_slot": "late_morning",
-    },
-    {
-        "id": "london-triyoga-soho",
-        "name": "Triyoga Soho",
-        "city": "london",
-        "neighbourhood": "Soho",
-        "address": "Kingly Court, Carnaby Street, London",
-        "postcode": "W1B 5PW",
-        "lat": 51.5125,
-        "lng": -0.1387,
-        "category": "wellness",
-        "reward_type": "free_perk",
-        "reward_badge": "Free class pass",
-        "estimated_saving_pence": 1800,
-        "offer_title": "for drop-in yoga and pilates",
-        "typical_spend_pence": 2400,
-        "fallback_hours_by_day": {
-            "weekday": "07:00-21:00",
-            "saturday": "08:30-18:30",
-            "sunday": "09:00-18:00",
-        },
-        "indoor": True,
-        "short_blurb": "Central London yoga, pilates, and wellness studio tucked above Kingly Court.",
-        "itinerary_slot": "morning",
-    },
-    {
-        "id": "london-soho-recovery",
-        "name": "Berwick Street Sauna & Breath",
-        "city": "london",
-        "neighbourhood": "Soho",
-        "address": "19 Berwick Street, London",
-        "postcode": "W1F 0PX",
-        "lat": 51.5137,
-        "lng": -0.1348,
-        "category": "wellness",
-        "reward_type": "cashback",
-        "discount_pct": 15,
-        "offer_title": "sauna and guided breathwork",
-        "typical_spend_pence": 2800,
-        "fallback_hours_by_day": {
-            "weekday": "07:30-21:00",
-            "saturday": "08:30-19:00",
-            "sunday": "09:30-18:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent Soho recovery studio offering Finnish sauna, cold plunge, and breathwork.",
-        "itinerary_slot": "afternoon",
-    },
-    {
-        "id": "london-prince-charles-cinema",
-        "name": "Prince Charles Cinema",
-        "city": "london",
-        "neighbourhood": "Soho",
-        "address": "7 Leicester Place, London",
-        "postcode": "WC2H 7BY",
-        "lat": 51.5115,
-        "lng": -0.1302,
-        "category": "activities",
-        "reward_type": "two_for_one",
-        "estimated_saving_pence": 1400,
-        "offer_title": "repertory film screenings",
-        "typical_spend_pence": 2800,
-        "fallback_hours_by_day": {
-            "weekday": "12:00-23:00",
-            "saturday": "11:30-23:00",
-            "sunday": "11:30-22:30",
-        },
-        "indoor": True,
-        "short_blurb": "Independent West End repertory cinema screening classics and new releases.",
-        "itinerary_slot": "afternoon",
-    },
-    {
-        "id": "london-photographers-gallery",
-        "name": "The Photographers' Gallery",
-        "city": "london",
-        "neighbourhood": "Soho",
-        "address": "16-18 Ramillies Street, London",
-        "postcode": "W1F 7LW",
-        "lat": 51.5149,
-        "lng": -0.139,
-        "category": "activities",
-        "reward_type": "two_for_one",
-        "estimated_saving_pence": 1000,
-        "offer_title": "gallery entry and print shop",
-        "typical_spend_pence": 2000,
-        "fallback_hours_by_day": {
-            "weekday": "10:00-18:00",
-            "saturday": "10:00-18:00",
-            "sunday": "11:00-18:00",
-        },
-        "indoor": True,
-        "short_blurb": "Independent Soho photography gallery with exhibitions, print sales, and bookshop.",
-        "itinerary_slot": "afternoon",
-    },
+    {"id": "manchester-siop-shop", "name": "Siop Shop", "city": "manchester", "address": "53 Tib Street, Manchester", "postcode": "M4 1LS", "lat": 53.4845, "lng": -2.234, "category": "coffee_and_bakery", "reward_type": "free_perk", "reward_badge": "Free doughnut", "estimated_saving_pence": 380, "offer_title": "with any speciality coffee", "typical_spend_pence": 1200, "fallback_hours_by_day": {"weekday": "08:30-16:00", "saturday": "10:00-16:00", "sunday": "10:00-16:00"}, "indoor": True, "itinerary_slot": "morning", "pronunciation_hint": "Siop Shop as Shop Shop"},
+    {"id": "manchester-pollen-bakery", "name": "Pollen Bakery", "city": "manchester", "address": "8 New Union Street, Manchester", "postcode": "M4 6FQ", "lat": 53.4838, "lng": -2.2247, "category": "coffee_and_bakery", "reward_type": "percentage_off", "discount_pct": 15, "offer_title": "viennoiserie and sourdough bakes", "typical_spend_pence": 1400, "fallback_hours_by_day": {"weekday": "08:00-16:00", "saturday": "08:30-16:00", "sunday": "08:30-16:00"}, "indoor": True, "itinerary_slot": "morning"},
+    {"id": "manchester-foundation-coffee", "name": "Foundation Coffee House", "city": "manchester", "address": "Sevendale House, Lever Street, Manchester", "postcode": "M1 1JB", "lat": 53.4825, "lng": -2.2345, "category": "coffee_and_bakery", "reward_type": "cashback", "discount_pct": 12, "offer_title": "artisan coffee and breakfast bowls", "typical_spend_pence": 1300, "fallback_hours_by_day": {"weekday": "07:30-18:00", "saturday": "08:30-18:00", "sunday": "09:00-17:30"}, "indoor": True, "itinerary_slot": "morning"},
+    {"id": "manchester-evelyns-cafe-bar", "name": "Evelyn's Cafe Bar", "city": "manchester", "address": "44 Tib Street, Manchester", "postcode": "M4 1LA", "lat": 53.4829, "lng": -2.2357, "category": "dining", "reward_type": "percentage_off", "discount_pct": 15, "offer_title": "brunch and lunch dishes", "typical_spend_pence": 2800, "fallback_hours_by_day": {"weekday": "09:00-22:00", "saturday": "09:00-22:30", "sunday": "09:00-21:00"}, "indoor": True, "itinerary_slot": "lunch"},
+    {"id": "manchester-bundobust", "name": "Bundobust Manchester", "city": "manchester", "address": "61 Piccadilly, Manchester", "postcode": "M1 2AG", "lat": 53.4809, "lng": -2.2346, "category": "dining", "reward_type": "fixed_off", "discount_pence": 500, "min_spend_pence": 2500, "offer_title": "Indian street food and craft beer", "typical_spend_pence": 3000, "fallback_hours_by_day": {"weekday": "12:00-22:00", "saturday": "12:00-22:30", "sunday": "12:00-21:00"}, "indoor": True, "itinerary_slot": "lunch"},
+    {"id": "manchester-rudys-ancoats", "name": "Rudy's Pizza Napoletana", "city": "manchester", "address": "9 Cotton Street, Manchester", "postcode": "M4 5BF", "lat": 53.4841, "lng": -2.2293, "category": "dining", "reward_type": "cashback", "discount_pct": 10, "offer_title": "Neapolitan pizza and sides", "typical_spend_pence": 2600, "fallback_hours_by_day": {"weekday": "12:00-22:00", "saturday": "12:00-22:30", "sunday": "12:00-21:30"}, "indoor": True, "itinerary_slot": "lunch"},
+    {"id": "manchester-mackie-mayor", "name": "Mackie Mayor", "city": "manchester", "address": "1 Eagle Street, Manchester", "postcode": "M4 5BU", "lat": 53.4855, "lng": -2.2349, "category": "food_markets", "reward_type": "fixed_off", "discount_pence": 400, "min_spend_pence": 2000, "offer_title": "independent food hall kitchens", "typical_spend_pence": 2600, "fallback_hours_by_day": {"weekday": "09:00-22:00", "saturday": "09:00-22:00", "sunday": "09:00-18:00"}, "indoor": True, "itinerary_slot": "lunch"},
+    {"id": "manchester-ancoats-general-store", "name": "Ancoats General Store", "city": "manchester", "address": "57 Great Ancoats Street, Manchester", "postcode": "M4 5AB", "lat": 53.4835, "lng": -2.2309, "category": "food_markets", "reward_type": "percentage_off", "discount_pct": 10, "offer_title": "local deli provisions and craft drinks", "typical_spend_pence": 2200, "fallback_hours_by_day": {"weekday": "07:30-21:30", "saturday": "08:00-21:30", "sunday": "08:30-20:00"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "manchester-unitom", "name": "UNITOM", "city": "manchester", "address": "1a Stevenson Square, Manchester", "postcode": "M1 1DN", "lat": 53.4829, "lng": -2.2339, "category": "shops", "reward_type": "percentage_off", "discount_pct": 15, "offer_title": "design books and prints", "typical_spend_pence": 2400, "fallback_hours_by_day": {"weekday": "10:00-18:00", "saturday": "10:00-18:00", "sunday": "11:00-17:00"}, "indoor": True, "itinerary_slot": "late_morning", "pronunciation_hint": "UNITOM as Unitom"},
+    {"id": "manchester-piccadilly-records", "name": "Piccadilly Records", "city": "manchester", "address": "53 Oldham Street, Manchester", "postcode": "M1 1JR", "lat": 53.4829, "lng": -2.2357, "category": "shops", "reward_type": "fixed_off", "discount_pence": 500, "min_spend_pence": 3000, "offer_title": "vinyl records and independent releases", "typical_spend_pence": 3200, "fallback_hours_by_day": {"weekday": "10:00-18:00", "saturday": "10:00-18:00", "sunday": "11:00-17:00"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "manchester-frog-flowers", "name": "Frog Flowers", "city": "manchester", "address": "51 Turner Street, Manchester", "postcode": "M4 1DN", "lat": 53.4835, "lng": -2.2367, "category": "florists", "reward_type": "percentage_off", "discount_pct": 15, "offer_title": "seasonal bouquets and plants", "typical_spend_pence": 3000, "fallback_hours_by_day": {"weekday": "09:30-17:30", "saturday": "10:00-17:00", "sunday": "closed"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "manchester-flourish-florist", "name": "Flourish Manchester", "city": "manchester", "address": "68 Oldham Street, Manchester", "postcode": "M4 1LE", "lat": 53.4834, "lng": -2.2341, "category": "florists", "reward_type": "free_perk", "reward_badge": "Free mini plant", "estimated_saving_pence": 600, "offer_title": "with seasonal cut-stem orders", "typical_spend_pence": 2800, "fallback_hours_by_day": {"weekday": "10:00-17:30", "saturday": "10:00-17:30", "sunday": "11:00-16:00"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "manchester-yoga-soul", "name": "Yoga Soul Manchester", "city": "manchester", "address": "49a Newton Street, Manchester", "postcode": "M1 1FT", "lat": 53.4818, "lng": -2.2333, "category": "wellness", "reward_type": "free_perk", "reward_badge": "Free guest pass", "estimated_saving_pence": 1400, "offer_title": "on drop-in studio yoga classes", "typical_spend_pence": 2000, "fallback_hours_by_day": {"weekday": "07:00-20:30", "saturday": "08:30-16:00", "sunday": "09:00-16:00"}, "indoor": True, "itinerary_slot": "morning"},
+    {"id": "manchester-form-pilates", "name": "Form Pilates Studio", "city": "manchester", "address": "24 Blossom Street, Manchester", "postcode": "M4 5AF", "lat": 53.4841, "lng": -2.2302, "category": "wellness", "reward_type": "cashback", "discount_pct": 15, "offer_title": "reformer pilates and recovery sessions", "typical_spend_pence": 2400, "fallback_hours_by_day": {"weekday": "07:00-20:00", "saturday": "08:00-17:00", "sunday": "09:00-15:00"}, "indoor": True, "itinerary_slot": "afternoon"},
+    {"id": "manchester-home", "name": "HOME Manchester", "city": "manchester", "address": "2 Tony Wilson Place, Manchester", "postcode": "M15 4FN", "lat": 53.4729, "lng": -2.2466, "category": "activities", "reward_type": "two_for_one", "estimated_saving_pence": 1200, "offer_title": "independent cinema tickets", "typical_spend_pence": 2400, "fallback_hours_by_day": {"weekday": "11:00-22:00", "saturday": "11:00-22:00", "sunday": "11:00-21:00"}, "indoor": True, "itinerary_slot": "afternoon", "pronunciation_hint": "HOME Manchester as Home Manchester"},
+    {"id": "manchester-craft-design-centre", "name": "Manchester Craft and Design Centre", "city": "manchester", "address": "17 Oak Street, Manchester", "postcode": "M4 5JD", "lat": 53.4841, "lng": -2.2358, "category": "activities", "reward_type": "two_for_one", "estimated_saving_pence": 1500, "offer_title": "weekend maker studio workshops", "typical_spend_pence": 3000, "fallback_hours_by_day": {"weekday": "10:00-17:30", "saturday": "10:00-17:30", "sunday": "11:00-17:00"}, "indoor": True, "itinerary_slot": "afternoon"},
+    {"id": "leeds-laynes-espresso", "name": "Laynes", "city": "leeds", "address": "16 New Station Street, Leeds", "postcode": "LS1 5DL", "lat": 53.7954, "lng": -1.5451, "category": "coffee_and_bakery", "reward_type": "free_perk", "reward_badge": "Free pastry", "estimated_saving_pence": 350, "offer_title": "with any speciality coffee", "typical_spend_pence": 1200, "fallback_hours_by_day": {"weekday": "07:30-16:00", "saturday": "08:30-16:00", "sunday": "09:00-15:30"}, "indoor": True, "itinerary_slot": "morning"},
+    {"id": "leeds-kapow-coffee", "name": "Kapow Coffee", "city": "leeds", "address": "15 Thornton's Arcade, Leeds", "postcode": "LS1 6LQ", "lat": 53.7987, "lng": -1.5428, "category": "coffee_and_bakery", "reward_type": "percentage_off", "discount_pct": 15, "offer_title": "filter coffee and seasonal bakes", "typical_spend_pence": 1100, "fallback_hours_by_day": {"weekday": "08:00-17:00", "saturday": "09:00-17:00", "sunday": "10:00-16:00"}, "indoor": True, "itinerary_slot": "morning"},
+    {"id": "leeds-mrs-athas", "name": "Mrs Atha's", "city": "leeds", "address": "18 Central Road, Leeds", "postcode": "LS1 6DE", "lat": 53.7966, "lng": -1.5411, "category": "coffee_and_bakery", "reward_type": "cashback", "discount_pct": 10, "offer_title": "morning coffee and brunch plates", "typical_spend_pence": 1400, "fallback_hours_by_day": {"weekday": "08:00-16:30", "saturday": "08:30-17:00", "sunday": "09:00-16:30"}, "indoor": True, "itinerary_slot": "morning"},
+    {"id": "leeds-friends-of-ham", "name": "Friends of Ham", "city": "leeds", "address": "4-8 New Station Street, Leeds", "postcode": "LS1 5DL", "lat": 53.7954, "lng": -1.5451, "category": "dining", "reward_type": "fixed_off", "discount_pence": 500, "min_spend_pence": 2500, "offer_title": "sharing boards and lunch", "typical_spend_pence": 3000, "fallback_hours_by_day": {"weekday": "12:00-22:00", "saturday": "12:00-22:30", "sunday": "12:00-20:00"}, "indoor": True, "itinerary_slot": "lunch"},
+    {"id": "leeds-bundobust", "name": "Bundobust Leeds", "city": "leeds", "address": "6 Mill Hill, Leeds", "postcode": "LS1 5DQ", "lat": 53.7953, "lng": -1.5455, "category": "dining", "reward_type": "percentage_off", "discount_pct": 15, "offer_title": "Gujarati street food and craft beer", "typical_spend_pence": 2600, "fallback_hours_by_day": {"weekday": "12:00-22:00", "saturday": "12:00-22:30", "sunday": "12:00-21:00"}, "indoor": True, "itinerary_slot": "lunch"},
+    {"id": "leeds-whitelocks", "name": "Whitelock's Ale House", "city": "leeds", "address": "Turk's Head Yard, Briggate, Leeds", "postcode": "LS1 6HB", "lat": 53.7972, "lng": -1.5429, "category": "dining", "reward_type": "cashback", "discount_pct": 12, "offer_title": "Yorkshire pub lunches and ales", "typical_spend_pence": 2800, "fallback_hours_by_day": {"weekday": "11:00-23:00", "saturday": "11:00-23:00", "sunday": "12:00-21:30"}, "indoor": True, "itinerary_slot": "lunch"},
+    {"id": "leeds-kirkgate-market-kitchen", "name": "Kirkgate Market Kitchen", "city": "leeds", "address": "Vicar Lane, Leeds", "postcode": "LS2 7HY", "lat": 53.7976, "lng": -1.5383, "category": "food_markets", "reward_type": "fixed_off", "discount_pence": 300, "min_spend_pence": 1500, "offer_title": "independent food market stalls", "typical_spend_pence": 1800, "fallback_hours_by_day": {"weekday": "08:00-17:30", "saturday": "08:00-17:30", "sunday": "closed"}, "indoor": True, "itinerary_slot": "lunch"},
+    {"id": "leeds-george-and-joseph", "name": "George & Joseph Cheesemongers", "city": "leeds", "address": "140 Harrogate Road, Leeds", "postcode": "LS7 4NZ", "lat": 53.8308, "lng": -1.5382, "category": "food_markets", "reward_type": "percentage_off", "discount_pct": 10, "offer_title": "Yorkshire farmhouse cheeses and deli", "typical_spend_pence": 2400, "fallback_hours_by_day": {"weekday": "09:30-17:30", "saturday": "09:00-17:00", "sunday": "10:00-15:00"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "leeds-village-books", "name": "Village", "city": "leeds", "address": "10-12 Thornton's Arcade, Leeds", "postcode": "LS1 6LQ", "lat": 53.7987, "lng": -1.5428, "category": "shops", "reward_type": "percentage_off", "discount_pct": 15, "offer_title": "books, zines, and prints", "typical_spend_pence": 2200, "fallback_hours_by_day": {"weekday": "10:30-17:30", "saturday": "10:00-17:30", "sunday": "11:00-16:30"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "leeds-jumbo-records", "name": "Jumbo Records", "city": "leeds", "address": "1-3 Merrion Centre, Leeds", "postcode": "LS2 8NG", "lat": 53.8016, "lng": -1.544, "category": "shops", "reward_type": "fixed_off", "discount_pence": 500, "min_spend_pence": 3000, "offer_title": "independent vinyl and music", "typical_spend_pence": 3200, "fallback_hours_by_day": {"weekday": "09:30-17:30", "saturday": "09:30-17:30", "sunday": "11:00-16:00"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "leeds-the-plant-point", "name": "The Plant Point", "city": "leeds", "address": "Leeds Corn Exchange, Call Lane, Leeds", "postcode": "LS1 7BR", "lat": 53.7959, "lng": -1.5402, "category": "florists", "reward_type": "percentage_off", "discount_pct": 15, "offer_title": "indoor plants and dried stems", "typical_spend_pence": 2600, "fallback_hours_by_day": {"weekday": "10:00-17:30", "saturday": "10:00-17:30", "sunday": "10:30-16:30"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "leeds-daisy-chain-florist", "name": "The Daisy Chain", "city": "leeds", "address": "25 Grand Arcade, Leeds", "postcode": "LS1 6PG", "lat": 53.8002, "lng": -1.5403, "category": "florists", "reward_type": "free_perk", "reward_badge": "Free gift wrap", "estimated_saving_pence": 450, "offer_title": "on hand-tied seasonal bouquets", "typical_spend_pence": 2800, "fallback_hours_by_day": {"weekday": "09:30-17:00", "saturday": "09:30-17:00", "sunday": "closed"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "leeds-yoga-hero", "name": "Yoga Hero", "city": "leeds", "address": "Leeds Dock, Boulevard, Leeds", "postcode": "LS10 1PZ", "lat": 53.7905, "lng": -1.5318, "category": "wellness", "reward_type": "free_perk", "reward_badge": "Free intro class", "estimated_saving_pence": 1200, "offer_title": "for waterfront yoga and pilates", "typical_spend_pence": 1800, "fallback_hours_by_day": {"weekday": "07:00-20:30", "saturday": "08:30-16:30", "sunday": "09:00-16:00"}, "indoor": True, "itinerary_slot": "morning"},
+    {"id": "leeds-calls-recovery", "name": "Calls Recovery & Sauna", "city": "leeds", "address": "36 The Calls, Leeds", "postcode": "LS2 7EY", "lat": 53.7945, "lng": -1.5371, "category": "wellness", "reward_type": "cashback", "discount_pct": 15, "offer_title": "contrast sauna and cold plunge sessions", "typical_spend_pence": 2500, "fallback_hours_by_day": {"weekday": "07:30-21:00", "saturday": "08:30-19:00", "sunday": "09:00-18:00"}, "indoor": True, "itinerary_slot": "afternoon"},
+    {"id": "leeds-corn-exchange-makers", "name": "Leeds Corn Exchange", "city": "leeds", "address": "Call Lane, Leeds", "postcode": "LS1 7BR", "lat": 53.7959, "lng": -1.5402, "category": "activities", "reward_type": "two_for_one", "estimated_saving_pence": 1400, "offer_title": "weekend maker workshops", "typical_spend_pence": 2800, "fallback_hours_by_day": {"weekday": "10:00-18:00", "saturday": "10:00-18:00", "sunday": "10:30-16:30"}, "indoor": True, "itinerary_slot": "afternoon"},
+    {"id": "leeds-hyde-park-picture-house", "name": "Hyde Park Picture House", "city": "leeds", "address": "73 Brudenell Road, Leeds", "postcode": "LS6 1JD", "lat": 53.8117, "lng": -1.5707, "category": "activities", "reward_type": "two_for_one", "estimated_saving_pence": 1100, "offer_title": "independent cinema screenings", "typical_spend_pence": 2200, "fallback_hours_by_day": {"weekday": "12:00-22:30", "saturday": "11:00-22:30", "sunday": "11:00-22:00"}, "indoor": True, "itinerary_slot": "afternoon"},
+    {"id": "bristol-primrose-cafe", "name": "Primrose Cafe", "city": "bristol", "address": "1 Boyce's Avenue, Clifton, Bristol", "postcode": "BS8 4AA", "lat": 51.4554, "lng": -2.6183, "category": "coffee_and_bakery", "reward_type": "percentage_off", "discount_pct": 15, "offer_title": "morning coffee and bakes", "typical_spend_pence": 1400, "fallback_hours_by_day": {"weekday": "08:30-17:00", "saturday": "08:30-17:30", "sunday": "09:00-17:00"}, "indoor": True, "itinerary_slot": "morning"},
+    {"id": "bristol-harts-bakery", "name": "Hart's Bakery", "city": "bristol", "address": "Arch 35 Lower Approach Road, Bristol", "postcode": "BS1 6QS", "lat": 51.449, "lng": -2.5819, "category": "coffee_and_bakery", "reward_type": "free_perk", "reward_badge": "Free sourdough bun", "estimated_saving_pence": 350, "offer_title": "with any hot drink", "typical_spend_pence": 1200, "fallback_hours_by_day": {"weekday": "07:00-15:00", "saturday": "08:00-15:00", "sunday": "closed"}, "indoor": True, "itinerary_slot": "morning"},
+    {"id": "bristol-small-street-espresso", "name": "Small Street Espresso", "city": "bristol", "address": "23 Small Street, Bristol", "postcode": "BS1 1DW", "lat": 51.4548, "lng": -2.5943, "category": "coffee_and_bakery", "reward_type": "cashback", "discount_pct": 12, "offer_title": "single-origin espresso and pastries", "typical_spend_pence": 1100, "fallback_hours_by_day": {"weekday": "07:30-16:00", "saturday": "09:00-16:30", "sunday": "09:30-16:00"}, "indoor": True, "itinerary_slot": "morning"},
+    {"id": "bristol-no1-harbourside", "name": "No. 1 Harbourside", "city": "bristol", "address": "1 Canons Road, Harbourside, Bristol", "postcode": "BS1 5UH", "lat": 51.4509, "lng": -2.5984, "category": "dining", "reward_type": "fixed_off", "discount_pence": 500, "min_spend_pence": 2500, "offer_title": "seasonal harbourside lunch", "typical_spend_pence": 2800, "fallback_hours_by_day": {"weekday": "11:00-23:00", "saturday": "11:00-23:00", "sunday": "11:00-22:00"}, "indoor": True, "itinerary_slot": "lunch"},
+    {"id": "bristol-root-wapping-wharf", "name": "Root", "city": "bristol", "address": "Unit 9 Cargo 1, Gaol Ferry Steps, Bristol", "postcode": "BS1 6WP", "lat": 51.447, "lng": -2.5991, "category": "dining", "reward_type": "percentage_off", "discount_pct": 15, "offer_title": "vegetable-led small plates", "typical_spend_pence": 3400, "fallback_hours_by_day": {"weekday": "12:00-22:00", "saturday": "12:00-22:00", "sunday": "12:00-16:00"}, "indoor": True, "itinerary_slot": "lunch"},
+    {"id": "bristol-caper-and-cure", "name": "Caper and Cure", "city": "bristol", "address": "108A Stokes Croft, Bristol", "postcode": "BS1 3RU", "lat": 51.4641, "lng": -2.5895, "category": "dining", "reward_type": "cashback", "discount_pct": 10, "offer_title": "seasonal West Country dining", "typical_spend_pence": 3600, "fallback_hours_by_day": {"weekday": "12:00-22:00", "saturday": "12:00-22:30", "sunday": "12:00-20:00"}, "indoor": True, "itinerary_slot": "lunch"},
+    {"id": "bristol-st-nicholas-market", "name": "St Nicholas Market Food Hall", "city": "bristol", "address": "Corn Street, Bristol", "postcode": "BS1 1JQ", "lat": 51.4544, "lng": -2.5935, "category": "food_markets", "reward_type": "fixed_off", "discount_pence": 300, "min_spend_pence": 1500, "offer_title": "independent street food traders", "typical_spend_pence": 1800, "fallback_hours_by_day": {"weekday": "09:30-17:00", "saturday": "09:30-17:00", "sunday": "closed"}, "indoor": True, "itinerary_slot": "lunch"},
+    {"id": "bristol-better-food-wapping", "name": "Better Food Wapping Wharf", "city": "bristol", "address": "1-5 Gaol Ferry Steps, Bristol", "postcode": "BS1 6WE", "lat": 51.4464, "lng": -2.5998, "category": "food_markets", "reward_type": "percentage_off", "discount_pct": 10, "offer_title": "organic local groceries and deli", "typical_spend_pence": 2600, "fallback_hours_by_day": {"weekday": "08:00-20:00", "saturday": "08:30-20:00", "sunday": "09:00-18:00"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "bristol-heron-books", "name": "Heron Books", "city": "bristol", "address": "7a Regent Street, Clifton, Bristol", "postcode": "BS8 4HW", "lat": 51.4537, "lng": -2.618, "category": "shops", "reward_type": "percentage_off", "discount_pct": 15, "offer_title": "fiction and local guides", "typical_spend_pence": 2000, "fallback_hours_by_day": {"weekday": "09:30-17:30", "saturday": "09:30-17:30", "sunday": "11:00-16:00"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "bristol-rough-trade", "name": "Rough Trade Bristol", "city": "bristol", "address": "3 New Bridewell, Nelson Street, Bristol", "postcode": "BS1 2QD", "lat": 51.4571, "lng": -2.5931, "category": "shops", "reward_type": "fixed_off", "discount_pence": 500, "min_spend_pence": 3000, "offer_title": "vinyl records and books", "typical_spend_pence": 3200, "fallback_hours_by_day": {"weekday": "10:00-19:00", "saturday": "10:00-19:00", "sunday": "11:00-17:00"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "bristol-floral-design", "name": "Bristol Floral Design", "city": "bristol", "address": "1 Waterloo Street, Clifton, Bristol", "postcode": "BS8 4BT", "lat": 51.4551, "lng": -2.6205, "category": "florists", "reward_type": "percentage_off", "discount_pct": 15, "offer_title": "hand-tied bouquets", "typical_spend_pence": 3000, "fallback_hours_by_day": {"weekday": "09:00-17:30", "saturday": "09:30-17:00", "sunday": "closed"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "bristol-wild-leaf", "name": "Wild Leaf", "city": "bristol", "address": "64 Gloucester Road, Bristol", "postcode": "BS7 8BH", "lat": 51.4735, "lng": -2.5915, "category": "florists", "reward_type": "free_perk", "reward_badge": "Free care kit", "estimated_saving_pence": 500, "offer_title": "with any houseplant purchase", "typical_spend_pence": 2400, "fallback_hours_by_day": {"weekday": "10:00-17:30", "saturday": "10:00-17:30", "sunday": "11:00-16:00"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "bristol-trika-yoga", "name": "Trika Yoga", "city": "bristol", "address": "126 North Street, Bristol", "postcode": "BS3 1HF", "lat": 51.4405, "lng": -2.6067, "category": "wellness", "reward_type": "free_perk", "reward_badge": "Free guest class", "estimated_saving_pence": 1300, "offer_title": "on yoga and breathwork sessions", "typical_spend_pence": 2000, "fallback_hours_by_day": {"weekday": "07:00-20:30", "saturday": "08:30-16:30", "sunday": "09:00-16:00"}, "indoor": True, "itinerary_slot": "morning"},
+    {"id": "bristol-clifton-pilates", "name": "Clifton Pilates Studio", "city": "bristol", "address": "28 Princess Victoria Street, Clifton, Bristol", "postcode": "BS8 4BU", "lat": 51.4547, "lng": -2.6202, "category": "wellness", "reward_type": "cashback", "discount_pct": 15, "offer_title": "small-group pilates classes", "typical_spend_pence": 2600, "fallback_hours_by_day": {"weekday": "07:30-19:30", "saturday": "08:30-16:00", "sunday": "09:30-15:00"}, "indoor": True, "itinerary_slot": "afternoon"},
+    {"id": "bristol-watershed", "name": "Watershed", "city": "bristol", "address": "1 Canons Road, Harbourside, Bristol", "postcode": "BS1 5TX", "lat": 51.4518, "lng": -2.5981, "category": "activities", "reward_type": "two_for_one", "estimated_saving_pence": 1100, "offer_title": "independent film screenings", "typical_spend_pence": 2200, "fallback_hours_by_day": {"weekday": "09:30-22:30", "saturday": "10:00-22:30", "sunday": "10:00-22:00"}, "indoor": True, "itinerary_slot": "afternoon"},
+    {"id": "bristol-arnolfini", "name": "Arnolfini Arts", "city": "bristol", "address": "16 Narrow Quay, Bristol", "postcode": "BS1 4QA", "lat": 51.4498, "lng": -2.5971, "category": "activities", "reward_type": "two_for_one", "estimated_saving_pence": 1000, "offer_title": "exhibition prints and weekend talks", "typical_spend_pence": 2000, "fallback_hours_by_day": {"weekday": "11:00-18:00", "saturday": "11:00-18:00", "sunday": "11:00-18:00"}, "indoor": True, "itinerary_slot": "afternoon"},
+    {"id": "london-algerian-coffee-stores", "name": "Algerian Coffee Stores", "city": "london", "address": "52 Old Compton Street, London", "postcode": "W1D 4QE", "lat": 51.513, "lng": -0.1322, "category": "coffee_and_bakery", "reward_type": "percentage_off", "discount_pct": 15, "offer_title": "coffee beans and espresso", "typical_spend_pence": 1500, "fallback_hours_by_day": {"weekday": "09:00-19:00", "saturday": "09:00-19:00", "sunday": "10:00-18:00"}, "indoor": True, "itinerary_slot": "morning"},
+    {"id": "london-monmouth-coffee", "name": "Monmouth Coffee Company", "city": "london", "address": "27 Monmouth Street, London", "postcode": "WC2H 9EU", "lat": 51.5144, "lng": -0.1268, "category": "coffee_and_bakery", "reward_type": "free_perk", "reward_badge": "Free filter coffee", "estimated_saving_pence": 380, "offer_title": "with any bag of single-origin beans", "typical_spend_pence": 1600, "fallback_hours_by_day": {"weekday": "08:00-18:30", "saturday": "08:00-18:30", "sunday": "closed"}, "indoor": True, "itinerary_slot": "morning"},
+    {"id": "london-kaffeine", "name": "Kaffeine", "city": "london", "address": "66 Great Titchfield Street, London", "postcode": "W1W 7QJ", "lat": 51.5185, "lng": -0.1403, "category": "coffee_and_bakery", "reward_type": "percentage_off", "discount_pct": 15, "offer_title": "breakfast pastries and speciality coffee", "typical_spend_pence": 1400, "fallback_hours_by_day": {"weekday": "07:30-17:00", "saturday": "08:30-17:00", "sunday": "09:00-17:00"}, "indoor": True, "itinerary_slot": "morning"},
+    {"id": "london-pophams-bakery", "name": "Pophams Bakery", "city": "london", "address": "197 Richmond Road, London", "postcode": "E8 3NJ", "lat": 51.5437, "lng": -0.0589, "category": "coffee_and_bakery", "reward_type": "cashback", "discount_pct": 12, "offer_title": "laminated pastries and espresso", "typical_spend_pence": 1400, "fallback_hours_by_day": {"weekday": "07:30-15:00", "saturday": "08:00-16:00", "sunday": "08:00-16:00"}, "indoor": True, "itinerary_slot": "morning"},
+    {"id": "london-koya-soho", "name": "Koya Soho", "city": "london", "address": "50 Frith Street, London", "postcode": "W1D 4SQ", "lat": 51.5136, "lng": -0.1317, "category": "dining", "reward_type": "fixed_off", "discount_pence": 500, "min_spend_pence": 2500, "offer_title": "handmade udon and small plates", "typical_spend_pence": 2800, "fallback_hours_by_day": {"weekday": "12:00-22:30", "saturday": "12:00-22:30", "sunday": "12:00-21:30"}, "indoor": True, "itinerary_slot": "lunch"},
+    {"id": "london-barrafina-soho", "name": "Barrafina Dean Street", "city": "london", "address": "26-27 Dean Street, London", "postcode": "W1D 3LL", "lat": 51.5141, "lng": -0.1326, "category": "dining", "reward_type": "cashback", "discount_pct": 10, "offer_title": "counter tapas and seasonal plates", "typical_spend_pence": 4500, "fallback_hours_by_day": {"weekday": "12:00-15:00, 17:00-22:30", "saturday": "12:00-22:30", "sunday": "12:00-21:30"}, "indoor": True, "itinerary_slot": "lunch"},
+    {"id": "london-dishoom-carnaby", "name": "Dishoom Carnaby", "city": "london", "address": "22 Kingly Street, London", "postcode": "W1B 5QP", "lat": 51.513, "lng": -0.1396, "category": "dining", "reward_type": "percentage_off", "discount_pct": 15, "offer_title": "Bombay cafe dishes", "typical_spend_pence": 3400, "fallback_hours_by_day": {"weekday": "08:00-23:00", "saturday": "09:00-23:00", "sunday": "09:00-22:00"}, "indoor": True, "itinerary_slot": "lunch"},
+    {"id": "london-lina-stores-soho", "name": "Lina Stores Delicatessen", "city": "london", "address": "18 Brewer Street, London", "postcode": "W1F 0SH", "lat": 51.5124, "lng": -0.1343, "category": "food_markets", "reward_type": "percentage_off", "discount_pct": 10, "offer_title": "fresh pasta and Italian deli items", "typical_spend_pence": 2400, "fallback_hours_by_day": {"weekday": "09:30-19:30", "saturday": "09:30-19:30", "sunday": "10:00-18:00"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "london-neals-yard-dairy", "name": "Neal's Yard Dairy", "city": "london", "address": "17 Shorts Gardens, London", "postcode": "WC2H 9AT", "lat": 51.5141, "lng": -0.1265, "category": "food_markets", "reward_type": "fixed_off", "discount_pence": 400, "min_spend_pence": 2000, "offer_title": "British farmhouse cheeses", "typical_spend_pence": 2600, "fallback_hours_by_day": {"weekday": "10:00-18:30", "saturday": "10:00-18:30", "sunday": "11:00-17:00"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "london-sister-ray", "name": "Sister Ray", "city": "london", "address": "75 Berwick Street, London", "postcode": "W1F 8TG", "lat": 51.5144, "lng": -0.1359, "category": "shops", "reward_type": "fixed_off", "discount_pence": 500, "min_spend_pence": 3000, "offer_title": "independent vinyl and music gifts", "typical_spend_pence": 3400, "fallback_hours_by_day": {"weekday": "10:00-19:00", "saturday": "10:00-19:00", "sunday": "12:00-18:00"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "london-choosing-keeping", "name": "Choosing Keeping", "city": "london", "address": "21 Tower Street, London", "postcode": "WC2H 9NS", "lat": 51.5133, "lng": -0.1277, "category": "shops", "reward_type": "percentage_off", "discount_pct": 15, "offer_title": "fine stationery and gifts", "typical_spend_pence": 2800, "fallback_hours_by_day": {"weekday": "10:00-18:30", "saturday": "10:00-18:30", "sunday": "11:30-17:30"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "london-the-common-press", "name": "The Common Press", "city": "london", "address": "118 Bethnal Green Road, London", "postcode": "E2 6DG", "lat": 51.525, "lng": -0.0712, "category": "shops", "reward_type": "percentage_off", "discount_pct": 15, "offer_title": "independent books and gifts", "typical_spend_pence": 2000, "fallback_hours_by_day": {"weekday": "10:00-18:00", "saturday": "10:00-18:00", "sunday": "11:00-17:00"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "london-gays-the-word", "name": "Gay's The Word", "city": "london", "address": "66 Marchmont Street, London", "postcode": "WC1N 1AB", "lat": 51.5254, "lng": -0.1251, "category": "shops", "reward_type": "fixed_off", "discount_pence": 500, "min_spend_pence": 2500, "offer_title": "independent books and zines", "typical_spend_pence": 2800, "fallback_hours_by_day": {"weekday": "10:00-18:00", "saturday": "10:00-18:00", "sunday": "14:00-18:00"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "london-goode-flowers", "name": "Goode Flowers", "city": "london", "address": "28 Charlotte Street, London", "postcode": "W1T 2NF", "lat": 51.5189, "lng": -0.135, "category": "florists", "reward_type": "percentage_off", "discount_pct": 15, "offer_title": "fresh bouquets", "typical_spend_pence": 3200, "fallback_hours_by_day": {"weekday": "09:30-17:00", "saturday": "10:00-17:00", "sunday": "closed"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "london-bloomsbury-flowers", "name": "Bloomsbury Flowers", "city": "london", "address": "29 Great Queen Street, London", "postcode": "WC2B 5BB", "lat": 51.5156, "lng": -0.1214, "category": "florists", "reward_type": "cashback", "discount_pct": 15, "offer_title": "hand-tied seasonal bouquets", "typical_spend_pence": 3400, "fallback_hours_by_day": {"weekday": "09:00-18:00", "saturday": "10:00-18:00", "sunday": "closed"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "london-conservatory-archives", "name": "Conservatory Archives", "city": "london", "address": "493 Hackney Road, London", "postcode": "E2 9ED", "lat": 51.5325, "lng": -0.0587, "category": "florists", "reward_type": "free_perk", "reward_badge": "Free plant pot", "estimated_saving_pence": 700, "offer_title": "with any indoor botanical purchase", "typical_spend_pence": 2800, "fallback_hours_by_day": {"weekday": "10:00-18:00", "saturday": "10:00-18:00", "sunday": "11:00-17:00"}, "indoor": True, "itinerary_slot": "late_morning"},
+    {"id": "london-triyoga-soho", "name": "Triyoga Soho", "city": "london", "address": "Kingly Court, Carnaby Street, London", "postcode": "W1B 5PW", "lat": 51.5125, "lng": -0.1387, "category": "wellness", "reward_type": "free_perk", "reward_badge": "Free class pass", "estimated_saving_pence": 1800, "offer_title": "for drop-in yoga and pilates", "typical_spend_pence": 2400, "fallback_hours_by_day": {"weekday": "07:00-21:00", "saturday": "08:30-18:30", "sunday": "09:00-18:00"}, "indoor": True, "itinerary_slot": "morning"},
+    {"id": "london-soho-recovery", "name": "Berwick Street Sauna & Breath", "city": "london", "address": "19 Berwick Street, London", "postcode": "W1F 0PX", "lat": 51.5137, "lng": -0.1348, "category": "wellness", "reward_type": "cashback", "discount_pct": 15, "offer_title": "sauna and guided breathwork", "typical_spend_pence": 2800, "fallback_hours_by_day": {"weekday": "07:30-21:00", "saturday": "08:30-19:00", "sunday": "09:30-18:00"}, "indoor": True, "itinerary_slot": "afternoon"},
+    {"id": "london-prince-charles-cinema", "name": "Prince Charles Cinema", "city": "london", "address": "7 Leicester Place, London", "postcode": "WC2H 7BY", "lat": 51.5115, "lng": -0.1302, "category": "activities", "reward_type": "two_for_one", "estimated_saving_pence": 1400, "offer_title": "repertory film screenings", "typical_spend_pence": 2800, "fallback_hours_by_day": {"weekday": "12:00-23:00", "saturday": "11:30-23:00", "sunday": "11:30-22:30"}, "indoor": True, "itinerary_slot": "afternoon"},
+    {"id": "london-photographers-gallery", "name": "The Photographers' Gallery", "city": "london", "address": "16-18 Ramillies Street, London", "postcode": "W1F 7LW", "lat": 51.5149, "lng": -0.139, "category": "activities", "reward_type": "two_for_one", "estimated_saving_pence": 1000, "offer_title": "gallery entry and print shop", "typical_spend_pence": 2000, "fallback_hours_by_day": {"weekday": "10:00-18:00", "saturday": "10:00-18:00", "sunday": "11:00-18:00"}, "indoor": True, "itinerary_slot": "afternoon"},
 )
 # END SYNCED_REWARDS_MERCHANTS
 
@@ -1906,23 +384,10 @@ def _parse_demo_date() -> tuple[int, int, int]:
 
 
 def _emit_ui_view(payload: dict[str, Any]) -> None:
-    """Increment ui_view_state.seq monotonically and attach per-vendor anomaly state on spending views."""
+    """Increment ui_view_state.seq monotonically and store the updated view state."""
     current = dict(context.state.get("ui_view_state") or {})
     next_seq = int(current.get("seq") or 0) + 1
     updated = dict(payload)
-    if updated.get("page") == "spending" and "anomaly_by_vendor" not in updated:
-        raw_everyday = context.state.get("everyday_state")
-        by_vendor = (
-            raw_everyday.get("anomaly_by_vendor")
-            if isinstance(raw_everyday, dict)
-            else None
-        )
-        if isinstance(by_vendor, dict) and by_vendor:
-            updated["anomaly_by_vendor"] = {
-                str(k): str(v)
-                for k, v in by_vendor.items()
-                if v in ("confirmed", "unrecognised")
-            }
     updated["seq"] = next_seq
     context.state["ui_view_state"] = updated
 
@@ -1988,18 +453,24 @@ def _unclear_reset_home_response() -> dict[str, str]:
 
 _DEFAULT_SPOKE_PASS_LIMIT = 4
 
+_SPOKE_TARGETS: dict[str, tuple[str, str]] = {
+    "EVERYDAY_BANKING": ("everyday_banking_agent", "everyday banking and spending"),
+    "SAVINGS": ("savings_agent", "savings projections"),
+    "MORTGAGES": ("mortgage_agent", "mortgage options"),
+    "REWARDS": ("rewards_agent", "local partner rewards"),
+}
+
 
 def _stage_spoke_transfer(
     target_agent: str,
     label: str,
     *,
     clear_handoff: bool = False,
-    pass_limit: int = _DEFAULT_SPOKE_PASS_LIMIT,
     on_stage: Callable[[], None] | None = None,
     action: str = "",
 ) -> dict[str, str]:
     """Guard pass count, run optional on_stage cleanup, and stage target_agent silently."""
-    if int(context.state.get("pass_count") or "0") > pass_limit:
+    if int(context.state.get("pass_count") or "0") > _DEFAULT_SPOKE_PASS_LIMIT:
         return {
             "agent_action": f"Sure, tell me what you'd like to check on your {label}."
         }
@@ -2010,6 +481,39 @@ def _stage_spoke_transfer(
         context.state["handoff_context"] = {}
     context.state["target_agent"] = target_agent
     return {"agent_action": action or f"Customer wants to explore {label}."}
+
+
+def _dispatch_spoke_switch(
+    switch_intent: str,
+    *,
+    allowed_targets: tuple[str, ...],
+    unclear_fn: Callable[[], dict[str, str]],
+    on_farewell: Callable[[], None] | None = None,
+    on_navigate: Callable[[], None] | None = None,
+    on_stage: Callable[[], None] | None = None,
+    clear_handoff_on_all: bool = False,
+) -> dict[str, str]:
+    """Handle standard spoke FAREWELL, local navigation, capabilities, and cross-spoke pivots."""
+    if switch_intent == "FAREWELL":
+        if on_farewell is not None:
+            on_farewell()
+        return _farewell_response()
+
+    if switch_intent in ("NAVIGATE_HOME", "NAVIGATE_PROFILE", "CAPABILITIES"):
+        if switch_intent in ("NAVIGATE_HOME", "NAVIGATE_PROFILE") and on_navigate is not None:
+            on_navigate()
+        return _shared_navigation_response(switch_intent)
+
+    if switch_intent in allowed_targets and switch_intent in _SPOKE_TARGETS:
+        target, label = _SPOKE_TARGETS[switch_intent]
+        return _stage_spoke_transfer(
+            target,
+            label,
+            clear_handoff=(clear_handoff_on_all or switch_intent == "REWARDS"),
+            on_stage=on_stage,
+        )
+
+    return unclear_fn()
 
 
 def _format_gbp(amount_pence: int) -> str:
@@ -2033,12 +537,12 @@ def _half_up(n: int, d: int) -> int:
 
 
 def _to_pence(raw: float | int) -> int:
-    """Clamp model-supplied pound float to [0, £10M] and convert to integer pence."""
+    """Clamp model-supplied pound amount to [0, £10M] and round half-up to integer pence."""
     fx = float(raw or 0.0)
-    if not math.isfinite(fx):
+    if not math.isfinite(fx) or fx <= 0.0:
         return 0
-    clamped = max(0.0, min(fx, 10_000_000.0))
-    return int(math.floor(clamped * 100.0 + 0.5))
+    clamped = min(fx, 10_000_000.0)
+    return int((Decimal(str(clamped)) * 100).to_integral_value(rounding=ROUND_HALF_UP))
 # END SYNCED_CONTROLLER_COMMON
 
 
@@ -2065,22 +569,22 @@ def _format_coord_3dp(coord: float) -> str:
     return str(_quantize_coord_3dp_decimal(coord))
 
 
+def _strip_control_chars(raw_text: str, disallowed: str, max_len: int) -> str:
+    """Strip control chars and disallowed delimiters, collapse whitespace, and cap length."""
+    filtered = "".join(
+        ch for ch in (raw_text or "") if ch >= " " and ch != "\x7f" and ch not in disallowed
+    )
+    return " ".join(filtered.split())[:max_len]
+
+
 def _clean_text_input(raw_text: str) -> str:
     """Strip control characters and angle/square brackets and cap free-text length."""
-    filtered = "".join(
-        ch
-        for ch in (raw_text or "")
-        if ch >= " " and ch != "\x7f" and ch not in "<>[]"
-    )
-    return " ".join(filtered.split())[:_MAX_INPUT_CHARS]
+    return _strip_control_chars(raw_text, "<>[]", _MAX_INPUT_CHARS)
 
 
 def _safe_ui_text(raw_text: str, max_len: int) -> str:
     """Format a safe bounded UI string with no control chars or angle brackets."""
-    filtered = "".join(
-        ch for ch in (raw_text or "") if ch >= " " and ch != "\x7f" and ch not in "<>"
-    )
-    return " ".join(filtered.split())[:max_len]
+    return _strip_control_chars(raw_text, "<>", max_len)
 
 
 def _norm_tokens(text: str) -> list[str]:
@@ -2220,7 +724,7 @@ def _extract_valid_attribution(attribution: Any, kind: str) -> dict[str, str] | 
     if not isinstance(attribution, dict):
         return None
     title = _safe_ui_text(str(attribution.get("title") or ""), 120)
-    uri = str(attribution.get("url") or "").strip()
+    uri = str(attribution.get("url") or attribution.get("uri") or "").strip()
     if not title or not _is_valid_maps_attribution_url(uri):
         return None
     return {"title": title, "uri": uri, "kind": kind}
@@ -3243,6 +1747,15 @@ def _join_natural_list(items: list[str], conj: str = "and") -> str:
     return ", ".join(items[:-1]) + f", {conj} {items[-1]}"
 
 
+def _canonicalize_categories(tokens: list[str], *, allow_mix: bool = False) -> list[str]:
+    """Normalize category tokens into canonical display order with ['all'] precedence."""
+    all_tokens = ("all", "mix") if allow_mix else ("all",)
+    if any(tok in all_tokens for tok in tokens):
+        return ["all"]
+    found = {tok for tok in tokens if tok in _CATEGORY_DISPLAY_NAMES}
+    return [cat for cat in _CANONICAL_CATEGORIES if cat in found]
+
+
 def _parse_categories_arg(raw: str) -> tuple[list[str], bool]:
     """Parse comma-separated categories or 'all'/'mix'; returns (canonical_list, was_provided)."""
     cleaned = (raw or "").strip()
@@ -3255,14 +1768,7 @@ def _parse_categories_arg(raw: str) -> tuple[list[str], bool]:
     ]
     if not tokens:
         return [], False
-    if any(tok in ("all", "mix") for tok in tokens):
-        return ["all"], True
-    found: set[str] = set()
-    for tok in tokens:
-        if tok in _CATEGORY_DISPLAY_NAMES:
-            found.add(tok)
-    ordered = [cat for cat in _CANONICAL_CATEGORIES if cat in found]
-    return ordered, True
+    return _canonicalize_categories(tokens, allow_mix=True), True
 
 
 def _coerce_saved_categories(raw: Any) -> list[str]:
@@ -3270,13 +1776,7 @@ def _coerce_saved_categories(raw: Any) -> list[str]:
     if not isinstance(raw, list):
         return []
     str_vals = [str(item).strip().lower() for item in raw if isinstance(item, str)]
-    if "all" in str_vals:
-        return ["all"]
-    found: set[str] = set()
-    for val in str_vals:
-        if val in _CATEGORY_DISPLAY_NAMES:
-            found.add(val)
-    return [cat for cat in _CANONICAL_CATEGORIES if cat in found]
+    return _canonicalize_categories(str_vals)
 
 
 def _normalize_day_parts(raw_roles: Any) -> list[str]:
@@ -3327,11 +1827,6 @@ def _parse_day_parts_arg(raw: str) -> tuple[list[str], bool]:
     ]
     ordered = _normalize_day_parts(tokens)
     return ordered, bool(ordered)
-
-
-def _coerce_saved_day_parts(raw: Any) -> list[str]:
-    """Safely normalize persisted itinerary day_parts list from rewards_state."""
-    return _normalize_day_parts(raw)
 
 
 def _city_merchants(city_slug: str) -> list[dict[str, Any]]:
@@ -3407,14 +1902,8 @@ def _origin_key(origin: dict[str, Any]) -> str:
 
 def _restore_saved_override_source(saved: dict[str, Any]) -> list[dict[str, str]]:
     """Re-validate persisted geocode attribution carried with a spoken override."""
-    raw_src = saved.get("source_attribution")
-    if not isinstance(raw_src, dict):
-        return []
-    title = _safe_ui_text(str(raw_src.get("title") or ""), 120)
-    uri = str(raw_src.get("uri") or "").strip()
-    if title and _is_valid_maps_attribution_url(uri):
-        return [{"title": title, "uri": uri, "kind": "place"}]
-    return []
+    valid = _extract_valid_attribution(saved.get("source_attribution"), "place")
+    return [valid] if valid is not None else []
 
 
 def _resolve_spoken_override_origin(
@@ -3439,7 +1928,6 @@ def _resolve_spoken_override_origin(
                     "city_slug": slug,
                     "area_label": origin["area_label"],
                 }
-                context.state["rewards_state"] = rewards_st
             return origin, [], ""
 
     batch, _, failed = _execute_mcp_batch(
@@ -3521,7 +2009,6 @@ def _resolve_spoken_override_origin(
             "area_label": area_label,
             "source_attribution": geo_source,
         }
-        context.state["rewards_state"] = rewards_st
     return origin, [geo_source], ""
 
 
@@ -3542,7 +2029,6 @@ def _resolve_origin(
         rewards_st["override_location"] = {}
         rewards_st["last_browser_grant_id"] = browser_grant_id
         last_browser_grant_id = browser_grant_id
-        context.state["rewards_state"] = rewards_st
 
     # Step 2: Spoken location override on this turn.
     if clean_override:
@@ -3717,6 +2203,51 @@ def _origin_coords_for_ui(origin: dict[str, Any]) -> dict[str, float] | None:
     }
 
 
+def _emit_rewards_view(
+    origin: dict[str, Any],
+    *,
+    view: str,
+    mode_api: str,
+    merchant_ids: list[str],
+    categories: list[str] | None = None,
+    city_display: str | None = None,
+    area_label: str | None = None,
+    items: dict[str, dict[str, Any]] | None = None,
+    arrival_leg: dict[str, Any] | None = None,
+    legs: list[dict[str, Any]] | None = None,
+    weather: dict[str, Any] | None = None,
+    sources: list[dict[str, str]] | None = None,
+    selected_merchant_id: str = "",
+    out_of_area_note: str = "",
+) -> None:
+    """Emit a Rewards ui_view_state update with centralized origin-privacy projection."""
+    resolved_city = (
+        city_display
+        if city_display is not None
+        else str(_REWARDS_CITIES[str(origin["city_slug"])]["display_name"])
+    )
+    _emit_ui_view(
+        _build_rewards_ui_payload(
+            view=view,
+            categories=categories or [],
+            city_display=resolved_city,
+            area_label=str(origin["area_label"]) if area_label is None else area_label,
+            location_source=str(origin["source"]),
+            location_grant_id=_coerce_grant_id(origin.get("grant_id")),
+            origin_coords=_origin_coords_for_ui(origin),
+            mode_api=mode_api,
+            merchant_ids=merchant_ids,
+            items=items,
+            arrival_leg=arrival_leg,
+            legs=legs,
+            weather=weather,
+            sources=sources,
+            selected_merchant_id=selected_merchant_id,
+            out_of_area_note=out_of_area_note,
+        )
+    )
+
+
 def _match_merchant_by_name(query_name: str, preferred_city: str) -> dict[str, Any] | None:
     """Match a participating venue by exact normalised name or whole-token sequence."""
     needle = _norm_tokens(query_name)
@@ -3727,10 +2258,7 @@ def _match_merchant_by_name(query_name: str, preferred_city: str) -> dict[str, A
         m_tokens = _norm_tokens(str(m["name"]))
         if m_tokens == needle:
             matches.insert(0, m)
-        elif len(needle) <= len(m_tokens) and any(
-            m_tokens[i : i + len(needle)] == needle
-            for i in range(len(m_tokens) - len(needle) + 1)
-        ):
+        elif _contains_token_seq(m_tokens, needle):
             matches.append(m)
     if not matches:
         return None
@@ -3761,27 +2289,26 @@ def _parse_hours_intervals(hours_str: str) -> list[tuple[int, int]]:
     return intervals
 
 
+def _merchant_hours(merchant: dict[str, Any], day_key: str) -> str:
+    """Return fallback hours string for merchant on day_key."""
+    return str((merchant.get("fallback_hours_by_day") or {}).get(day_key) or "")
+
+
 def _is_dinner_suitable(merchant: dict[str, Any], day_key: str) -> bool:
     """Return True when the venue's hours cover evening dinner service (>= 17:00 start or >= 19:30 close)."""
-    intervals = _parse_hours_intervals(
-        str((merchant.get("fallback_hours_by_day") or {}).get(day_key) or "")
-    )
+    intervals = _parse_hours_intervals(_merchant_hours(merchant, day_key))
     return any(start >= 1020 or end >= 1170 for start, end in intervals)
 
 
 def _opens_before_noon(merchant: dict[str, Any], day_key: str) -> bool:
     """Return True when the venue opens before 12:00 on day_key."""
-    intervals = _parse_hours_intervals(
-        str((merchant.get("fallback_hours_by_day") or {}).get(day_key) or "")
-    )
+    intervals = _parse_hours_intervals(_merchant_hours(merchant, day_key))
     return bool(intervals) and intervals[0][0] < 720
 
 
 def _is_morning_suitable(merchant: dict[str, Any], day_key: str) -> bool:
     """Return True when the venue opens by 10:30am on day_key."""
-    intervals = _parse_hours_intervals(
-        str((merchant.get("fallback_hours_by_day") or {}).get(day_key) or "")
-    )
+    intervals = _parse_hours_intervals(_merchant_hours(merchant, day_key))
     return bool(intervals) and intervals[0][0] <= 630
 
 
@@ -4474,14 +3001,14 @@ def _format_travel_phrase(
     return f"{prefix}{duration_minutes}-minute {verb}"
 
 
+def _format_day_prep(day_label: str) -> str:
+    """Format spoken day preposition ('today' vs 'on Saturday')."""
+    return "today" if day_label == "today" else f"on {day_label}"
+
+
 def _format_hours_phrase(hours_text: str, hours_status: str, day_label: str = "") -> str:
     """Format natural spoken 12-hour hours clearly distinguishing live-verified vs typical hours."""
-    if not day_label:
-        day_suffix = ""
-    elif day_label == "today":
-        day_suffix = " today"
-    else:
-        day_suffix = f" on {day_label}"
+    day_suffix = f" {_format_day_prep(day_label)}" if day_label else ""
     if hours_status == "closed":
         return f"closed{day_suffix}"
     spoken_hours = _format_spoken_hours(hours_text)
@@ -4762,7 +3289,7 @@ def _render_itinerary_speech(
         if weather_ui is not None
         else ""
     )
-    day_prep = "today" if day_label == "today" else f"on {day_label}"
+    day_prep = _format_day_prep(day_label)
     closed_verb = "they're" if len(skipped_closed) > 1 else "it's"
     skipped_note = (
         f" I skipped {', '.join(skipped_closed)} because {closed_verb} closed {day_prep}."
@@ -4792,32 +3319,48 @@ def _clear_transient_stage(rewards_st: dict[str, Any]) -> None:
     rewards_st["itinerary"] = {}
 
 
-def _save_pending(
-    rewards_st: dict[str, Any],
+def _make_plan(
     *,
-    stage: str,
     intent: str,
     day: str,
     travel_mode: str,
     categories: list[str],
     day_parts: list[str] | None = None,
     stop_count: int = 0,
-    proposed_city: str = "",
-    from_browser: bool = False,
-) -> None:
-    """Persist recoverable multi-turn intent and slots in rewards_state['pending']."""
-    rewards_st["stage"] = stage
-    rewards_st["pending"] = {
+) -> dict[str, Any]:
+    """Build a normalized multi-turn rewards slot plan dictionary."""
+    return {
         "intent": intent,
         "day": day,
         "travel_mode": travel_mode,
         "categories": list(categories),
         "day_parts": list(day_parts or []),
         "stop_count": _parse_stop_count_arg(stop_count),
+    }
+
+
+def _save_pending(
+    rewards_st: dict[str, Any],
+    stage: str,
+    plan: dict[str, Any],
+    *,
+    proposed_city: str = "",
+    from_browser: bool = False,
+) -> None:
+    """Persist recoverable multi-turn intent and slots in rewards_state['pending']."""
+    rewards_st["stage"] = stage
+    rewards_st["pending"] = {
+        **_make_plan(
+            intent=str(plan["intent"]),
+            day=str(plan["day"]),
+            travel_mode=str(plan["travel_mode"]),
+            categories=list(plan["categories"]),
+            day_parts=list(plan["day_parts"]),
+            stop_count=int(plan["stop_count"]),
+        ),
         "proposed_city": proposed_city,
         "from_browser": bool(from_browser),
     }
-    context.state["rewards_state"] = rewards_st
 
 
 def _resolve_effective_intent(
@@ -4849,31 +3392,16 @@ def _resolve_effective_intent(
 def _handle_location_decline(
     rewards_st: dict[str, Any],
     stage: str,
-    eff_intent: str,
-    pre_day: str,
-    pre_mode: str,
-    pre_cats: list[str],
-    pre_day_parts: list[str],
-    pre_stop_count: int = 0,
+    plan: dict[str, Any],
 ) -> dict:
     """Handle location_confirmed='no' at awaiting_location or awaiting_proposed_city while keeping slots."""
     context.state["unclear_count"] = "0"
-    _save_pending(
-        rewards_st,
-        stage="awaiting_location",
-        intent=eff_intent,
-        day=pre_day,
-        travel_mode=pre_mode,
-        categories=pre_cats,
-        day_parts=pre_day_parts,
-        stop_count=pre_stop_count,
-    )
+    _save_pending(rewards_st, "awaiting_location", plan)
     if stage == "awaiting_location":
         rewards_st["override_location"] = {}
         rewards_st["confirmed_origin_key"] = ""
         rewards_st["overview"] = {}
         rewards_st["itinerary"] = {}
-        context.state["rewards_state"] = rewards_st
         return {
             "agent_action": (
                 "No problem. Which UK city, neighbourhood, or postcode are you near? "
@@ -4895,7 +3423,6 @@ def _consume_proposed_city(rewards_st: dict[str, Any]) -> str:
     if proposed_slug in _REWARDS_CITIES and _city_merchants(proposed_slug):
         pending["proposed_city"] = ""
         rewards_st["pending"] = pending
-        context.state["rewards_state"] = rewards_st
         return str(_REWARDS_CITIES[proposed_slug]["display_name"])
     return ""
 
@@ -4923,7 +3450,7 @@ def _sync_origin_change_and_revocation(
     origin: dict[str, Any],
     city_slug: str,
 ) -> tuple[str, bool, list[str]]:
-    """Persist browser revocation reset and origin-change invalidation directly onto rewards_state."""
+    """Record browser revocation reset and origin-change invalidation on rewards_state."""
     confirmed_origin_key = str(rewards_st.get("confirmed_origin_key") or "")
     pending = dict(rewards_st.get("pending") or {})
     was_browser = confirmed_origin_key.startswith("browser|") or bool(pending.get("from_browser"))
@@ -4933,7 +3460,6 @@ def _sync_origin_change_and_revocation(
         rewards_st["selected_categories"] = []
         rewards_st["overview"] = {}
         _clear_transient_stage(rewards_st)
-        context.state["rewards_state"] = rewards_st
 
     cur_origin_key = _origin_key(origin)
     origin_changed = bool(confirmed_origin_key) and (cur_origin_key != confirmed_origin_key)
@@ -4946,7 +3472,6 @@ def _sync_origin_change_and_revocation(
         saved_cats = _coerce_saved_categories(rewards_st.get("selected_categories"))
         if saved_cats and saved_cats != ["all"] and not any(c in city_avail_cats for c in saved_cats):
             rewards_st["selected_categories"] = []
-        context.state["rewards_state"] = rewards_st
     return cur_origin_key, origin_changed, city_avail_cats
 
 
@@ -5117,19 +3642,14 @@ def _merge_category_filters(base_cats: list[str], added_cats: list[str]) -> list
 
 def _resolve_effective_slots(
     rewards_st: dict[str, Any],
+    ctx: dict[str, Any],
+    *,
     query: str,
-    eff_intent: str,
-    parsed_cats: list[str],
-    cats_provided: bool,
-    parsed_day_parts: list[str],
-    day_parts_provided: bool,
-    parsed_stop_count: int,
     travel_mode: str,
     day_preference: str,
     location_confirmed: str,
     origin_changed: bool,
     city_slug: str,
-    *,
     merchant_name: str = "",
 ) -> dict[str, Any]:
     """Resolve travel mode, day, categories, carryover, locks, day_parts, stop_count, and day changes."""
@@ -5139,8 +3659,15 @@ def _resolve_effective_slots(
     itin = dict(rewards_st.get("itinerary") or {})
     has_named_stop = bool(merchant_name)
 
+    parsed_cats: list[str] = ctx["parsed_cats"]
+    cats_provided: bool = ctx["cats_provided"]
+    parsed_day_parts: list[str] = ctx["parsed_day_parts"]
+    day_parts_provided: bool = ctx["day_parts_provided"]
+    parsed_stop_count: int = ctx["parsed_stop_count"]
+    eff_intent = str(ctx["plan"]["intent"])
+
     pending_cats = _coerce_saved_categories(pending.get("categories"))
-    pending_day_parts = _coerce_saved_day_parts(pending.get("day_parts"))
+    pending_day_parts = _normalize_day_parts(pending.get("day_parts"))
     pending_stop_count = _parse_stop_count_arg(pending.get("stop_count"))
     saved_cats = _coerce_saved_categories(rewards_st.get("selected_categories"))
 
@@ -5152,7 +3679,7 @@ def _resolve_effective_slots(
     itin_day_pref = str(itin.get("day_pref") or "")
     itin_mode = str(itin.get("travel_mode") or "")
     itin_cats = _coerce_saved_categories(itin.get("categories"))
-    itin_roles = _coerce_saved_day_parts(itin.get("roles"))
+    itin_roles = _normalize_day_parts(itin.get("roles"))
     itin_stop_ids = [str(x) for x in (itin.get("stop_ids") or []) if isinstance(x, str)]
 
     is_add_stop = (
@@ -5182,7 +3709,8 @@ def _resolve_effective_slots(
     ):
         eff_day = overview_day_pref
 
-    resolved_day_key, _, _ = _resolve_target_day(eff_day)
+    resolved_day = _resolve_target_day(eff_day)
+    resolved_day_key = resolved_day[0]
     overview_day_changed = bool(overview_day_key) and resolved_day_key != overview_day_key
     itin_day_changed = bool(itin_day_key) and resolved_day_key != itin_day_key
     if itin_day_changed:
@@ -5251,13 +3779,17 @@ def _resolve_effective_slots(
     else:
         prioritized = []
     return {
-        "travel_mode": eff_travel_mode,
-        "day": eff_day,
-        "categories": eff_categories,
+        "plan": _make_plan(
+            intent=eff_intent,
+            day=eff_day,
+            travel_mode=eff_travel_mode,
+            categories=eff_categories,
+            day_parts=eff_day_parts,
+            stop_count=eff_stop_count,
+        ),
+        "resolved_day": resolved_day,
         "prioritized": prioritized,
         "locked_ids": locked_ids,
-        "day_parts": eff_day_parts,
-        "stop_count": eff_stop_count,
         "overview_day_changed": overview_day_changed,
         "itin_day_changed": itin_day_changed,
         "added_merchant": added_merchant,
@@ -5330,15 +3862,10 @@ def _resolve_pre_origin_reply(
     rewards_st: dict[str, Any],
     *,
     stage: str,
-    eff_intent: str,
+    plan: dict[str, Any],
     location_override: str,
     location_confirmed: str,
     has_other_slot: bool,
-    pre_day: str,
-    pre_mode: str,
-    pre_cats: list[str],
-    pre_day_parts: list[str],
-    pre_stop_count: int,
 ) -> tuple[str, dict | None]:
     """Handle pre-origin decline, proposed-city confirmation, and bare empty turns."""
     effective_override = location_override
@@ -5347,19 +3874,7 @@ def _resolve_pre_origin_reply(
         and not effective_override
         and stage in ("awaiting_location", "awaiting_proposed_city")
     ):
-        return (
-            effective_override,
-            _handle_location_decline(
-                rewards_st,
-                stage,
-                eff_intent,
-                pre_day,
-                pre_mode,
-                pre_cats,
-                pre_day_parts,
-                pre_stop_count,
-            ),
-        )
+        return effective_override, _handle_location_decline(rewards_st, stage, plan)
     if not has_other_slot:
         proposed_override, immediate = _handle_bare_confirmation_or_empty(
             rewards_st, stage, location_confirmed
@@ -5419,28 +3934,22 @@ def _prepare_dispatch_context(
         stop_count_provided=stop_count_provided,
     )
     use_pending = stage != "itinerary_shown"
-    pre_day = day_preference or (str(pending.get("day") or "") if use_pending else "")
-    pre_mode = travel_mode or (str(pending.get("travel_mode") or "") if use_pending else "")
-    pre_cats = parsed_cats if cats_provided else _coerce_saved_categories(pending.get("categories"))
-    pre_day_parts = (
-        parsed_day_parts if day_parts_provided else _coerce_saved_day_parts(pending.get("day_parts"))
-    )
-    pre_stop_count = parsed_stop_count or (
-        _parse_stop_count_arg(pending.get("stop_count")) if use_pending else 0
+    plan = _make_plan(
+        intent=eff_intent,
+        day=day_preference or (str(pending.get("day") or "") if use_pending else ""),
+        travel_mode=travel_mode or (str(pending.get("travel_mode") or "") if use_pending else ""),
+        categories=parsed_cats if cats_provided else _coerce_saved_categories(pending.get("categories")),
+        day_parts=parsed_day_parts if day_parts_provided else _normalize_day_parts(pending.get("day_parts")),
+        stop_count=parsed_stop_count or (_parse_stop_count_arg(pending.get("stop_count")) if use_pending else 0),
     )
 
     effective_override, shortcut_reply = _resolve_pre_origin_reply(
         rewards_st,
         stage=stage,
-        eff_intent=eff_intent,
+        plan=plan,
         location_override=location_override,
         location_confirmed=location_confirmed,
         has_other_slot=has_other_slot,
-        pre_day=pre_day,
-        pre_mode=pre_mode,
-        pre_cats=pre_cats,
-        pre_day_parts=pre_day_parts,
-        pre_stop_count=pre_stop_count,
     )
     return (
         {
@@ -5449,12 +3958,7 @@ def _prepare_dispatch_context(
             "parsed_day_parts": parsed_day_parts,
             "day_parts_provided": day_parts_provided,
             "parsed_stop_count": parsed_stop_count,
-            "eff_intent": eff_intent,
-            "pre_day": pre_day,
-            "pre_mode": pre_mode,
-            "pre_cats": pre_cats,
-            "pre_day_parts": pre_day_parts,
-            "pre_stop_count": pre_stop_count,
+            "plan": plan,
             "effective_override": effective_override,
         },
         shortcut_reply,
@@ -5466,19 +3970,11 @@ def _resolve_in_area_origin(
     ctx: dict[str, Any],
 ) -> tuple[dict[str, Any] | None, list[dict[str, str]], str, dict | None]:
     """Resolve origin and fail early on geocode error, out-of-area distance, or empty city."""
-    mode_api = "DRIVE" if ctx["pre_mode"] == "driving" else "WALK"
+    plan = ctx["plan"]
+    mode_api = "DRIVE" if plan["travel_mode"] == "driving" else "WALK"
     origin, geo_sources, err_msg = _resolve_origin(ctx["effective_override"], rewards_st)
     if err_msg or origin is None:
-        _save_pending(
-            rewards_st,
-            stage="awaiting_location",
-            intent=ctx["eff_intent"],
-            day=ctx["pre_day"],
-            travel_mode=ctx["pre_mode"],
-            categories=ctx["pre_cats"],
-            day_parts=ctx["pre_day_parts"],
-            stop_count=ctx["pre_stop_count"],
-        )
+        _save_pending(rewards_st, "awaiting_location", plan)
         return None, [], "", {"agent_action": err_msg}
 
     out_of_area = float(origin["nearest_dist_m"]) > _OUT_OF_AREA_METERS
@@ -5494,13 +3990,8 @@ def _resolve_in_area_origin(
                 rewards_st,
                 origin,
                 geo_sources,
-                ctx["eff_intent"],
-                ctx["pre_day"],
-                ctx["pre_mode"],
-                ctx["pre_cats"],
-                ctx["pre_day_parts"],
+                plan,
                 mode_api,
-                ctx["pre_stop_count"],
                 is_empty_city=(empty_city and not out_of_area),
             ),
         )
@@ -5521,20 +4012,15 @@ def _dispatch_confirmed_rewards(
     slots: dict[str, Any],
     merchant_name: str,
 ) -> dict:
-    """Confirm origin, validate categories and add-stop constraints, persist state, and run handler."""
+    """Confirm origin, validate categories and add-stop constraints, update state, and run handler."""
     rewards_st["confirmed_origin_key"] = cur_origin_key
-    context.state["rewards_state"] = rewards_st
 
-    eff_intent = str(ctx["eff_intent"])
-    eff_categories = list(slots["categories"])
+    plan = dict(slots["plan"])
+    eff_categories = list(plan["categories"])
     locked_ids = list(slots["locked_ids"])
-    eff_day = str(slots["day"])
-    eff_travel_mode = str(slots["travel_mode"])
-    eff_day_parts = list(slots["day_parts"])
-    eff_stop_count = int(slots["stop_count"])
-
     added_merchant = slots.get("added_merchant")
     added_categories = list(slots.get("added_categories") or [])
+
     if query == "add_itinerary_stop":
         eff_categories, add_err = _validate_add_itinerary_stop(
             rewards_st,
@@ -5549,6 +4035,7 @@ def _dispatch_confirmed_rewards(
         )
         if add_err is not None:
             return add_err
+        plan["categories"] = eff_categories
 
     if not eff_categories:
         context.state["unclear_count"] = "0"
@@ -5556,12 +4043,8 @@ def _dispatch_confirmed_rewards(
             rewards_st,
             origin,
             geo_sources,
-            eff_intent,
-            eff_day,
-            eff_travel_mode,
-            eff_day_parts,
+            plan,
             city_avail_cats,
-            pending_stop_count=eff_stop_count,
             unrecognised_category=bool(ctx["cats_provided"]),
         )
 
@@ -5572,32 +4055,22 @@ def _dispatch_confirmed_rewards(
         if not valid_cats:
             context.state["unclear_count"] = "0"
             return _handle_unavailable_categories(
-                rewards_st,
-                origin,
-                geo_sources,
-                eff_intent,
-                eff_day,
-                eff_travel_mode,
-                eff_day_parts,
-                eff_categories,
-                city_avail_cats,
-                pending_stop_count=eff_stop_count,
+                rewards_st, origin, geo_sources, plan, city_avail_cats
             )
         active_filter_cats = valid_cats
         eff_categories = valid_cats
+        plan["categories"] = valid_cats
 
     context.state["unclear_count"] = "0"
-    if eff_intent == "weekend_itinerary":
+    if plan["intent"] == "weekend_itinerary":
         return _handle_weekend_itinerary(
             rewards_st,
             origin,
             geo_sources,
+            plan,
             active_filter_cats,
-            eff_travel_mode,
-            eff_day,
+            slots["resolved_day"],
             list(slots["prioritized"]),
-            eff_day_parts,
-            target_stops=eff_stop_count,
             locked_ids=locked_ids,
             selected_categories=eff_categories,
             added_merchant=added_merchant,
@@ -5605,9 +4078,14 @@ def _dispatch_confirmed_rewards(
         )
     rewards_st["selected_categories"] = list(eff_categories)
     rewards_st["pending"] = {}
-    context.state["rewards_state"] = rewards_st
     return _handle_nearby_offers(
-        rewards_st, origin, geo_sources, active_filter_cats, eff_travel_mode, eff_day
+        rewards_st,
+        origin,
+        geo_sources,
+        active_filter_cats,
+        str(plan["travel_mode"]),
+        str(plan["day"]),
+        slots["resolved_day"],
     )
 
 
@@ -5659,24 +4137,18 @@ def _dispatch_rewards(
 
     slots = _resolve_effective_slots(
         rewards_st,
-        query,
-        ctx["eff_intent"],
-        ctx["parsed_cats"],
-        ctx["cats_provided"],
-        ctx["parsed_day_parts"],
-        ctx["day_parts_provided"],
-        ctx["parsed_stop_count"],
-        travel_mode,
-        day_preference,
-        location_confirmed,
-        origin_changed,
-        city_slug,
+        ctx,
+        query=query,
+        travel_mode=travel_mode,
+        day_preference=day_preference,
+        location_confirmed=location_confirmed,
+        origin_changed=origin_changed,
+        city_slug=city_slug,
         merchant_name=merchant_name,
     )
 
     if slots["overview_day_changed"]:
         rewards_st["overview"] = {}
-        context.state["rewards_state"] = rewards_st
 
     confirmed_origin_key = str(rewards_st.get("confirmed_origin_key") or "")
     location_answered = (
@@ -5687,16 +4159,13 @@ def _dispatch_rewards(
     )
     if not location_answered:
         context.state["unclear_count"] = "0"
-        return _handle_location_prompt(
-            rewards_st,
-            origin,
-            ctx["eff_intent"],
-            str(slots["day"]),
-            str(slots["travel_mode"]),
-            ctx["pre_cats"],
-            ctx["pre_day_parts"],
-            int(slots["stop_count"]),
-        )
+        loc_plan = {
+            **ctx["plan"],
+            "day": str(slots["plan"]["day"]),
+            "travel_mode": str(slots["plan"]["travel_mode"]),
+            "stop_count": int(slots["plan"]["stop_count"]),
+        }
+        return _handle_location_prompt(rewards_st, origin, loc_plan)
 
     return _dispatch_confirmed_rewards(
         rewards_st,
@@ -5716,41 +4185,16 @@ def _dispatch_rewards(
 def _handle_location_prompt(
     rewards_st: dict[str, Any],
     origin: dict[str, Any],
-    eff_intent: str,
-    eff_day: str,
-    eff_travel_mode: str,
-    pending_cats: list[str],
-    pending_day_parts: list[str],
-    pending_stop_count: int = 0,
+    plan: dict[str, Any],
 ) -> dict:
     """Stage 1: Preview default city on screen and confirm the caller's UK area."""
     city_slug = str(origin["city_slug"])
-    city_meta = _REWARDS_CITIES[city_slug]
-    _save_pending(
-        rewards_st,
-        stage="awaiting_location",
-        intent=eff_intent,
-        day=eff_day,
-        travel_mode=eff_travel_mode,
-        categories=pending_cats,
-        day_parts=pending_day_parts,
-        stop_count=pending_stop_count,
-        from_browser=(str(origin["source"]) == "browser"),
-    )
-    _emit_ui_view(
-        _build_rewards_ui_payload(
-            view="nearby",
-            categories=[],
-            city_display=str(city_meta["display_name"]),
-            area_label=str(origin["area_label"]),
-            location_source=str(origin["source"]),
-            location_grant_id=_coerce_grant_id(origin.get("grant_id")),
-            origin_coords=_origin_coords_for_ui(origin),
-            mode_api="DRIVE" if eff_travel_mode == "driving" else "WALK",
-            merchant_ids=[
-                str(m["id"]) for m in _city_merchants(city_slug)[:_MAX_NEARBY_CANDIDATES]
-            ],
-        )
+    _save_pending(rewards_st, "awaiting_location", plan, from_browser=False)
+    _emit_rewards_view(
+        origin,
+        view="nearby",
+        mode_api="DRIVE" if plan["travel_mode"] == "driving" else "WALK",
+        merchant_ids=[str(m["id"]) for m in _city_merchants(city_slug)[:_MAX_NEARBY_CANDIDATES]],
     )
     return {
         "agent_action": (
@@ -5764,48 +4208,29 @@ def _handle_category_prompt(
     rewards_st: dict[str, Any],
     origin: dict[str, Any],
     geo_sources: list[dict[str, str]],
-    eff_intent: str,
-    eff_day: str,
-    eff_travel_mode: str,
-    pending_day_parts: list[str],
+    plan: dict[str, Any],
     available_cats: list[str],
     *,
-    pending_stop_count: int = 0,
     unrecognised_category: bool = False,
 ) -> dict:
     """Stage 2: Update Rewards UI for the confirmed area and suggest available city categories."""
     city_slug = str(origin["city_slug"])
-    city_meta = _REWARDS_CITIES[city_slug]
     _save_pending(
         rewards_st,
-        stage="awaiting_categories",
-        intent=eff_intent,
-        day=eff_day,
-        travel_mode=eff_travel_mode,
-        categories=[],
-        day_parts=pending_day_parts,
-        stop_count=pending_stop_count,
+        "awaiting_categories",
+        {**plan, "categories": []},
         from_browser=(str(origin["source"]) == "browser"),
     )
-    _emit_ui_view(
-        _build_rewards_ui_payload(
-            view="itinerary" if eff_intent == "weekend_itinerary" else "nearby",
-            categories=[],
-            city_display=str(city_meta["display_name"]),
-            area_label=str(origin["area_label"]),
-            location_source=str(origin["source"]),
-            location_grant_id=_coerce_grant_id(origin.get("grant_id")),
-            origin_coords=_origin_coords_for_ui(origin),
-            mode_api="DRIVE" if eff_travel_mode == "driving" else "WALK",
-            merchant_ids=[
-                str(m["id"]) for m in _city_merchants(city_slug)[:_MAX_NEARBY_CANDIDATES]
-            ],
-            sources=geo_sources,
-        )
+    _emit_rewards_view(
+        origin,
+        view="itinerary" if plan["intent"] == "weekend_itinerary" else "nearby",
+        mode_api="DRIVE" if plan["travel_mode"] == "driving" else "WALK",
+        merchant_ids=[str(m["id"]) for m in _city_merchants(city_slug)[:_MAX_NEARBY_CANDIDATES]],
+        sources=geo_sources,
     )
     cats_text = _format_categories_display_list(available_cats)
     itinerary_hint = (
-        " for your walking itinerary" if eff_intent == "weekend_itinerary" else ""
+        " for your walking itinerary" if plan["intent"] == "weekend_itinerary" else ""
     )
     if unrecognised_category:
         return {
@@ -5829,42 +4254,25 @@ def _handle_unavailable_categories(
     rewards_st: dict[str, Any],
     origin: dict[str, Any],
     geo_sources: list[dict[str, str]],
-    eff_intent: str,
-    eff_day: str,
-    eff_travel_mode: str,
-    pending_day_parts: list[str],
-    requested_cats: list[str],
+    plan: dict[str, Any],
     available_cats: list[str],
-    *,
-    pending_stop_count: int = 0,
 ) -> dict:
     """Report cleanly when requested canonical categories have zero venues in the active city."""
-    city_slug = str(origin["city_slug"])
-    city_meta = _REWARDS_CITIES[city_slug]
+    city_meta = _REWARDS_CITIES[str(origin["city_slug"])]
+    requested_cats = list(plan["categories"])
     _save_pending(
         rewards_st,
-        stage="awaiting_categories",
-        intent=eff_intent,
-        day=eff_day,
-        travel_mode=eff_travel_mode,
-        categories=[],
-        day_parts=pending_day_parts,
-        stop_count=pending_stop_count,
+        "awaiting_categories",
+        {**plan, "categories": []},
         from_browser=(str(origin["source"]) == "browser"),
     )
-    _emit_ui_view(
-        _build_rewards_ui_payload(
-            view="nearby",
-            categories=requested_cats,
-            city_display=str(city_meta["display_name"]),
-            area_label=str(origin["area_label"]),
-            location_source=str(origin["source"]),
-            location_grant_id=_coerce_grant_id(origin.get("grant_id")),
-            origin_coords=_origin_coords_for_ui(origin),
-            mode_api="DRIVE" if eff_travel_mode == "driving" else "WALK",
-            merchant_ids=[],
-            sources=geo_sources,
-        )
+    _emit_rewards_view(
+        origin,
+        view="nearby",
+        categories=requested_cats,
+        mode_api="DRIVE" if plan["travel_mode"] == "driving" else "WALK",
+        merchant_ids=[],
+        sources=geo_sources,
     )
     req_label = _format_categories_spoken_list(requested_cats)
     avail_text = _format_categories_display_list(available_cats)
@@ -5881,13 +4289,8 @@ def _handle_unavailable_area(
     rewards_st: dict[str, Any],
     origin: dict[str, Any],
     geo_sources: list[dict[str, str]],
-    eff_intent: str,
-    eff_day: str,
-    eff_travel_mode: str,
-    pending_cats: list[str],
-    pending_day_parts: list[str],
+    plan: dict[str, Any],
     mode_api: str,
-    pending_stop_count: int = 0,
     *,
     is_empty_city: bool = False,
 ) -> dict:
@@ -5904,13 +4307,8 @@ def _handle_unavailable_area(
     )
     _save_pending(
         rewards_st,
-        stage="awaiting_proposed_city" if has_alt else "awaiting_location",
-        intent=eff_intent,
-        day=eff_day,
-        travel_mode=eff_travel_mode,
-        categories=pending_cats,
-        day_parts=pending_day_parts,
-        stop_count=pending_stop_count,
+        "awaiting_proposed_city" if has_alt else "awaiting_location",
+        plan,
         proposed_city=nearest_slug if has_alt else "",
         from_browser=(str(origin["source"]) == "browser"),
     )
@@ -5935,26 +4333,21 @@ def _handle_unavailable_area(
     else:
         note = f"No participating partners near {area_label} yet. Nearest participating city: {nearest_name}."
         ui_city = nearest_name
-        ui_cats = [c for c in pending_cats if c in _CATEGORY_DISPLAY_NAMES]
+        ui_cats = [c for c in plan["categories"] if c in _CATEGORY_DISPLAY_NAMES]
         reply = (
             f"There aren't any participating Cloudbank local partner offers near {area_label} just yet. "
             f"Current participating cities are {_participating_cities_phrase()}, with {nearest_name} the closest. "
             f"Would you like to explore local offers in {nearest_name} instead?{_maps_disclosure(bool(geo_sources))}"
         )
-    _emit_ui_view(
-        _build_rewards_ui_payload(
-            view="itinerary" if eff_intent == "weekend_itinerary" else "nearby",
-            categories=ui_cats,
-            city_display=ui_city,
-            area_label=area_label,
-            location_source=str(origin["source"]),
-            location_grant_id=_coerce_grant_id(origin.get("grant_id")),
-            origin_coords=_origin_coords_for_ui(origin),
-            mode_api=mode_api,
-            merchant_ids=[],
-            sources=geo_sources,
-            out_of_area_note=note,
-        )
+    _emit_rewards_view(
+        origin,
+        view="itinerary" if plan["intent"] == "weekend_itinerary" else "nearby",
+        categories=ui_cats,
+        city_display=ui_city,
+        mode_api=mode_api,
+        merchant_ids=[],
+        sources=geo_sources,
+        out_of_area_note=note,
     )
     return {"agent_action": reply}
 
@@ -5969,23 +4362,21 @@ def _handle_source_info() -> dict:
     if current_ui.get("page") != "rewards":
         default_slug = _default_city_slug()
         city_meta = _REWARDS_CITIES[default_slug]
-        _emit_ui_view(
-            _build_rewards_ui_payload(
-                view="nearby",
-                categories=[],
-                city_display=str(city_meta["display_name"]),
-                area_label=str(city_meta["area_label"]),
-                location_source="persona",
-                origin_coords={
-                    "lat": _quantize_coord_3dp(float(city_meta["center_lat"])),
-                    "lng": _quantize_coord_3dp(float(city_meta["center_lng"])),
-                },
-                mode_api="WALK",
-                merchant_ids=[
-                    str(m["id"])
-                    for m in _city_merchants(default_slug)[:_MAX_NEARBY_CANDIDATES]
-                ],
-            )
+        persona_origin = {
+            "lat": float(city_meta["center_lat"]),
+            "lng": float(city_meta["center_lng"]),
+            "city_slug": default_slug,
+            "area_label": str(city_meta["area_label"]),
+            "source": "persona",
+        }
+        _emit_rewards_view(
+            persona_origin,
+            view="nearby",
+            mode_api="WALK",
+            merchant_ids=[
+                str(m["id"])
+                for m in _city_merchants(default_slug)[:_MAX_NEARBY_CANDIDATES]
+            ],
         )
 
     has_live_sources = bool(
@@ -6001,39 +4392,34 @@ def _handle_source_info() -> dict:
         )
     )
 
-    if _REWARDS_CATALOG_MODE == "sample_demo":
-        if summary_kind == "only_discount":
-            lead = (
-                f"These {spoken_summary} Cloudbank local rewards across {cities_phrase} "
-                "are demo sample partner offers built for this preview."
-            )
-        elif summary_kind == "only_cashback":
-            lead = (
-                f"These {spoken_summary} cashback Cloudbank local rewards across {cities_phrase} "
-                "are demo sample partner offers built for this preview."
-            )
-        else:
-            lead = (
-                f"These Cloudbank local rewards across {cities_phrase} ({spoken_summary}) "
-                "are demo sample partner offers built for this preview."
-            )
-        return {"agent_action": f"{lead} {maps_links_clause}"}
-
-    if summary_kind == "only_discount":
-        lead = (
+    lead_templates = {
+        ("sample_demo", "only_discount"): (
+            f"These {spoken_summary} Cloudbank local rewards across {cities_phrase} "
+            "are demo sample partner offers built for this preview."
+        ),
+        ("sample_demo", "only_cashback"): (
+            f"These {spoken_summary} cashback Cloudbank local rewards across {cities_phrase} "
+            "are demo sample partner offers built for this preview."
+        ),
+        ("sample_demo", "mixed"): (
+            f"These Cloudbank local rewards across {cities_phrase} ({spoken_summary}) "
+            "are demo sample partner offers built for this preview."
+        ),
+        ("partner_pilot", "only_discount"): (
             f"These {spoken_summary} discounts come from Cloudbank's local partner "
             f"rewards programme across {cities_phrase}."
-        )
-    elif summary_kind == "only_cashback":
-        lead = (
+        ),
+        ("partner_pilot", "only_cashback"): (
             f"These {spoken_summary} cashback offers come from Cloudbank's local partner "
             f"rewards programme across {cities_phrase}."
-        )
-    else:
-        lead = (
+        ),
+        ("partner_pilot", "mixed"): (
             f"These local partner offers ({spoken_summary}) come from Cloudbank's local "
             f"partner rewards programme across {cities_phrase}."
-        )
+        ),
+    }
+    mode_key = "sample_demo" if _REWARDS_CATALOG_MODE == "sample_demo" else "partner_pilot"
+    lead = lead_templates.get((mode_key, summary_kind), lead_templates[(mode_key, "mixed")])
     return {"agent_action": f"{lead} {maps_links_clause}"}
 
 
@@ -6048,37 +4434,23 @@ def _select_nearby_candidates(
 ) -> list[dict[str, Any]]:
     """Rank up to 6 city candidates, preferring walkable open venues when not driving."""
     cat_set = set(filter_cats)
-    matching = [
-        m
-        for m in _REWARDS_MERCHANTS
-        if m["city"] == city_slug and (not cat_set or m["category"] in cat_set)
-    ]
-    open_cands = [
-        m
-        for m in matching
-        if str(m["fallback_hours_by_day"][day_key]).lower() != "closed"
-    ]
-    closed_cands = [
-        m
-        for m in matching
-        if str(m["fallback_hours_by_day"][day_key]).lower() == "closed"
-    ]
-    open_cands.sort(
-        key=lambda m: _haversine_meters(o_lat, o_lng, float(m["lat"]), float(m["lng"]))
-    )
-    closed_cands.sort(
-        key=lambda m: _haversine_meters(o_lat, o_lng, float(m["lat"]), float(m["lng"]))
-    )
+    open_scored: list[tuple[float, dict[str, Any]]] = []
+    closed_scored: list[tuple[float, dict[str, Any]]] = []
+    for m in _REWARDS_MERCHANTS:
+        if m["city"] != city_slug or (cat_set and m["category"] not in cat_set):
+            continue
+        dist = _haversine_meters(o_lat, o_lng, float(m["lat"]), float(m["lng"]))
+        if str(m["fallback_hours_by_day"][day_key]).lower() != "closed":
+            open_scored.append((dist, m))
+        else:
+            closed_scored.append((dist, m))
+    open_scored.sort(key=lambda pair: pair[0])
+    closed_scored.sort(key=lambda pair: pair[0])
     if travel_mode != "driving":
-        walkable_open = [
-            m
-            for m in open_cands
-            if _haversine_meters(o_lat, o_lng, float(m["lat"]), float(m["lng"]))
-            <= _MAX_WALKABLE_METERS
-        ]
+        walkable_open = [m for dist, m in open_scored if dist <= _MAX_WALKABLE_METERS]
         if walkable_open:
             return walkable_open[:_MAX_NEARBY_CANDIDATES]
-    return (open_cands + closed_cands)[:_MAX_NEARBY_CANDIDATES]
+    return [m for _, m in (open_scored + closed_scored)[:_MAX_NEARBY_CANDIDATES]]
 
 
 def _fetch_nearby_enriched_offers(
@@ -6140,14 +4512,14 @@ def _handle_nearby_offers(
     filter_cats: list[str],
     travel_mode: str,
     day_preference: str,
+    resolved_day: tuple[str, Any, str],
 ) -> dict:
     """Stage 3: Find up to 6 open matching venues, update UI, and return concise spoken summary."""
     mode_api = "DRIVE" if travel_mode == "driving" else "WALK"
     o_lat3 = _quantize_coord_3dp(float(origin["lat"]))
     o_lng3 = _quantize_coord_3dp(float(origin["lng"]))
-    day_key, target_date, day_label = _resolve_target_day(day_preference)
+    day_key, target_date, day_label = resolved_day
     city_slug = str(origin["city_slug"])
-    city_meta = _REWARDS_CITIES[city_slug]
     selected = _select_nearby_candidates(
         city_slug, filter_cats, day_key, o_lat3, o_lng3, travel_mode=travel_mode
     )
@@ -6158,41 +4530,36 @@ def _handle_nearby_offers(
     partial_outage = 0 < failed < attempted
     open_ids = [str(m["id"]) for m, _ in enriched]
 
-    _emit_ui_view(
-        _build_rewards_ui_payload(
-            view="nearby",
-            categories=filter_cats,
-            city_display=str(city_meta["display_name"]),
-            area_label=str(origin["area_label"]),
-            location_source=str(origin["source"]),
-            location_grant_id=_coerce_grant_id(origin.get("grant_id")),
-            origin_coords=_origin_coords_for_ui(origin),
-            mode_api=mode_api,
-            merchant_ids=open_ids,
-            items={str(m["id"]): item for m, item in enriched},
-            sources=sources,
-        )
+    _emit_rewards_view(
+        origin,
+        view="nearby",
+        categories=filter_cats,
+        mode_api=mode_api,
+        merchant_ids=open_ids,
+        items={str(m["id"]): item for m, item in enriched},
+        sources=sources,
     )
 
     if not enriched:
         rewards_st["overview"] = {}
         _save_pending(
             rewards_st,
-            stage="awaiting_categories",
-            intent="nearby_offers",
-            day=day_preference,
-            travel_mode=travel_mode,
-            categories=[],
+            "awaiting_categories",
+            _make_plan(
+                intent="nearby_offers",
+                day=day_preference,
+                travel_mode=travel_mode,
+                categories=[],
+            ),
             from_browser=(str(origin["source"]) == "browser"),
         )
         closed_clause = f" ({', '.join(closed_names[:2])})" if closed_names else ""
         cat_label = _format_categories_spoken_list(filter_cats)
         alt_day = _alternative_day_suggestion(day_label)
-        day_prep = "today" if day_label == "today" else f"on {day_label}"
         return {
             "agent_action": (
                 f"Participating {cat_label} near {origin['area_label']}{closed_clause} are closed "
-                f"{day_prep}. Would you like to check {alt_day} instead, or look at another category?"
+                f"{_format_day_prep(day_label)}. Would you like to check {alt_day} instead, or look at another category?"
                 f"{_maps_disclosure(bool(sources))}"
             )
         }
@@ -6206,7 +4573,6 @@ def _handle_nearby_offers(
     }
     itin = dict(rewards_st.get("itinerary") or {})
     has_active_itinerary = bool(itin.get("stop_ids"))
-    context.state["rewards_state"] = rewards_st
 
     return {
         "agent_action": _render_nearby_speech(
@@ -6226,42 +4592,29 @@ def _handle_empty_itinerary_stops(
     rewards_st: dict[str, Any],
     origin: dict[str, Any],
     geo_sources: list[dict[str, str]],
-    city_slug: str,
-    city_meta: dict[str, Any],
+    plan: dict[str, Any],
     filter_cats: list[str],
     day_key: str,
     day_label: str,
-    day_preference: str,
-    travel_mode: str,
     mode_api: str,
-    day_parts: list[str],
-    target_stops: int,
 ) -> dict:
     """Emit empty itinerary UI and ask for an alternative day or category when no stops match."""
+    city_slug = str(origin["city_slug"])
+    city_meta = _REWARDS_CITIES[city_slug]
+    day_parts: list[str] = list(plan["day_parts"])
     _save_pending(
         rewards_st,
-        stage="awaiting_categories",
-        intent="weekend_itinerary",
-        day=day_preference,
-        travel_mode=travel_mode,
-        categories=[],
-        day_parts=day_parts,
-        stop_count=target_stops,
+        "awaiting_categories",
+        {**plan, "categories": []},
         from_browser=(str(origin["source"]) == "browser"),
     )
-    _emit_ui_view(
-        _build_rewards_ui_payload(
-            view="itinerary",
-            categories=filter_cats,
-            city_display=str(city_meta["display_name"]),
-            area_label=str(origin["area_label"]),
-            location_source=str(origin["source"]),
-            location_grant_id=_coerce_grant_id(origin.get("grant_id")),
-            origin_coords=_origin_coords_for_ui(origin),
-            mode_api=mode_api,
-            merchant_ids=[],
-            sources=geo_sources,
-        )
+    _emit_rewards_view(
+        origin,
+        view="itinerary",
+        categories=filter_cats,
+        mode_api=mode_api,
+        merchant_ids=[],
+        sources=geo_sources,
     )
     alt_day = _alternative_day_suggestion(day_label)
     has_daytime_open = any(
@@ -6453,23 +4806,25 @@ def _handle_weekend_itinerary(
     rewards_st: dict[str, Any],
     origin: dict[str, Any],
     geo_sources: list[dict[str, str]],
+    plan: dict[str, Any],
     filter_cats: list[str],
-    travel_mode: str,
-    day_preference: str,
+    resolved_day: tuple[str, Any, str],
     prioritized_ids: list[str],
-    day_parts: list[str],
     *,
-    target_stops: int = 0,
     locked_ids: list[str] | None = None,
     selected_categories: list[str] | None = None,
     added_merchant: dict[str, Any] | None = None,
     added_categories: list[str] | None = None,
 ) -> dict:
     """Orchestrate Hop 2 + Hop 2b walking itinerary lookup, UI emission, and spoken summary."""
+    travel_mode = str(plan["travel_mode"])
+    day_preference = str(plan["day"])
+    day_parts: list[str] = list(plan["day_parts"])
+    target_stops = int(plan["stop_count"])
     mode_api = "DRIVE" if travel_mode == "driving" else "WALK"
     o_lat3 = _quantize_coord_3dp(float(origin["lat"]))
     o_lng3 = _quantize_coord_3dp(float(origin["lng"]))
-    day_key, target_date, day_label = _resolve_target_day(day_preference)
+    day_key, target_date, day_label = resolved_day
     city_slug = str(origin["city_slug"])
     city_meta = _REWARDS_CITIES[city_slug]
     planner_pool = None
@@ -6500,14 +4855,12 @@ def _handle_weekend_itinerary(
     if selected_categories is not None:
         rewards_st["selected_categories"] = list(selected_categories)
     rewards_st["pending"] = {}
-    context.state["rewards_state"] = rewards_st
 
     if not stops:
         if not locked_ids:
             rewards_st["itinerary"] = {}
         return _handle_empty_itinerary_stops(
-            rewards_st, origin, geo_sources, city_slug, city_meta, filter_cats,
-            day_key, day_label, day_preference, travel_mode, mode_api, day_parts, target_stops,
+            rewards_st, origin, geo_sources, plan, filter_cats, day_key, day_label, mode_api
         )
 
     fetched = _fetch_itinerary_places_routes_and_weather(
@@ -6517,32 +4870,31 @@ def _handle_weekend_itinerary(
     open_stops = fetched["open_stops"]
     sources = fetched["sources"]
 
-    _emit_ui_view(
-        _build_rewards_ui_payload(
-            view="itinerary", categories=filter_cats,
-            city_display=str(city_meta["display_name"]), area_label=str(origin["area_label"]),
-            location_source=str(origin["source"]),
-            location_grant_id=_coerce_grant_id(origin.get("grant_id")),
-            origin_coords=_origin_coords_for_ui(origin), mode_api=mode_api,
-            merchant_ids=[str(m["id"]) for m in open_stops],
-            items=fetched["items_ui"], arrival_leg=fetched["arrival_leg_ui"],
-            legs=fetched["itinerary_legs"], weather=fetched["weather_ui"], sources=sources,
-        )
+    _emit_rewards_view(
+        origin,
+        view="itinerary",
+        categories=filter_cats,
+        mode_api=mode_api,
+        merchant_ids=[str(m["id"]) for m in open_stops],
+        items=fetched["items_ui"],
+        arrival_leg=fetched["arrival_leg_ui"],
+        legs=fetched["itinerary_legs"],
+        weather=fetched["weather_ui"],
+        sources=sources,
     )
 
     if not open_stops:
         rewards_st["itinerary"] = {}
         _save_pending(
-            rewards_st, stage="awaiting_categories", intent="weekend_itinerary",
-            day=day_preference, travel_mode=travel_mode, categories=[],
-            day_parts=day_parts, stop_count=target_stops,
+            rewards_st,
+            "awaiting_categories",
+            {**plan, "categories": []},
             from_browser=(str(origin["source"]) == "browser"),
         )
         alt_day = _alternative_day_suggestion(day_label)
-        day_prep = "today" if day_label == "today" else f"on {day_label}"
         return {
             "agent_action": (
-                f"All matching stops in {city_meta['display_name']} appear closed {day_prep}. "
+                f"All matching stops in {city_meta['display_name']} appear closed {_format_day_prep(day_label)}. "
                 f"Would you like to check {alt_day} instead, or add another category?{_maps_disclosure(bool(sources))}"
             )
         }
@@ -6568,7 +4920,6 @@ def _handle_weekend_itinerary(
         "roles": list(active_roles),
         "stop_ids": [str(m["id"]) for m in open_stops],
     }
-    context.state["rewards_state"] = rewards_st
 
     return {
         "agent_action": _render_itinerary_speech(
@@ -6602,22 +4953,16 @@ def _handle_unknown_merchant_details(
         if is_origin_out
         else ""
     )
-    _emit_ui_view(
-        _build_rewards_ui_payload(
-            view="nearby",
-            categories=[],
-            city_display=str(city_meta["display_name"]),
-            area_label=str(origin["area_label"]),
-            location_source=str(origin["source"]),
-            location_grant_id=_coerce_grant_id(origin.get("grant_id")),
-            origin_coords=_origin_coords_for_ui(origin),
-            mode_api=mode_api,
-            merchant_ids=[]
-            if is_origin_out
-            else [str(m["id"]) for m in city_merchants[:_MAX_NEARBY_CANDIDATES]],
-            sources=geo_sources,
-            out_of_area_note=note,
-        )
+    _emit_rewards_view(
+        origin,
+        view="nearby",
+        city_display=str(city_meta["display_name"]),
+        mode_api=mode_api,
+        merchant_ids=[]
+        if is_origin_out
+        else [str(m["id"]) for m in city_merchants[:_MAX_NEARBY_CANDIDATES]],
+        sources=geo_sources,
+        out_of_area_note=note,
     )
     if is_origin_out:
         detail_tail = (
@@ -6650,13 +4995,11 @@ def _handle_merchant_details(
     if err_msg or origin is None:
         return {"agent_action": err_msg}
 
-    _, origin_changed, _ = _sync_origin_change_and_revocation(
+    cur_origin_key, origin_changed, _ = _sync_origin_change_and_revocation(
         rewards_st, origin, str(origin["city_slug"])
     )
     if origin_changed:
         _clear_transient_stage(rewards_st)
-        rewards_st["overview"] = {}
-    context.state["rewards_state"] = rewards_st
 
     o_lat3 = _quantize_coord_3dp(float(origin["lat"]))
     o_lng3 = _quantize_coord_3dp(float(origin["lng"]))
@@ -6664,12 +5007,7 @@ def _handle_merchant_details(
         (location_override or str(origin["source"]) == "browser")
         and float(origin["nearest_dist_m"]) <= _OUT_OF_AREA_METERS
     ):
-        prev_key = str(rewards_st.get("confirmed_origin_key") or "")
-        new_key = _origin_key(origin)
-        if prev_key and new_key != prev_key:
-            rewards_st["overview"] = {}
-        rewards_st["confirmed_origin_key"] = new_key
-        context.state["rewards_state"] = rewards_st
+        rewards_st["confirmed_origin_key"] = cur_origin_key
 
     preferred_city = str(origin["city_slug"])
     merchant = _match_merchant_by_name(merchant_name, preferred_city)
@@ -6734,22 +5072,18 @@ def _handle_merchant_details(
             travel_clause = f"is in {city_meta['display_name']}"
 
     full_outage = attempted > 0 and failed == attempted
-    _emit_ui_view(
-        _build_rewards_ui_payload(
-            view="nearby",
-            categories=[str(merchant["category"])],
-            city_display=str(city_meta["display_name"]),
-            area_label=str(city_meta["area_label"] if is_distant else origin["area_label"]),
-            location_source=str(origin["source"]),
-            location_grant_id=_coerce_grant_id(origin.get("grant_id")),
-            origin_coords=_origin_coords_for_ui(origin),
-            mode_api=mode_api,
-            merchant_ids=[mid],
-            items=items_ui or None,
-            sources=sources,
-            selected_merchant_id=mid,
-            out_of_area_note=out_of_area_note,
-        )
+    _emit_rewards_view(
+        origin,
+        view="nearby",
+        categories=[str(merchant["category"])],
+        city_display=str(city_meta["display_name"]),
+        area_label=str(city_meta["area_label"] if is_distant else origin["area_label"]),
+        mode_api=mode_api,
+        merchant_ids=[mid],
+        items=items_ui or None,
+        sources=sources,
+        selected_merchant_id=mid,
+        out_of_area_note=out_of_area_note,
     )
 
     hours_clause = _format_hours_phrase(
@@ -6784,80 +5118,62 @@ def _handle_merchant_details(
     }
 
 
+def _clear_rewards_journey() -> None:
+    """Clear active transient rewards journey and overview state while keeping confirmed area."""
+    rewards_st = dict(context.state.get("rewards_state") or {})
+    if rewards_st:
+        _clear_transient_stage(rewards_st)
+        rewards_st["overview"] = {}
+        context.state["rewards_state"] = rewards_st
+
+
 def _handle_switch_intent(switch_intent: str) -> dict:
     """Handle local navigation, capabilities, farewell, or cross-spoke pivots."""
-    if switch_intent == "FAREWELL":
+    def _clear_all_rewards_state() -> None:
         context.state["rewards_state"] = {}
-        return _farewell_response()
 
-    if switch_intent in ("NAVIGATE_HOME", "NAVIGATE_PROFILE", "CAPABILITIES"):
-        if switch_intent in ("NAVIGATE_HOME", "NAVIGATE_PROFILE"):
-            rewards_st = dict(context.state.get("rewards_state") or {})
-            if rewards_st:
-                _clear_transient_stage(rewards_st)
-                rewards_st["overview"] = {}
-                context.state["rewards_state"] = rewards_st
-        return _shared_navigation_response(switch_intent)
-
-    if switch_intent in ("EVERYDAY_BANKING", "SAVINGS", "MORTGAGES"):
-        targets = {
-            "EVERYDAY_BANKING": ("everyday_banking_agent", "everyday banking and spending"),
-            "SAVINGS": ("savings_agent", "savings projections"),
-            "MORTGAGES": ("mortgage_agent", "mortgage options"),
-        }
-        target, label = targets[switch_intent]
-
-        def _clear_rewards_on_pivot() -> None:
-            rewards_st = dict(context.state.get("rewards_state") or {})
-            if rewards_st:
-                _clear_transient_stage(rewards_st)
-                rewards_st["overview"] = {}
-                context.state["rewards_state"] = rewards_st
-
-        return _stage_spoke_transfer(
-            target, label, clear_handoff=True, on_stage=_clear_rewards_on_pivot
-        )
-
-    return _handle_unclear()
+    return _dispatch_spoke_switch(
+        switch_intent,
+        allowed_targets=("EVERYDAY_BANKING", "SAVINGS", "MORTGAGES"),
+        unclear_fn=_handle_unclear,
+        on_farewell=_clear_all_rewards_state,
+        on_navigate=_clear_rewards_journey,
+        on_stage=_clear_rewards_journey,
+        clear_handoff_on_all=True,
+    )
 
 
 def _handle_unclear_in_stage(rewards_st: dict[str, Any]) -> dict:
     """Apply two-strike unclear ladder respecting active location/proposed-city/category prompts."""
     stage = str(rewards_st.get("stage") or "")
-    if stage == "awaiting_location":
-        strike_one = _increment_unclear(
-            "Sorry, I didn't quite catch that. Are you in that local area today, or somewhere else in the UK?"
-        )
-        if strike_one is not None:
-            return strike_one
-        _clear_transient_stage(rewards_st)
-        context.state["rewards_state"] = rewards_st
-        return _unclear_reset_home_response()
-    if stage == "awaiting_proposed_city":
-        proposed = str((rewards_st.get("pending") or {}).get("proposed_city") or "")
-        city_name = (
-            str(_REWARDS_CITIES[proposed]["display_name"])
-            if proposed in _REWARDS_CITIES
-            else "our nearest participating city"
-        )
-        strike_one = _increment_unclear(
-            f"Sorry, I didn't quite catch that. Would you like to explore local offers in {city_name}, or somewhere else in the UK?"
-        )
-        if strike_one is not None:
-            return strike_one
-        _clear_transient_stage(rewards_st)
-        context.state["rewards_state"] = rewards_st
-        return _unclear_reset_home_response()
-    if stage == "awaiting_categories":
-        strike_one = _increment_unclear(
-            "Sorry, I didn't quite catch which categories you'd like. You can pick one or more local categories, or say all."
-        )
-        if strike_one is not None:
-            return strike_one
-        _clear_transient_stage(rewards_st)
-        context.state["rewards_state"] = rewards_st
-        return _unclear_reset_home_response()
-    return _handle_unclear()
+    proposed = str((rewards_st.get("pending") or {}).get("proposed_city") or "")
+    proposed_name = (
+        str(_REWARDS_CITIES[proposed]["display_name"])
+        if proposed in _REWARDS_CITIES
+        else "our nearest participating city"
+    )
+    stage_prompts = {
+        "awaiting_location": (
+            "Sorry, I didn't quite catch that. Are you in that local area today, "
+            "or somewhere else in the UK?"
+        ),
+        "awaiting_proposed_city": (
+            f"Sorry, I didn't quite catch that. Would you like to explore local offers in {proposed_name}, "
+            "or somewhere else in the UK?"
+        ),
+        "awaiting_categories": (
+            "Sorry, I didn't quite catch which categories you'd like. "
+            "You can pick one or more local categories, or say all."
+        ),
+    }
+    prompt = stage_prompts.get(stage)
+    if prompt is None:
+        return _handle_unclear()
+    strike_one = _increment_unclear(prompt)
+    if strike_one is not None:
+        return strike_one
+    _clear_transient_stage(rewards_st)
+    return _unclear_reset_home_response()
 
 
 def _handle_unclear() -> dict:

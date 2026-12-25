@@ -177,7 +177,7 @@ def assist_rewards(
             return _handle_switch_intent(clean_switch)
 
         rewards_st = dict(context.state.get("rewards_state") or {})
-        return _dispatch_rewards(
+        result = _dispatch_rewards(
             rewards_st,
             (query_type or "").strip(),
             _clean_text_input(categories),
@@ -189,6 +189,8 @@ def assist_rewards(
             (stop_count or "").strip(),
             _clean_text_input(merchant_name),
         )
+        context.state["rewards_state"] = rewards_st
+        return result
     except Exception as exc:
         logger.error("assist_rewards failed (%s)", type(exc).__name__)
         return {

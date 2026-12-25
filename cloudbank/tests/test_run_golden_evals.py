@@ -89,6 +89,7 @@ def _bound_offline_eval_utils(
     agent_map: dict[str, str],
     *,
     eval_client: Any = None,
+    personas: dict[str, dict[str, Any]] | None = None,
 ):
     from cxas_scrapi.utils.eval_utils import EvalUtils
 
@@ -98,7 +99,7 @@ def _bound_offline_eval_utils(
     eu.agent_map = dict(agent_map)
     eu.eval_client = eval_client
     eu._process_dataset_turn = py_types.MethodType(
-        run_golden_evals.build_ordered_turn_steps, eu
+        run_golden_evals._make_turn_processor(personas), eu
     )
     run_golden_evals._install_noncreating_expectations_guard(eu)
     return eu
@@ -116,7 +117,7 @@ def test_preflight_goldens_runs_real_suite_with_zero_rpcs(
     monkeypatch.setattr(
         run_golden_evals,
         "eval_utils_client",
-        lambda _res: (_ for _ in ()).throw(AssertionError("RPC forbidden in preflight")),
+        lambda _res, **_kw: (_ for _ in ()).throw(AssertionError("RPC forbidden in preflight")),
     )
     manifest = run_golden_evals.preflight_goldens(GOLDENS_DIR, app_dir=APP_DIR)
     all_names = [name for _, names in manifest for name in names]
@@ -177,7 +178,9 @@ def test_preflight_rejects_empty_malformed_duplicate_zero_assertion_and_remote_e
     (tmp_path / "b_dup.yaml").unlink()
 
     (tmp_path / "b_empty_turn.yaml").write_text(
-        """conversations:
+        """common_session_parameters:
+  persona_id: "chloe"
+conversations:
   - conversation: "zero_assert_eval"
     turns:
       - user: "Hello"
@@ -193,7 +196,9 @@ def test_preflight_rejects_empty_malformed_duplicate_zero_assertion_and_remote_e
         f"{TEST_APP}/evaluationExpectations/exp-1",
     ):
         (tmp_path / "b_exp.yaml").write_text(
-            f"""conversations:
+            f"""common_session_parameters:
+  persona_id: "chloe"
+conversations:
   - conversation: "remote_exp_eval"
     expectations:
       - "{exp_val}"
@@ -213,7 +218,9 @@ def test_preflight_rejects_empty_malformed_duplicate_zero_assertion_and_remote_e
     (tmp_path / "b_padded.yaml").unlink()
 
     (tmp_path / "b_targetless_transfer.yaml").write_text(
-        """conversations:
+        """common_session_parameters:
+  persona_id: "chloe"
+conversations:
   - conversation: "targetless_transfer_eval"
     turns:
       - user: "Hello"
@@ -228,7 +235,9 @@ def test_preflight_rejects_empty_malformed_duplicate_zero_assertion_and_remote_e
     (tmp_path / "b_targetless_transfer.yaml").unlink()
 
     (tmp_path / "b_string_output.yaml").write_text(
-        """conversations:
+        """common_session_parameters:
+  persona_id: "chloe"
+conversations:
   - conversation: "string_output_eval"
     turns:
       - user: "Hello"
@@ -246,7 +255,9 @@ def test_preflight_rejects_empty_malformed_duplicate_zero_assertion_and_remote_e
     (tmp_path / "b_string_output.yaml").unlink()
 
     (tmp_path / "b_unknown_tool.yaml").write_text(
-        """conversations:
+        """common_session_parameters:
+  persona_id: "chloe"
+conversations:
   - conversation: "unknown_tool_eval"
     turns:
       - user: "Hello"
@@ -314,7 +325,9 @@ def test_sync_evals_scopes_deletions_blocks_collisions_and_binds_live_ids(
     monkeypatch.setattr(
         run_golden_evals,
         "eval_utils_client",
-        lambda res: _bound_offline_eval_utils(res, _DEFAULT_LIVE_TOOL_MAP, _DEFAULT_LIVE_AGENT_MAP),
+        lambda res, personas=None: _bound_offline_eval_utils(
+            res, _DEFAULT_LIVE_TOOL_MAP, _DEFAULT_LIVE_AGENT_MAP, personas=personas
+        ),
     )
 
     run_golden_evals.sync_evals(
@@ -355,6 +368,12 @@ def test_sync_evals_scopes_deletions_blocks_collisions_and_binds_live_ids(
     fake_client.update_evaluation.assert_not_called()
     assert len(created_payloads) == 1
     steps = created_payloads[0]["golden"]["turns"][0]["steps"]
+    chloe_snap = json.loads(
+        (CLOUDBANK_ROOT / "shared" / "personas" / "chloe.json").read_text(encoding="utf-8")
+    )
+    assert steps[0]["userInput"]["variables"]["persona_id"] == "chloe"
+    assert steps[0]["userInput"]["variables"]["first_name"] == "Chloe"
+    assert steps[0]["userInput"]["variables"]["customer_snapshot"] == chloe_snap
     tool_refs = [
         s["expectation"]["toolCall"]["tool"]
         for s in steps
@@ -388,7 +407,9 @@ def test_sync_evals_aborts_on_same_name_scenario_collision_and_active_runs(
     monkeypatch.setattr(
         run_golden_evals,
         "eval_utils_client",
-        lambda res: _bound_offline_eval_utils(res, _DEFAULT_LIVE_TOOL_MAP, _DEFAULT_LIVE_AGENT_MAP),
+        lambda res, personas=None: _bound_offline_eval_utils(
+            res, _DEFAULT_LIVE_TOOL_MAP, _DEFAULT_LIVE_AGENT_MAP, personas=personas
+        ),
     )
 
     with pytest.raises(RuntimeError, match="non-golden evaluation\\(s\\) share managed golden display name"):
@@ -433,7 +454,9 @@ def test_sync_evals_partial_upload_failure_logs_recovery_command(
     monkeypatch.setattr(
         run_golden_evals,
         "eval_utils_client",
-        lambda res: _bound_offline_eval_utils(res, _DEFAULT_LIVE_TOOL_MAP, _DEFAULT_LIVE_AGENT_MAP),
+        lambda res, personas=None: _bound_offline_eval_utils(
+            res, _DEFAULT_LIVE_TOOL_MAP, _DEFAULT_LIVE_AGENT_MAP, personas=personas
+        ),
     )
 
     with pytest.raises(RuntimeError, match="transient 503"):
@@ -471,7 +494,9 @@ def test_sync_evals_fails_closed_on_empty_maps_invalid_proto_and_replace_all_gua
     monkeypatch.setattr(
         run_golden_evals,
         "eval_utils_client",
-        lambda res: _bound_offline_eval_utils(res, _DEFAULT_LIVE_TOOL_MAP, _DEFAULT_LIVE_AGENT_MAP),
+        lambda res, personas=None: _bound_offline_eval_utils(
+            res, _DEFAULT_LIVE_TOOL_MAP, _DEFAULT_LIVE_AGENT_MAP, personas=personas
+        ),
     )
     with pytest.raises(RuntimeError, match="referenced by evaluation dataset"):
         run_golden_evals.sync_evals(TEST_APP, tmp_path, app_dir=APP_DIR, assume_yes=True)
@@ -484,7 +509,7 @@ def test_sync_evals_fails_closed_on_empty_maps_invalid_proto_and_replace_all_gua
     monkeypatch.setattr(
         run_golden_evals,
         "eval_utils_client",
-        lambda res: _bound_offline_eval_utils(res, {}, {}),
+        lambda res, personas=None: _bound_offline_eval_utils(res, {}, {}, personas=personas),
     )
     with pytest.raises(RuntimeError, match="failed to load non-empty tool_map"):
         run_golden_evals.sync_evals(TEST_APP, tmp_path, app_dir=APP_DIR, assume_yes=True)
@@ -493,10 +518,11 @@ def test_sync_evals_fails_closed_on_empty_maps_invalid_proto_and_replace_all_gua
     monkeypatch.setattr(
         run_golden_evals,
         "eval_utils_client",
-        lambda res: _bound_offline_eval_utils(
+        lambda res, personas=None: _bound_offline_eval_utils(
             res,
             {"route_banking_intent": f"{TEST_APP}/tools/tool-id-route-999"},
             _DEFAULT_LIVE_AGENT_MAP,
+            personas=personas,
         ),
     )
     with pytest.raises(ValueError, match="Unresolved tool reference"):
@@ -506,7 +532,9 @@ def test_sync_evals_fails_closed_on_empty_maps_invalid_proto_and_replace_all_gua
     monkeypatch.setattr(
         run_golden_evals,
         "eval_utils_client",
-        lambda res: _bound_offline_eval_utils(res, _DEFAULT_LIVE_TOOL_MAP, _DEFAULT_LIVE_AGENT_MAP),
+        lambda res, personas=None: _bound_offline_eval_utils(
+            res, _DEFAULT_LIVE_TOOL_MAP, _DEFAULT_LIVE_AGENT_MAP, personas=personas
+        ),
     )
     valid_proto_1 = ces_types.Evaluation(
         name=f"{TEST_APP}/evaluations/ev-new-1",
@@ -705,7 +733,9 @@ conversations:
     monkeypatch.setattr(
         run_golden_evals,
         "eval_utils_client",
-        lambda res: _bound_offline_eval_utils(res, tool_map, agent_map),
+        lambda res, personas=None: _bound_offline_eval_utils(
+            res, tool_map, agent_map, personas=personas
+        ),
     )
 
     run_golden_evals.sync_evals(
@@ -983,18 +1013,138 @@ def test_evaluate_prefix_honest_reporting_counts_and_cleanup(
         run_golden_evals.cleanup_active_runs(TEST_APP, assume_yes=True)
 
 
-def test_active_catalog_mode_follows_configured_app_workspace_and_fails_closed(
+def test_preflight_goldens_rejects_persona_drift_undeclared_and_protected_vars(
     tmp_path: Path,
 ) -> None:
-    """Configured app_dir governs catalog_mode even when goldens_dir lives in another tree, and missing/blank modes fail closed."""
+    """Golden preflight hydrates canonical personas and fails closed on drift, unknown persona, or protected turn vars."""
+    bad_cases = [
+        (
+            "missing_session_blocks",
+            "",
+            "",
+            "canonical 'persona_id'",
+        ),
+        (
+            "misspelled_common_block",
+            "common_session_param:\n  persona_id: chloe\n",
+            "",
+            "canonical 'persona_id'",
+        ),
+        (
+            "unknown_persona",
+            "common_session_parameters:\n  persona_id: unknown_user\n",
+            "",
+            "unknown persona_id",
+        ),
+        (
+            "missing_persona_id",
+            "common_session_parameters:\n  demo_date: '2026-11-24'\n",
+            "",
+            "canonical 'persona_id'",
+        ),
+        (
+            "drifted_first_name",
+            "common_session_parameters:\n  persona_id: chloe\n  first_name: Wrong\n",
+            "",
+            "does not match persona",
+        ),
+        (
+            "drifted_snapshot",
+            "common_session_parameters:\n  persona_id: chloe\n  customer_snapshot:\n    user:\n      first_name: Drifted\n",
+            "",
+            "customer_snapshot drifted",
+        ),
+        (
+            "undeclared_session_var",
+            "common_session_parameters:\n  persona_id: chloe\n  bogus_var: 1\n",
+            "",
+            "undeclared session parameter",
+        ),
+        (
+            "undeclared_turn_var",
+            "common_session_parameters:\n  persona_id: chloe\n",
+            "        variables:\n          bogus_turn_var: 1\n",
+            "undeclared turn variable",
+        ),
+        (
+            "protected_turn_var",
+            "common_session_parameters:\n  persona_id: chloe\n",
+            "        variables:\n          customer_snapshot: {}\n",
+            "server-owned identity/snapshot",
+        ),
+    ]
+    for case_id, header_yaml, turn_vars_yaml, expected_err in bad_cases:
+        case_dir = tmp_path / case_id
+        case_dir.mkdir()
+        (case_dir / "bad.yaml").write_text(
+            f"{header_yaml}"
+            "conversations:\n"
+            f'  - conversation: "{case_id}_conv"\n'
+            "    turns:\n"
+            '      - user: "Hello"\n'
+            f"{turn_vars_yaml}"
+            '        agent: "Hi."\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match=expected_err):
+            run_golden_evals.preflight_goldens(case_dir, app_dir=APP_DIR)
+
+
+def test_active_catalog_mode_follows_configured_app_workspace_and_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Configured app_dir governs catalog_mode and persona hydration, and missing/blank metadata fails closed."""
     pilot_ws = tmp_path / "pilot_ws"
     pilot_app = pilot_ws / "cxas_app" / "Cloudbank"
-    (pilot_ws / "shared").mkdir(parents=True)
+    (pilot_ws / "shared" / "personas").mkdir(parents=True)
     shutil.copytree(APP_DIR, pilot_app)
+    for pf in (CLOUDBANK_ROOT / "shared" / "personas").glob("*.json"):
+        data = json.loads(pf.read_text(encoding="utf-8"))
+        if pf.stem == "chloe":
+            data["user"]["first_name"] = "ChloePilot"
+        (pilot_ws / "shared" / "personas" / pf.name).write_text(
+            json.dumps(data), encoding="utf-8"
+        )
     (pilot_ws / "shared" / "rewards_merchants.json").write_text(
         json.dumps({"catalog_mode": "partner_pilot", "cities": {}, "merchants": []}),
         encoding="utf-8",
     )
+
+    # Verify sync_evals passes workspace-specific personas into eval_utils_client (never falling back to repo personas)
+    pilot_goldens = tmp_path / "pilot_goldens"
+    pilot_goldens.mkdir()
+    _write_valid_golden(pilot_goldens / "chloe_pilot.yaml", "chloe_pilot_check")
+    uploaded_payloads: list[dict[str, Any]] = []
+    fake_client = MagicMock()
+    fake_client.client.list_evaluation_runs.return_value = []
+    remote_store: list[Any] = []
+    fake_client.list_evaluations.side_effect = lambda _app=None: list(remote_store)
+
+    def _create_pilot(evaluation: dict[str, Any], app_name: str = "") -> SimpleNamespace:
+        del app_name
+        uploaded_payloads.append(evaluation)
+        ev = _fake_eval("ev-pilot-1", evaluation["displayName"], is_golden=True)
+        remote_store.append(ev)
+        return ev
+
+    fake_client.create_evaluation.side_effect = _create_pilot
+    monkeypatch.setattr(run_golden_evals, "evaluations_client", lambda _res: fake_client)
+    monkeypatch.setattr(manage_app, "evaluations_client", lambda _res: fake_client)
+    monkeypatch.setattr(
+        run_golden_evals,
+        "eval_utils_client",
+        lambda res, personas=None: _bound_offline_eval_utils(
+            res, _DEFAULT_LIVE_TOOL_MAP, _DEFAULT_LIVE_AGENT_MAP, personas=personas
+        ),
+    )
+    run_golden_evals.sync_evals(
+        TEST_APP, pilot_goldens, app_dir=pilot_app, assume_yes=True
+    )
+    assert len(uploaded_payloads) == 1
+    pilot_vars = uploaded_payloads[0]["golden"]["turns"][0]["steps"][0]["userInput"]["variables"]
+    assert pilot_vars["first_name"] == "ChloePilot"
+    assert pilot_vars["customer_snapshot"]["user"]["first_name"] == "ChloePilot"
 
     assert (
         run_golden_evals.active_catalog_mode(goldens_dir=GOLDENS_DIR, app_dir=pilot_app)

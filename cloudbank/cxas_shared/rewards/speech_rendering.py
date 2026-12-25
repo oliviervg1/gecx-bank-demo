@@ -50,14 +50,14 @@ def _format_travel_phrase(
     return f"{prefix}{duration_minutes}-minute {verb}"
 
 
+def _format_day_prep(day_label: str) -> str:
+    """Format spoken day preposition ('today' vs 'on Saturday')."""
+    return "today" if day_label == "today" else f"on {day_label}"
+
+
 def _format_hours_phrase(hours_text: str, hours_status: str, day_label: str = "") -> str:
     """Format natural spoken 12-hour hours clearly distinguishing live-verified vs typical hours."""
-    if not day_label:
-        day_suffix = ""
-    elif day_label == "today":
-        day_suffix = " today"
-    else:
-        day_suffix = f" on {day_label}"
+    day_suffix = f" {_format_day_prep(day_label)}" if day_label else ""
     if hours_status == "closed":
         return f"closed{day_suffix}"
     spoken_hours = _format_spoken_hours(hours_text)
@@ -338,7 +338,7 @@ def _render_itinerary_speech(
         if weather_ui is not None
         else ""
     )
-    day_prep = "today" if day_label == "today" else f"on {day_label}"
+    day_prep = _format_day_prep(day_label)
     closed_verb = "they're" if len(skipped_closed) > 1 else "it's"
     skipped_note = (
         f" I skipped {', '.join(skipped_closed)} because {closed_verb} closed {day_prep}."

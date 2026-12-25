@@ -3,8 +3,10 @@ import parityVectors from '../../../shared/parity_vectors.json'
 import savingsMathSource from '../util/savingsMath.ts?raw'
 import mortgageMathSource from '../util/mortgageMath.ts?raw'
 import demoClockSource from '../util/demoClock.ts?raw'
+import currencySource from '../util/currency.ts?raw'
 import { getFixture, type MortgageAccount, type Transaction } from '../data/fixture'
 import type { Persona } from '../personas/personas'
+import { parsePoundsInputToPence } from '../util/currency'
 import {
   isValidIsoCalendarDate,
   parseDemoDateComponents,
@@ -40,6 +42,7 @@ describe('Cross-language integer math source hygiene', () => {
     ['savingsMath.ts', savingsMathSource],
     ['mortgageMath.ts', mortgageMathSource],
     ['demoClock.ts', demoClockSource],
+    ['currency.ts', currencySource],
   ]
 
   it.each(mathSources)(
@@ -58,10 +61,17 @@ describe('Cross-language integer math source hygiene', () => {
   )
 })
 
-describe('parity_vectors.json: half_up_cases & BigInt upper-bound safety', () => {
+describe('parity_vectors.json: half_up_cases, pounds_input_to_pence_cases & BigInt upper-bound safety', () => {
   it.each(parityVectors.half_up_cases)('$id: halfUp($n, $d) === $expected', (c) => {
     expect(halfUp(c.n, c.d)).toBe(c.expected)
   })
+
+  it.each(parityVectors.pounds_input_to_pence_cases)(
+    '$id: parsePoundsInputToPence($raw_str) === $expected',
+    (c) => {
+      expect(parsePoundsInputToPence(c.raw_str)).toBe(c.expected)
+    },
+  )
 
   it('maintains exact halfUp precision via BigInt when n * 2 exceeds Number.MAX_SAFE_INTEGER', () => {
     const hugeN = 5_000_000_000_000_001
