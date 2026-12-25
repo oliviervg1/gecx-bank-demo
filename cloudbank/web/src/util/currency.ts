@@ -43,11 +43,15 @@ export function formatBps(rateBps: number): string {
 }
 
 /**
- * Parse a user-entered pounds string into bounded non-negative integer pence.
+ * Parse a user-entered pounds string into bounded non-negative integer pence using exact decimal half-up rounding.
  */
 export function parsePoundsInputToPence(raw: string): number {
   const num = Number(raw)
-  if (!Number.isFinite(num) || num <= 0) return 0
+  if (!Number.isFinite(num) || num < 0.005) return 0
   const clamped = Math.min(num, 10_000_000)
-  return Math.floor(clamped * 100 + 0.5)
+  // For finite numbers in [0.005, 10_000_000], ECMAScript String() is guaranteed non-exponential.
+  const [wholeStr, fracStr = ''] = String(clamped).split('.')
+  const padded = fracStr.padEnd(3, '0')
+  const wholePence = Number(wholeStr) * 100 + Number(padded.slice(0, 2))
+  return Number(padded[2]) >= 5 ? wholePence + 1 : wholePence
 }

@@ -55,7 +55,6 @@ const PILOT_CATALOG: RewardsCatalog = {
         sunday: '09:30-16:00',
       },
       indoor: true,
-      short_blurb: 'Old Town coffee roastery.',
       itinerary_slot: 'morning',
     },
     {
@@ -78,7 +77,6 @@ const PILOT_CATALOG: RewardsCatalog = {
         sunday: '11:00-17:00',
       },
       indoor: true,
-      short_blurb: 'Independent Scottish bookshop.',
       itinerary_slot: 'afternoon',
     },
   ],

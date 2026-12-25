@@ -81,7 +81,6 @@ def test_frozen_hero_journey_turns_1_to_6_and_alt_2b(
         "view": "overview",
         "period": "this_month",
         "highlight_vendor": "Netflix",
-        "anomaly_status": "unrecognised",
         "anomaly_by_vendor": {"Netflix": "unrecognised"},
     }
 
@@ -280,13 +279,14 @@ def test_resolved_anomaly_persists_per_vendor_and_disputed_charge_never_hands_of
     assert state["everyday_state"]["anomaly_by_vendor"] == {"Netflix": "unrecognised"}
     assert state["everyday_state"]["last_discussed_subscription"] == {}
 
-    # Subsequent overview keeps highlight + anomaly_status and does NOT re-ask
+    # Subsequent overview keeps highlight + anomaly_by_vendor and does NOT re-ask
     ov_after = e_ns["assist_everyday_banking"](query_type="overview")
     ov_txt = _assert_envelope_and_ui(ov_after, state, ui_view_state_schema)
     assert "Do you recognise that charge?" not in ov_txt
     assert "already marked as not recognised" in ov_txt
     assert state["ui_view_state"]["highlight_vendor"] == "Netflix"
-    assert state["ui_view_state"]["anomaly_status"] == "unrecognised"
+    assert state["ui_view_state"]["anomaly_by_vendor"] == {"Netflix": "unrecognised"}
+    assert "anomaly_status" not in state["ui_view_state"]
 
     # Disputed Netflix £45 is NOT handed off as freed money
     piv = e_ns["assist_everyday_banking"](switch_intent="SAVINGS")
@@ -380,6 +380,58 @@ def test_same_vendor_dispute_vendor_revisit_and_switch_intent_anomaly_confirmed(
         "page": "profile",
         "anomaly_by_vendor": {"Netflix": "unrecognised"},
     }
+
+    # 1d-ii. query_type='balance' + anomaly_confirmed='no' emits anomaly_by_vendor on the Home transition
+    state_bal = make_seeded_state("chloe", struct_fixtures)
+    e_bal = load_controller_namespace("assist_everyday_banking", state_bal)
+    e_bal["assist_everyday_banking"](query_type="overview")
+    bal_resp = e_bal["assist_everyday_banking"](
+        query_type="balance", anomaly_confirmed="no"
+    )
+    bal_txt = _assert_envelope_and_ui(bal_resp, state_bal, ui_view_state_schema)
+    assert "marked the Netflix charge as not recognised" in bal_txt
+    assert state_bal["ui_view_state"] == {
+        "seq": 2,
+        "page": "home",
+        "anomaly_by_vendor": {"Netflix": "unrecognised"},
+    }
+
+    # 1d-iii. Single normal-return save: malformed snapshot or mid-dispatch crash never persists partial everyday_state
+    state_err = make_seeded_state("chloe", struct_fixtures)
+    original_everyday = {
+        "pending_anomaly_vendor": "Netflix",
+        "anomaly_by_vendor": {"PureGym": "confirmed"},
+        "pending_redirect_offer": {"vendor": "Netflix", "monthly_pence": 4500},
+    }
+    state_err["everyday_state"] = {
+        **original_everyday,
+        "anomaly_by_vendor": dict(original_everyday["anomaly_by_vendor"]),
+    }
+    state_err["customer_snapshot"] = {"broken": True}
+    e_err = load_controller_namespace("assist_everyday_banking", state_err)
+    bad_snap_out = e_err["assist_everyday_banking"](
+        query_type="balance", redirect_confirmed="no"
+    )
+    assert "couldn't load your account snapshot" in bad_snap_out["agent_action"]
+    assert state_err["everyday_state"] == original_everyday
+
+    state_crash = make_seeded_state("chloe", struct_fixtures)
+    state_crash["everyday_state"] = {
+        **original_everyday,
+        "anomaly_by_vendor": dict(original_everyday["anomaly_by_vendor"]),
+    }
+    e_crash = load_controller_namespace("assist_everyday_banking", state_crash)
+
+    def _boom_everyday(_snap: Any, ev: dict[str, Any], *_a: Any, **_kw: Any) -> dict[str, Any]:
+        ev["pending_anomaly_vendor"] = ""
+        ev["anomaly_by_vendor"]["Netflix"] = "unrecognised"
+        ev["pending_redirect_offer"] = {}
+        raise RuntimeError("simulated mid-dispatch failure")
+
+    e_crash["_dispatch_everyday"] = _boom_everyday
+    crash_out = e_crash["assist_everyday_banking"](query_type="overview")
+    assert "temporary issue" in crash_out["agent_action"]
+    assert state_crash["everyday_state"] == original_everyday
 
     # 1e. switch_intent='SAVINGS' + anomaly_confirmed='no' records unrecognised and blocks £45 handoff
     state_sav = make_seeded_state("chloe", struct_fixtures)

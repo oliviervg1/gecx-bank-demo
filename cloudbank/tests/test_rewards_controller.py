@@ -84,7 +84,6 @@ def _make_merchant(
     discount_pct: int | None = 10,
     reward_type: str | None = None,
     indoor: bool = True,
-    short_blurb: str | None = None,
     **extra: Any,
 ) -> dict[str, Any]:
     """Build a schema-valid synthetic merchant record with compact defaults."""
@@ -106,7 +105,6 @@ def _make_merchant(
             "sunday": hours[2],
         },
         "indoor": indoor,
-        "short_blurb": short_blurb or f"Independent {category.replace('_', ' ')} partner.",
         "itinerary_slot": slot,
     }
     if reward_type is not None:
@@ -1707,7 +1705,6 @@ def test_external_response_wrapper_full_outage_and_itinerary_slot_sorting(
                 "typical_spend_pence": 1000,
                 "fallback_hours_by_day": {"weekday": "08:00-16:00", "saturday": "09:00-16:00", "sunday": "09:00-15:00"},
                 "indoor": True,
-                "short_blurb": "Morning coffee.",
                 "itinerary_slot": "morning",
             },
             {
@@ -1725,7 +1722,6 @@ def test_external_response_wrapper_full_outage_and_itinerary_slot_sorting(
                 "typical_spend_pence": 1000,
                 "fallback_hours_by_day": {"weekday": "08:00-16:00", "saturday": "09:00-16:00", "sunday": "09:00-15:00"},
                 "indoor": True,
-                "short_blurb": "Morning bakery.",
                 "itinerary_slot": "morning",
             },
             {
@@ -1743,7 +1739,6 @@ def test_external_response_wrapper_full_outage_and_itinerary_slot_sorting(
                 "typical_spend_pence": 2000,
                 "fallback_hours_by_day": {"weekday": "12:00-21:00", "saturday": "12:00-21:00", "sunday": "12:00-20:00"},
                 "indoor": True,
-                "short_blurb": "Lunch kitchen.",
                 "itinerary_slot": "lunch",
             },
             {
@@ -1761,7 +1756,6 @@ def test_external_response_wrapper_full_outage_and_itinerary_slot_sorting(
                 "typical_spend_pence": 1500,
                 "fallback_hours_by_day": {"weekday": "11:00-22:00", "saturday": "11:00-22:00", "sunday": "11:00-21:00"},
                 "indoor": True,
-                "short_blurb": "Independent cinema.",
                 "itinerary_slot": "afternoon",
             },
         ],
@@ -2210,7 +2204,6 @@ def test_spoken_12h_hours_formatting_and_separated_cashback_vs_discount_summarie
         "typical_spend_pence": 2000,
         "fallback_hours_by_day": {"weekday": "08:00-17:00", "saturday": "09:00-17:00", "sunday": "10:00-16:00"},
         "indoor": True,
-        "short_blurb": "Test venue.",
         "itinerary_slot": "morning",
     }
 
@@ -4327,10 +4320,20 @@ def test_mcp_error_diagnostics_and_top_level_exception_are_pii_safe(
     assert "status=429" in caplog.text
     assert "status=True" not in caplog.text
 
-    # Top-level exception logs only the exception class name without leaking the exception message.
+    # Top-level exception logs only the exception class name without leaking the exception message
+    # and never persists partial rewards_state mutations made before the failure.
     caplog.clear()
+    original_rewards_state = {
+        "stage": "offers_shown",
+        "confirmed_origin_key": "persona|Northern Quarter, Manchester|53.481|-2.237",
+        "selected_categories": ["coffee_and_bakery"],
+        "pending": {},
+    }
+    state["rewards_state"] = dict(original_rewards_state)
 
-    def _boom(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+    def _boom(rewards_st: dict[str, Any], *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        rewards_st["stage"] = "mutated_before_crash"
+        rewards_st["pending"] = {"intent": "weekend_itinerary"}
         raise RuntimeError("secret-address-42-oxford-street-51.515")
 
     ns["_dispatch_rewards"] = _boom
@@ -4339,6 +4342,7 @@ def test_mcp_error_diagnostics_and_top_level_exception_are_pii_safe(
     assert "temporary issue" in out["agent_action"]
     assert "RuntimeError" in caplog.text
     assert "secret-address-42-oxford-street-51.515" not in caplog.text
+    assert state["rewards_state"] == original_rewards_state
 
 
 def test_rewards_merchant_saving_pence_and_coord_3dp_vectors(

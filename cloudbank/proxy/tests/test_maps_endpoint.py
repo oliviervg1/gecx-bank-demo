@@ -61,7 +61,6 @@ _ISOLATED_MAPS_CATALOG: dict[str, Any] = {
                 "sunday": "09:30-16:00",
             },
             "indoor": True,
-            "short_blurb": "Independent Old Town coffee roastery.",
             "itinerary_slot": "morning",
         },
         {
@@ -83,7 +82,6 @@ _ISOLATED_MAPS_CATALOG: dict[str, Any] = {
                 "sunday": "11:00-17:00",
             },
             "indoor": True,
-            "short_blurb": "Independent Scottish bookshop off the Grassmarket.",
             "itinerary_slot": "afternoon",
         },
     ],

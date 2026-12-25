@@ -75,12 +75,12 @@ def assist_mortgages(
 
 ### Helper Index ([python_code.py](../../cloudbank/cxas_app/Cloudbank/tools/assist_mortgages/python_function/python_code.py))
 
-- `_half_up` and `_to_pence`: exact integer half-up division and clamped model-float-to-pence conversion, spliced from `controller_common.py`.
+- `_half_up` and `_to_pence`: exact integer half-up division and exact `Decimal` half-up clamped model-float-to-pence conversion, spliced from `controller_common.py`.
 - `_simulate_mortgage`, `_renewal_payment_pence`, and `_project_overpayment`: month-by-month amortisation loop (with early exit when `interest >= payment`), zero-balance-safe integer bisection solver for fixed-rate renewal deals, and ERC-aware overpayment comparator.
 - `_normalize_snapshot`, `_parse_demo_date`, `_format_gbp`, `_format_bps`, `_format_months_duration()`, `_next_payment_label()`, `_format_iso_month_year()`, and `_emit_ui_view`: snapshot normalisation, `datetime.date` validation and month-length clamping, duration/currency/rate formatters, and monotonic `ui_view_state` writer.
 - `_handle_summary()`, `_handle_next_payment()`, and `_handle_allowance()`: mortgage balance, current deal rate, next Direct Debit date/amount, and remaining 10% annual fee-free allowance.
 - `_format_overpayment_reply()`, `_handle_overpayment_projection()`, `_handle_rate_options()`, and `_handle_renter_guidance`: overpayment projection, 2-year vs 5-year fixed renewal comparison, and first-time buyer readiness.
-- `_handle_switch_intent`, `_stage_spoke_transfer`, and `_handle_unclear()`: spoke-local navigation with pending-flag cleanup, guarded cross-spoke pivots (via shared `_stage_spoke_transfer` injected from `controller_common.py`), and bounded 2-strike unclear recovery.
+- `_handle_switch_intent`, `_dispatch_spoke_switch`, `_stage_spoke_transfer`, and `_handle_unclear()`: spoke-local navigation with pending-flag cleanup, guarded cross-spoke pivots (via shared `_SPOKE_TARGETS`, `_dispatch_spoke_switch`, and `_stage_spoke_transfer` injected from `controller_common.py`), and bounded 2-strike unclear recovery.
 
 ### Session State Reads & Writes
 

@@ -170,6 +170,63 @@ def resolve_catalog_mode(
     return raw_mode.strip()
 
 
+def load_declared_variables(
+    app_dir: Path | None = None,
+    *,
+    workspace_root: Path | None = None,
+) -> set[str]:
+    """Load declared app.json session variable names; fail closed if manifest is missing."""
+    resolved_app_dir = (
+        Path(app_dir).resolve()
+        if app_dir is not None
+        else resolve_workspace_root(workspace_root=workspace_root)
+        / "cxas_app"
+        / "Cloudbank"
+    )
+    app_json = resolved_app_dir / "app.json"
+    if not app_json.is_file():
+        raise ValueError(
+            f"Missing required app manifest at {app_json}; cannot validate session parameters."
+        )
+    payload = json.loads(app_json.read_text(encoding="utf-8"))
+    decls = payload.get("variableDeclarations")
+    if not isinstance(decls, list) or not decls:
+        raise ValueError(
+            f"App manifest {app_json} has missing or empty variableDeclarations."
+        )
+    return {
+        str(decl["name"])
+        for decl in decls
+        if isinstance(decl, dict) and decl.get("name")
+    }
+
+
+def load_canonical_personas(
+    *,
+    app_dir: Path | None = None,
+    workspace_root: Path | None = None,
+    evals_dir: Path | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Load canonical persona JSON snapshots from the active app workspace."""
+    root = resolve_workspace_root(
+        app_dir=app_dir,
+        workspace_root=workspace_root,
+        evals_dir=evals_dir,
+    )
+    pdir = root / "shared" / "personas"
+    if not pdir.is_dir():
+        raise ValueError(
+            f"Missing canonical personas directory at {pdir}; cannot hydrate personas."
+        )
+    personas = {
+        p.stem: json.loads(p.read_text(encoding="utf-8"))
+        for p in sorted(pdir.glob("*.json"))
+    }
+    if not personas:
+        raise ValueError(f"No canonical persona JSON files found in {pdir}.")
+    return personas
+
+
 @dataclass(frozen=True)
 class Workspace:
     """A loaded ``gecx-config.json`` plus resolved workspace directory paths."""

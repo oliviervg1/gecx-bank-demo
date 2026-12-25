@@ -57,7 +57,6 @@ export interface RewardsMerchant {
     sunday: string
   }
   indoor: boolean
-  short_blurb: string
   itinerary_slot: RewardsItinerarySlot
   pronunciation_hint?: string
 }

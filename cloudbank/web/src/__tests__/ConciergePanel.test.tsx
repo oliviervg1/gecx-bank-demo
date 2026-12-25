@@ -148,7 +148,7 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
     const input = screen.getByLabelText('Ask your Cloudbank concierge')
     expect(input).toHaveAttribute('maxLength', '8192')
 
-    // 1. Spending overview + highlight_vendor + anomaly_status + polite navigation announcement
+    // 1. Spending overview + highlight_vendor + anomaly_by_vendor + polite navigation announcement
     await act(async () => {
       ws.deliver({
         type: 'ui_state',
@@ -158,7 +158,7 @@ describe('Executive ConciergePanel & full ui_view_state screen sync', () => {
           view: 'overview',
           period: 'this_month',
           highlight_vendor: 'Netflix',
-          anomaly_status: 'unrecognised',
+          anomaly_by_vendor: { Netflix: 'unrecognised' },
         },
       })
     })

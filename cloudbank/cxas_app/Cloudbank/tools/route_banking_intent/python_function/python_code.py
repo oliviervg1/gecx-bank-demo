@@ -2,6 +2,7 @@ import logging
 import math
 from collections.abc import Callable
 from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
@@ -119,23 +120,10 @@ def _parse_demo_date() -> tuple[int, int, int]:
 
 
 def _emit_ui_view(payload: dict[str, Any]) -> None:
-    """Increment ui_view_state.seq monotonically and attach per-vendor anomaly state on spending views."""
+    """Increment ui_view_state.seq monotonically and store the updated view state."""
     current = dict(context.state.get("ui_view_state") or {})
     next_seq = int(current.get("seq") or 0) + 1
     updated = dict(payload)
-    if updated.get("page") == "spending" and "anomaly_by_vendor" not in updated:
-        raw_everyday = context.state.get("everyday_state")
-        by_vendor = (
-            raw_everyday.get("anomaly_by_vendor")
-            if isinstance(raw_everyday, dict)
-            else None
-        )
-        if isinstance(by_vendor, dict) and by_vendor:
-            updated["anomaly_by_vendor"] = {
-                str(k): str(v)
-                for k, v in by_vendor.items()
-                if v in ("confirmed", "unrecognised")
-            }
     updated["seq"] = next_seq
     context.state["ui_view_state"] = updated
 
@@ -201,18 +189,24 @@ def _unclear_reset_home_response() -> dict[str, str]:
 
 _DEFAULT_SPOKE_PASS_LIMIT = 4
 
+_SPOKE_TARGETS: dict[str, tuple[str, str]] = {
+    "EVERYDAY_BANKING": ("everyday_banking_agent", "everyday banking and spending"),
+    "SAVINGS": ("savings_agent", "savings projections"),
+    "MORTGAGES": ("mortgage_agent", "mortgage options"),
+    "REWARDS": ("rewards_agent", "local partner rewards"),
+}
+
 
 def _stage_spoke_transfer(
     target_agent: str,
     label: str,
     *,
     clear_handoff: bool = False,
-    pass_limit: int = _DEFAULT_SPOKE_PASS_LIMIT,
     on_stage: Callable[[], None] | None = None,
     action: str = "",
 ) -> dict[str, str]:
     """Guard pass count, run optional on_stage cleanup, and stage target_agent silently."""
-    if int(context.state.get("pass_count") or "0") > pass_limit:
+    if int(context.state.get("pass_count") or "0") > _DEFAULT_SPOKE_PASS_LIMIT:
         return {
             "agent_action": f"Sure, tell me what you'd like to check on your {label}."
         }
@@ -223,6 +217,39 @@ def _stage_spoke_transfer(
         context.state["handoff_context"] = {}
     context.state["target_agent"] = target_agent
     return {"agent_action": action or f"Customer wants to explore {label}."}
+
+
+def _dispatch_spoke_switch(
+    switch_intent: str,
+    *,
+    allowed_targets: tuple[str, ...],
+    unclear_fn: Callable[[], dict[str, str]],
+    on_farewell: Callable[[], None] | None = None,
+    on_navigate: Callable[[], None] | None = None,
+    on_stage: Callable[[], None] | None = None,
+    clear_handoff_on_all: bool = False,
+) -> dict[str, str]:
+    """Handle standard spoke FAREWELL, local navigation, capabilities, and cross-spoke pivots."""
+    if switch_intent == "FAREWELL":
+        if on_farewell is not None:
+            on_farewell()
+        return _farewell_response()
+
+    if switch_intent in ("NAVIGATE_HOME", "NAVIGATE_PROFILE", "CAPABILITIES"):
+        if switch_intent in ("NAVIGATE_HOME", "NAVIGATE_PROFILE") and on_navigate is not None:
+            on_navigate()
+        return _shared_navigation_response(switch_intent)
+
+    if switch_intent in allowed_targets and switch_intent in _SPOKE_TARGETS:
+        target, label = _SPOKE_TARGETS[switch_intent]
+        return _stage_spoke_transfer(
+            target,
+            label,
+            clear_handoff=(clear_handoff_on_all or switch_intent == "REWARDS"),
+            on_stage=on_stage,
+        )
+
+    return unclear_fn()
 
 
 def _format_gbp(amount_pence: int) -> str:
@@ -246,12 +273,12 @@ def _half_up(n: int, d: int) -> int:
 
 
 def _to_pence(raw: float | int) -> int:
-    """Clamp model-supplied pound float to [0, £10M] and convert to integer pence."""
+    """Clamp model-supplied pound amount to [0, £10M] and round half-up to integer pence."""
     fx = float(raw or 0.0)
-    if not math.isfinite(fx):
+    if not math.isfinite(fx) or fx <= 0.0:
         return 0
-    clamped = max(0.0, min(fx, 10_000_000.0))
-    return int(math.floor(clamped * 100.0 + 0.5))
+    clamped = min(fx, 10_000_000.0)
+    return int((Decimal(str(clamped)) * 100).to_integral_value(rounding=ROUND_HALF_UP))
 # END SYNCED_CONTROLLER_COMMON
 
 

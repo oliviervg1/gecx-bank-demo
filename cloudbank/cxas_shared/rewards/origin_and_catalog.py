@@ -104,6 +104,15 @@ def _join_natural_list(items: list[str], conj: str = "and") -> str:
     return ", ".join(items[:-1]) + f", {conj} {items[-1]}"
 
 
+def _canonicalize_categories(tokens: list[str], *, allow_mix: bool = False) -> list[str]:
+    """Normalize category tokens into canonical display order with ['all'] precedence."""
+    all_tokens = ("all", "mix") if allow_mix else ("all",)
+    if any(tok in all_tokens for tok in tokens):
+        return ["all"]
+    found = {tok for tok in tokens if tok in _CATEGORY_DISPLAY_NAMES}
+    return [cat for cat in _CANONICAL_CATEGORIES if cat in found]
+
+
 def _parse_categories_arg(raw: str) -> tuple[list[str], bool]:
     """Parse comma-separated categories or 'all'/'mix'; returns (canonical_list, was_provided)."""
     cleaned = (raw or "").strip()
@@ -116,14 +125,7 @@ def _parse_categories_arg(raw: str) -> tuple[list[str], bool]:
     ]
     if not tokens:
         return [], False
-    if any(tok in ("all", "mix") for tok in tokens):
-        return ["all"], True
-    found: set[str] = set()
-    for tok in tokens:
-        if tok in _CATEGORY_DISPLAY_NAMES:
-            found.add(tok)
-    ordered = [cat for cat in _CANONICAL_CATEGORIES if cat in found]
-    return ordered, True
+    return _canonicalize_categories(tokens, allow_mix=True), True
 
 
 def _coerce_saved_categories(raw: Any) -> list[str]:
@@ -131,13 +133,7 @@ def _coerce_saved_categories(raw: Any) -> list[str]:
     if not isinstance(raw, list):
         return []
     str_vals = [str(item).strip().lower() for item in raw if isinstance(item, str)]
-    if "all" in str_vals:
-        return ["all"]
-    found: set[str] = set()
-    for val in str_vals:
-        if val in _CATEGORY_DISPLAY_NAMES:
-            found.add(val)
-    return [cat for cat in _CANONICAL_CATEGORIES if cat in found]
+    return _canonicalize_categories(str_vals)
 
 
 def _normalize_day_parts(raw_roles: Any) -> list[str]:
@@ -188,11 +184,6 @@ def _parse_day_parts_arg(raw: str) -> tuple[list[str], bool]:
     ]
     ordered = _normalize_day_parts(tokens)
     return ordered, bool(ordered)
-
-
-def _coerce_saved_day_parts(raw: Any) -> list[str]:
-    """Safely normalize persisted itinerary day_parts list from rewards_state."""
-    return _normalize_day_parts(raw)
 
 
 def _city_merchants(city_slug: str) -> list[dict[str, Any]]:
@@ -268,14 +259,8 @@ def _origin_key(origin: dict[str, Any]) -> str:
 
 def _restore_saved_override_source(saved: dict[str, Any]) -> list[dict[str, str]]:
     """Re-validate persisted geocode attribution carried with a spoken override."""
-    raw_src = saved.get("source_attribution")
-    if not isinstance(raw_src, dict):
-        return []
-    title = _safe_ui_text(str(raw_src.get("title") or ""), 120)
-    uri = str(raw_src.get("uri") or "").strip()
-    if title and _is_valid_maps_attribution_url(uri):
-        return [{"title": title, "uri": uri, "kind": "place"}]
-    return []
+    valid = _extract_valid_attribution(saved.get("source_attribution"), "place")
+    return [valid] if valid is not None else []
 
 
 def _resolve_spoken_override_origin(
@@ -300,7 +285,6 @@ def _resolve_spoken_override_origin(
                     "city_slug": slug,
                     "area_label": origin["area_label"],
                 }
-                context.state["rewards_state"] = rewards_st
             return origin, [], ""
 
     batch, _, failed = _execute_mcp_batch(
@@ -382,7 +366,6 @@ def _resolve_spoken_override_origin(
             "area_label": area_label,
             "source_attribution": geo_source,
         }
-        context.state["rewards_state"] = rewards_st
     return origin, [geo_source], ""
 
 
@@ -403,7 +386,6 @@ def _resolve_origin(
         rewards_st["override_location"] = {}
         rewards_st["last_browser_grant_id"] = browser_grant_id
         last_browser_grant_id = browser_grant_id
-        context.state["rewards_state"] = rewards_st
 
     # Step 2: Spoken location override on this turn.
     if clean_override:
@@ -578,6 +560,51 @@ def _origin_coords_for_ui(origin: dict[str, Any]) -> dict[str, float] | None:
     }
 
 
+def _emit_rewards_view(
+    origin: dict[str, Any],
+    *,
+    view: str,
+    mode_api: str,
+    merchant_ids: list[str],
+    categories: list[str] | None = None,
+    city_display: str | None = None,
+    area_label: str | None = None,
+    items: dict[str, dict[str, Any]] | None = None,
+    arrival_leg: dict[str, Any] | None = None,
+    legs: list[dict[str, Any]] | None = None,
+    weather: dict[str, Any] | None = None,
+    sources: list[dict[str, str]] | None = None,
+    selected_merchant_id: str = "",
+    out_of_area_note: str = "",
+) -> None:
+    """Emit a Rewards ui_view_state update with centralized origin-privacy projection."""
+    resolved_city = (
+        city_display
+        if city_display is not None
+        else str(_REWARDS_CITIES[str(origin["city_slug"])]["display_name"])
+    )
+    _emit_ui_view(
+        _build_rewards_ui_payload(
+            view=view,
+            categories=categories or [],
+            city_display=resolved_city,
+            area_label=str(origin["area_label"]) if area_label is None else area_label,
+            location_source=str(origin["source"]),
+            location_grant_id=_coerce_grant_id(origin.get("grant_id")),
+            origin_coords=_origin_coords_for_ui(origin),
+            mode_api=mode_api,
+            merchant_ids=merchant_ids,
+            items=items,
+            arrival_leg=arrival_leg,
+            legs=legs,
+            weather=weather,
+            sources=sources,
+            selected_merchant_id=selected_merchant_id,
+            out_of_area_note=out_of_area_note,
+        )
+    )
+
+
 def _match_merchant_by_name(query_name: str, preferred_city: str) -> dict[str, Any] | None:
     """Match a participating venue by exact normalised name or whole-token sequence."""
     needle = _norm_tokens(query_name)
@@ -588,10 +615,7 @@ def _match_merchant_by_name(query_name: str, preferred_city: str) -> dict[str, A
         m_tokens = _norm_tokens(str(m["name"]))
         if m_tokens == needle:
             matches.insert(0, m)
-        elif len(needle) <= len(m_tokens) and any(
-            m_tokens[i : i + len(needle)] == needle
-            for i in range(len(m_tokens) - len(needle) + 1)
-        ):
+        elif _contains_token_seq(m_tokens, needle):
             matches.append(m)
     if not matches:
         return None

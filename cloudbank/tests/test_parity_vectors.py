@@ -28,26 +28,20 @@ def test_half_up_parity_vectors(
         assert mg_ns["_half_up"](row["n"], row["d"]) == row["expected"], row["id"]
 
 
-_INPUT_CLAMPING_TO_PENCE_CASES: tuple[tuple[str, float, int], ...] = (
-    ("zero", 0.0, 0),
-    ("negative_clamped_to_zero", -250.0, 0),
-    ("standard_45_pounds", 45.0, 4500),
-    ("half_penny_rounds_up", 19.995, 2000),
-    ("absurd_upper_clamped_to_10m", 999999999.0, 1000000000),
-)
-
-
 def test_to_pence_clamping_and_non_finite_guards(
+    parity_vectors: dict[str, Any],
     struct_fixtures: dict[str, dict[str, Any]],
 ) -> None:
-    """Assert _to_pence clamps negatives/upper bounds, rounds half-up, and rejects NaN/+Inf/-Inf."""
+    """Assert _to_pence matches every shared pounds_input_to_pence_cases vector and rejects non-finite inputs."""
     state = make_seeded_state("chloe", struct_fixtures)
     sav_ns = load_controller_namespace("assist_savings", state)
     mg_ns = load_controller_namespace("assist_mortgages", state)
 
-    for case_id, raw, expected_pence in _INPUT_CLAMPING_TO_PENCE_CASES:
-        assert sav_ns["_to_pence"](raw) == expected_pence, case_id
-        assert mg_ns["_to_pence"](raw) == expected_pence, case_id
+    cases = parity_vectors["pounds_input_to_pence_cases"]
+    assert len(cases) >= 13
+    for row in cases:
+        assert sav_ns["_to_pence"](row["raw_num"]) == row["expected"], row["id"]
+        assert mg_ns["_to_pence"](row["raw_num"]) == row["expected"], row["id"]
 
     for non_finite in (math.nan, math.inf, -math.inf):
         assert sav_ns["_to_pence"](non_finite) == 0

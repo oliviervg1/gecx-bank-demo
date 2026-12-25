@@ -29,7 +29,6 @@ from __future__ import annotations
 import argparse
 import copy
 import html
-import json
 import logging
 import sys
 from collections import Counter
@@ -42,9 +41,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gecx_workspace import (  # noqa: E402
     DEFAULT_CATALOG_MODE,
     add_config_argument,
+    load_canonical_personas,
+    load_declared_variables,
     load_workspace,
     resolve_catalog_mode,
-    resolve_workspace_root,
 )
 from manage_app import resolve_app_resource  # noqa: E402
 
@@ -70,63 +70,6 @@ def active_catalog_mode(
         workspace_root=workspace_root,
         evals_dir=simulations_dir,
     )
-
-
-def _load_declared_variables(
-    app_dir: Path | None,
-    *,
-    workspace_root: Path | None = None,
-) -> set[str]:
-    """Load declared app.json session variable names; fail closed if manifest is missing."""
-    resolved_app_dir = (
-        Path(app_dir).resolve()
-        if app_dir is not None
-        else resolve_workspace_root(workspace_root=workspace_root)
-        / "cxas_app"
-        / "Cloudbank"
-    )
-    app_json = resolved_app_dir / "app.json"
-    if not app_json.is_file():
-        raise ValueError(
-            f"Missing required app manifest at {app_json}; cannot validate simulation session_parameters."
-        )
-    payload = json.loads(app_json.read_text(encoding="utf-8"))
-    decls = payload.get("variableDeclarations")
-    if not isinstance(decls, list) or not decls:
-        raise ValueError(
-            f"App manifest {app_json} has missing or empty variableDeclarations."
-        )
-    return {
-        str(decl["name"])
-        for decl in decls
-        if isinstance(decl, dict) and decl.get("name")
-    }
-
-
-def _load_canonical_personas(
-    simulations_dir: Path | None = None,
-    app_dir: Path | None = None,
-    *,
-    workspace_root: Path | None = None,
-) -> dict[str, dict[str, Any]]:
-    """Load canonical persona JSON snapshots from the active app workspace."""
-    root = resolve_workspace_root(
-        app_dir=app_dir,
-        workspace_root=workspace_root,
-        evals_dir=simulations_dir,
-    )
-    pdir = root / "shared" / "personas"
-    if not pdir.is_dir():
-        raise ValueError(
-            f"Missing canonical personas directory at {pdir}; cannot hydrate simulation personas."
-        )
-    personas = {
-        p.stem: json.loads(p.read_text(encoding="utf-8"))
-        for p in sorted(pdir.glob("*.json"))
-    }
-    if not personas:
-        raise ValueError(f"No canonical persona JSON files found in {pdir}.")
-    return personas
 
 
 def _is_positive_int(value: Any) -> TypeGuard[int]:
@@ -278,9 +221,9 @@ def preflight_simulations(
         simulations_dir=sdir, app_dir=app_dir, workspace_root=workspace_root
     )
     skip_sample_demo = mode != DEFAULT_CATALOG_MODE and not include_sample_demo
-    declared_vars = _load_declared_variables(app_dir, workspace_root=workspace_root)
-    personas = _load_canonical_personas(
-        simulations_dir=sdir, app_dir=app_dir, workspace_root=workspace_root
+    declared_vars = load_declared_variables(app_dir, workspace_root=workspace_root)
+    personas = load_canonical_personas(
+        app_dir=app_dir, workspace_root=workspace_root, evals_dir=sdir
     )
 
     seen_names: dict[str, str] = {}

@@ -40,7 +40,6 @@ function makeVenue(
       sunday: '11:00-16:00',
     },
     indoor: true,
-    short_blurb: 'Independent local venue.',
     itinerary_slot: slot,
     ...overrides,
   }

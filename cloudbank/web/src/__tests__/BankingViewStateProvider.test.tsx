@@ -75,7 +75,7 @@ describe('BankingViewStateProvider & unified ui_view_state sync', () => {
         view: 'subscriptions',
         period: 'last_month',
         highlight_vendor: 'Netflix',
-        anomaly_status: 'confirmed',
+        anomaly_by_vendor: { Netflix: 'confirmed' },
       })
     })
     expect(capturedPage).toBe('spending')
@@ -85,10 +85,19 @@ describe('BankingViewStateProvider & unified ui_view_state sync', () => {
     expect(captured?.getVendorAnomalyStatus('PureGym')).toBe('')
     expect(captured?.navigationAnnouncement).toBe('Showing Spending: Subscriptions')
 
-    // Per-vendor case-insensitive anomaly lookup and savings calculator sync
+    // Absent anomaly_by_vendor preserves current statuses; supplied map replaces as authoritative snapshot
     await act(async () => {
       captured?.applyServerUiState({
         seq: 2,
+        page: 'home',
+      })
+    })
+    expect(captured?.getVendorAnomalyStatus('Netflix')).toBe('confirmed')
+
+    // Per-vendor case-insensitive anomaly lookup and savings calculator sync
+    await act(async () => {
+      captured?.applyServerUiState({
+        seq: 3,
         page: 'spending',
         view: 'overview',
         anomaly_by_vendor: {
@@ -101,9 +110,20 @@ describe('BankingViewStateProvider & unified ui_view_state sync', () => {
     expect(captured?.getVendorAnomalyStatus('PureGym')).toBe('unrecognised')
     expect(captured?.getVendorAnomalyStatus('Spotify')).toBe('')
 
+    // Supplying an updated snapshot without PureGym replaces the map authoritatively
     await act(async () => {
       captured?.applyServerUiState({
-        seq: 3,
+        seq: 4,
+        page: 'profile',
+        anomaly_by_vendor: { Netflix: 'unrecognised' },
+      })
+    })
+    expect(captured?.getVendorAnomalyStatus('Netflix')).toBe('unrecognised')
+    expect(captured?.getVendorAnomalyStatus('PureGym')).toBe('')
+
+    await act(async () => {
+      captured?.applyServerUiState({
+        seq: 5,
         page: 'savings',
         extra_monthly_pence: 4500,
         custom_target_pence: 1500000,
@@ -117,7 +137,7 @@ describe('BankingViewStateProvider & unified ui_view_state sync', () => {
     // Spoken area confirmation with arrival leg & coarse 3dp origin coords
     await act(async () => {
       captured?.applyServerUiState({
-        seq: 4,
+        seq: 6,
         page: 'rewards',
         rewards_view: 'itinerary',
         rewards_categories: ['coffee_and_bakery', 'shops'],

@@ -21,27 +21,26 @@ def _parse_hours_intervals(hours_str: str) -> list[tuple[int, int]]:
     return intervals
 
 
+def _merchant_hours(merchant: dict[str, Any], day_key: str) -> str:
+    """Return fallback hours string for merchant on day_key."""
+    return str((merchant.get("fallback_hours_by_day") or {}).get(day_key) or "")
+
+
 def _is_dinner_suitable(merchant: dict[str, Any], day_key: str) -> bool:
     """Return True when the venue's hours cover evening dinner service (>= 17:00 start or >= 19:30 close)."""
-    intervals = _parse_hours_intervals(
-        str((merchant.get("fallback_hours_by_day") or {}).get(day_key) or "")
-    )
+    intervals = _parse_hours_intervals(_merchant_hours(merchant, day_key))
     return any(start >= 1020 or end >= 1170 for start, end in intervals)
 
 
 def _opens_before_noon(merchant: dict[str, Any], day_key: str) -> bool:
     """Return True when the venue opens before 12:00 on day_key."""
-    intervals = _parse_hours_intervals(
-        str((merchant.get("fallback_hours_by_day") or {}).get(day_key) or "")
-    )
+    intervals = _parse_hours_intervals(_merchant_hours(merchant, day_key))
     return bool(intervals) and intervals[0][0] < 720
 
 
 def _is_morning_suitable(merchant: dict[str, Any], day_key: str) -> bool:
     """Return True when the venue opens by 10:30am on day_key."""
-    intervals = _parse_hours_intervals(
-        str((merchant.get("fallback_hours_by_day") or {}).get(day_key) or "")
-    )
+    intervals = _parse_hours_intervals(_merchant_hours(merchant, day_key))
     return bool(intervals) and intervals[0][0] <= 630
 
 

@@ -115,7 +115,6 @@
           "typical_spend_pence",
           "fallback_hours_by_day",
           "indoor",
-          "short_blurb",
           "itinerary_slot"
         ],
         "properties": {
@@ -209,7 +208,6 @@
             }
           },
           "indoor": { "type": "boolean" },
-          "short_blurb": { "$ref": "#/definitions/safeString160" },
           "pronunciation_hint": {
             "description": "Optional voice-only plain ASCII pronunciation note (no brackets, angle tags, or newlines).",
             "$ref": "#/definitions/pronunciationHint"

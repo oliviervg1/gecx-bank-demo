@@ -42,7 +42,6 @@ export interface SpendingViewState {
   category?: string
   vendor?: string
   highlightVendor?: string
-  anomalyByVendor?: Record<string, WireAnomalyStatus>
 }
 
 export interface SpendingSlice {
@@ -179,38 +178,20 @@ function clearLiveRewardsData(rewards: RewardsSlice): RewardsSlice {
   }
 }
 
-function upsertVendorAnomalyStatus(
-  current: Record<string, WireAnomalyStatus>,
-  vendor: string,
-  status: AnomalyStatus,
-): Record<string, WireAnomalyStatus> {
-  if (!vendor) return current
-  const next: Record<string, WireAnomalyStatus> = {}
-  for (const [k, v] of Object.entries(current)) {
-    if (!vendorsEqual(k, vendor)) {
-      next[k] = v
-    }
-  }
-  if (status === 'confirmed' || status === 'unrecognised') {
-    next[vendor] = status
-  }
-  return next
-}
-
-function mergeAnomalyByVendorMap(
+function resolveServerAnomalyByVendor(
   current: Record<string, WireAnomalyStatus>,
   incoming?: Record<string, WireAnomalyStatus>,
-  highlightVendor?: string,
-  scalarStatus?: AnomalyStatus,
 ): Record<string, WireAnomalyStatus> {
-  let next = current
-  if (incoming) {
-    for (const [vendor, status] of Object.entries(incoming)) {
-      next = upsertVendorAnomalyStatus(next, vendor, status)
+  if (incoming === undefined) return current
+  const next: Record<string, WireAnomalyStatus> = {}
+  for (const [vendor, status] of Object.entries(incoming)) {
+    if (!vendor || (status !== 'confirmed' && status !== 'unrecognised')) continue
+    for (const existingKey of Object.keys(next)) {
+      if (vendorsEqual(existingKey, vendor)) {
+        delete next[existingKey]
+      }
     }
-  }
-  if (highlightVendor && (scalarStatus === 'confirmed' || scalarStatus === 'unrecognised')) {
-    next = upsertVendorAnomalyStatus(next, highlightVendor, scalarStatus)
+    next[vendor] = status
   }
   return next
 }
@@ -363,10 +344,7 @@ function bankingViewReducer(
             next.highlightVendor !== undefined
               ? next.highlightVendor
               : state.spending.highlightVendor,
-          anomalyByVendor: mergeAnomalyByVendorMap(
-            state.spending.anomalyByVendor,
-            next.anomalyByVendor,
-          ),
+          anomalyByVendor: state.spending.anomalyByVendor,
         },
       }
     }
@@ -455,18 +433,16 @@ function bankingViewReducer(
       }
     case 'APPLY_SERVER_UI_STATE': {
       const { payload } = action
-      const mergedAnomalies = mergeAnomalyByVendorMap(
+      const resolvedAnomalies = resolveServerAnomalyByVendor(
         state.spending.anomalyByVendor,
         payload.anomaly_by_vendor,
-        payload.highlight_vendor ?? payload.vendor,
-        payload.anomaly_status,
       )
       return {
         navigationAnnouncement: describeUiNavigation(payload),
         spending:
           payload.page === 'spending'
-            ? applySpendingUiState(state.spending, payload, mergedAnomalies)
-            : { ...state.spending, anomalyByVendor: mergedAnomalies },
+            ? applySpendingUiState(state.spending, payload, resolvedAnomalies)
+            : { ...state.spending, anomalyByVendor: resolvedAnomalies },
         savings:
           payload.page === 'savings' ? applySavingsUiState(state.savings, payload) : state.savings,
         mortgage:

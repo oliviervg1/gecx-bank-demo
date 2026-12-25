@@ -3,6 +3,7 @@ import math
 import re
 from collections.abc import Callable
 from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
 
@@ -10,6 +11,10 @@ logger = logging.getLogger(__name__)
 
 _MAX_DIAGNOSIS_CHARS = 600
 _MAX_VENDOR_INPUT_CHARS = 80
+_DISPUTE_GUIDANCE = (
+    "You can freeze your card in the Profile tab or contact Cloudbank support "
+    "if you need to raise a formal card dispute."
+)
 _PERIOD_OFFSETS = {"": 0, "this_month": 0, "last_month": 1, "two_months_ago": 2}
 _OFFSET_PERIOD_KEYS = {0: "this_month", 1: "last_month", 2: "two_months_ago"}
 _CATEGORY_LABELS = {
@@ -220,23 +225,10 @@ def _parse_demo_date() -> tuple[int, int, int]:
 
 
 def _emit_ui_view(payload: dict[str, Any]) -> None:
-    """Increment ui_view_state.seq monotonically and attach per-vendor anomaly state on spending views."""
+    """Increment ui_view_state.seq monotonically and store the updated view state."""
     current = dict(context.state.get("ui_view_state") or {})
     next_seq = int(current.get("seq") or 0) + 1
     updated = dict(payload)
-    if updated.get("page") == "spending" and "anomaly_by_vendor" not in updated:
-        raw_everyday = context.state.get("everyday_state")
-        by_vendor = (
-            raw_everyday.get("anomaly_by_vendor")
-            if isinstance(raw_everyday, dict)
-            else None
-        )
-        if isinstance(by_vendor, dict) and by_vendor:
-            updated["anomaly_by_vendor"] = {
-                str(k): str(v)
-                for k, v in by_vendor.items()
-                if v in ("confirmed", "unrecognised")
-            }
     updated["seq"] = next_seq
     context.state["ui_view_state"] = updated
 
@@ -302,18 +294,24 @@ def _unclear_reset_home_response() -> dict[str, str]:
 
 _DEFAULT_SPOKE_PASS_LIMIT = 4
 
+_SPOKE_TARGETS: dict[str, tuple[str, str]] = {
+    "EVERYDAY_BANKING": ("everyday_banking_agent", "everyday banking and spending"),
+    "SAVINGS": ("savings_agent", "savings projections"),
+    "MORTGAGES": ("mortgage_agent", "mortgage options"),
+    "REWARDS": ("rewards_agent", "local partner rewards"),
+}
+
 
 def _stage_spoke_transfer(
     target_agent: str,
     label: str,
     *,
     clear_handoff: bool = False,
-    pass_limit: int = _DEFAULT_SPOKE_PASS_LIMIT,
     on_stage: Callable[[], None] | None = None,
     action: str = "",
 ) -> dict[str, str]:
     """Guard pass count, run optional on_stage cleanup, and stage target_agent silently."""
-    if int(context.state.get("pass_count") or "0") > pass_limit:
+    if int(context.state.get("pass_count") or "0") > _DEFAULT_SPOKE_PASS_LIMIT:
         return {
             "agent_action": f"Sure, tell me what you'd like to check on your {label}."
         }
@@ -324,6 +322,39 @@ def _stage_spoke_transfer(
         context.state["handoff_context"] = {}
     context.state["target_agent"] = target_agent
     return {"agent_action": action or f"Customer wants to explore {label}."}
+
+
+def _dispatch_spoke_switch(
+    switch_intent: str,
+    *,
+    allowed_targets: tuple[str, ...],
+    unclear_fn: Callable[[], dict[str, str]],
+    on_farewell: Callable[[], None] | None = None,
+    on_navigate: Callable[[], None] | None = None,
+    on_stage: Callable[[], None] | None = None,
+    clear_handoff_on_all: bool = False,
+) -> dict[str, str]:
+    """Handle standard spoke FAREWELL, local navigation, capabilities, and cross-spoke pivots."""
+    if switch_intent == "FAREWELL":
+        if on_farewell is not None:
+            on_farewell()
+        return _farewell_response()
+
+    if switch_intent in ("NAVIGATE_HOME", "NAVIGATE_PROFILE", "CAPABILITIES"):
+        if switch_intent in ("NAVIGATE_HOME", "NAVIGATE_PROFILE") and on_navigate is not None:
+            on_navigate()
+        return _shared_navigation_response(switch_intent)
+
+    if switch_intent in allowed_targets and switch_intent in _SPOKE_TARGETS:
+        target, label = _SPOKE_TARGETS[switch_intent]
+        return _stage_spoke_transfer(
+            target,
+            label,
+            clear_handoff=(clear_handoff_on_all or switch_intent == "REWARDS"),
+            on_stage=on_stage,
+        )
+
+    return unclear_fn()
 
 
 def _format_gbp(amount_pence: int) -> str:
@@ -347,12 +378,12 @@ def _half_up(n: int, d: int) -> int:
 
 
 def _to_pence(raw: float | int) -> int:
-    """Clamp model-supplied pound float to [0, £10M] and convert to integer pence."""
+    """Clamp model-supplied pound amount to [0, £10M] and round half-up to integer pence."""
     fx = float(raw or 0.0)
-    if not math.isfinite(fx):
+    if not math.isfinite(fx) or fx <= 0.0:
         return 0
-    clamped = max(0.0, min(fx, 10_000_000.0))
-    return int(math.floor(clamped * 100.0 + 0.5))
+    clamped = min(fx, 10_000_000.0)
+    return int((Decimal(str(clamped)) * 100).to_integral_value(rounding=ROUND_HALF_UP))
 # END SYNCED_CONTROLLER_COMMON
 
 
@@ -419,6 +450,37 @@ def _active_redirect_offer(everyday: dict[str, Any]) -> tuple[str, int]:
     return vendor, pence
 
 
+def _sanitized_anomaly_by_vendor(raw_everyday: Any) -> dict[str, str]:
+    """Return a clean copy of valid per-vendor anomaly statuses from everyday_state."""
+    by_vendor = (
+        raw_everyday.get("anomaly_by_vendor")
+        if isinstance(raw_everyday, dict)
+        else None
+    )
+    if not isinstance(by_vendor, dict):
+        return {}
+    return {
+        str(k): str(v)
+        for k, v in by_vendor.items()
+        if v in ("confirmed", "unrecognised")
+    }
+
+
+def _emit_everyday_view(
+    everyday: dict[str, Any],
+    payload: dict[str, Any],
+    *,
+    include_anomalies: bool = False,
+) -> None:
+    """Emit a ui_view_state frame carrying the working everyday anomaly snapshot."""
+    view = dict(payload)
+    if view.get("page") == "spending" or include_anomalies:
+        sanitized = _sanitized_anomaly_by_vendor(everyday)
+        if sanitized:
+            view["anomaly_by_vendor"] = sanitized
+    _emit_ui_view(view)
+
+
 def _apply_pending_anomaly_confirmation(
     everyday: dict[str, Any], confirmed: str
 ) -> tuple[str, str]:
@@ -431,7 +493,6 @@ def _apply_pending_anomaly_confirmation(
     everyday["pending_anomaly_vendor"] = ""
     if status == "unrecognised":
         _clear_unrecognised_anomaly_state(everyday, pending_vendor)
-    context.state["everyday_state"] = everyday
     return pending_vendor, status
 
 
@@ -464,7 +525,6 @@ def _dispatch_everyday(
     # Any intervening domain query clears an unaccepted pending_redirect_offer.
     if effective and everyday.get("pending_redirect_offer"):
         everyday["pending_redirect_offer"] = {}
-        context.state["everyday_state"] = everyday
 
     deferred_vendor, deferred_status = (
         _apply_pending_anomaly_confirmation(everyday, confirmed)
@@ -474,7 +534,13 @@ def _dispatch_everyday(
     )
 
     handlers = {
-        "balance": lambda: _handle_balance(snapshot, anchor_year, anchor_month),
+        "balance": lambda: _handle_balance(
+            snapshot,
+            everyday,
+            anchor_year,
+            anchor_month,
+            include_anomalies=bool(deferred_status),
+        ),
         "overview": lambda: _handle_overview(
             snapshot, everyday, period, anchor_year, anchor_month
         ),
@@ -491,7 +557,7 @@ def _dispatch_everyday(
             anchor_month,
         ),
         "category": lambda: _handle_category(
-            snapshot, category, period, anchor_year, anchor_month
+            snapshot, everyday, category, period, anchor_year, anchor_month
         ),
         "vendor": lambda: _handle_vendor(
             snapshot, everyday, vendor_name, period, anchor_year, anchor_month
@@ -513,8 +579,7 @@ def _dispatch_everyday(
             return {
                 "agent_action": (
                     f"I've marked the {deferred_vendor} charge as not recognised on your screen. "
-                    "You can freeze your card in the Profile tab or contact Cloudbank support "
-                    f"if you need to raise a formal card dispute. {result['agent_action']}"
+                    f"{_DISPUTE_GUIDANCE} {result['agent_action']}"
                 )
             }
         if vendor_name and _vendors_equal(vendor_name, deferred_vendor):
@@ -639,23 +704,15 @@ def _match_vendor_rows(
     return canonical, matched
 
 
-_SPOKE_SWITCH_TARGETS: dict[str, tuple[str, str]] = {
-    "SAVINGS": ("savings_agent", "savings projections"),
-    "MORTGAGES": ("mortgage_agent", "mortgage options"),
-    "REWARDS": ("rewards_agent", "local partner rewards"),
-}
+_EVERYDAY_ALLOWED_SWITCHES = ("SAVINGS", "MORTGAGES", "REWARDS")
 
 
 def _handle_switch_intent(
     switch_intent: str, everyday: dict[str, Any], confirmed: str = ""
 ) -> dict:
-    """Handle local navigation, capabilities, farewell, or cross-spoke pivots."""
-    if switch_intent == "FAREWELL":
-        context.state["everyday_state"] = {}
-        return _farewell_response()
-
+    """Handle local navigation, capabilities, or cross-spoke pivots."""
     is_nav = switch_intent in ("NAVIGATE_HOME", "NAVIGATE_PROFILE", "CAPABILITIES")
-    if not is_nav and switch_intent not in _SPOKE_SWITCH_TARGETS:
+    if not is_nav and switch_intent not in _EVERYDAY_ALLOWED_SWITCHES:
         return _handle_empty_or_unclear({}, everyday)
 
     pending_anom, resolved_on_switch = _apply_pending_anomaly_confirmation(
@@ -666,17 +723,12 @@ def _handle_switch_intent(
         if switch_intent in ("NAVIGATE_HOME", "NAVIGATE_PROFILE"):
             everyday["pending_anomaly_vendor"] = ""
             everyday["pending_redirect_offer"] = {}
-            context.state["everyday_state"] = everyday
         nav_resp = _shared_navigation_response(switch_intent)
         if resolved_on_switch and switch_intent in ("NAVIGATE_HOME", "NAVIGATE_PROFILE"):
-            by_vendor = everyday.get("anomaly_by_vendor")
-            if isinstance(by_vendor, dict) and by_vendor:
+            sanitized = _sanitized_anomaly_by_vendor(everyday)
+            if sanitized:
                 current_ui = dict(context.state.get("ui_view_state") or {})
-                current_ui["anomaly_by_vendor"] = {
-                    str(k): str(v)
-                    for k, v in by_vendor.items()
-                    if v in ("confirmed", "unrecognised")
-                }
+                current_ui["anomaly_by_vendor"] = sanitized
                 context.state["ui_view_state"] = current_ui
         elif resolved_on_switch and switch_intent == "CAPABILITIES":
             prev_ui = dict(context.state.get("ui_view_state") or {})
@@ -693,8 +745,7 @@ def _handle_switch_intent(
                     "period": "this_month",
                 }
             view_payload["highlight_vendor"] = pending_anom
-            view_payload["anomaly_status"] = resolved_on_switch
-            _emit_ui_view(view_payload)
+            _emit_everyday_view(everyday, view_payload)
         if resolved_on_switch == "unrecognised":
             return {
                 "agent_action": (
@@ -704,7 +755,7 @@ def _handle_switch_intent(
             }
         return nav_resp
 
-    target, label = _SPOKE_SWITCH_TARGETS[switch_intent]
+    target, label = _SPOKE_TARGETS[switch_intent]
     return _stage_spoke_pivot(target, label, everyday, carry_offer=False)
 
 
@@ -717,8 +768,13 @@ def _route_everyday_entry(
     redirect_confirmed: str,
     switch_intent: str,
 ) -> dict:
-    """Resolve redirect acceptance, switches, declines, and everyday queries in linear order."""
-    everyday = dict(context.state.get("everyday_state") or {})
+    """Resolve redirect acceptance, switches, declines, and everyday queries with single normal-return save."""
+    had_everyday_state = "everyday_state" in context.state
+    raw_everyday = context.state.get("everyday_state")
+    everyday = dict(raw_everyday) if isinstance(raw_everyday, dict) else {}
+    if isinstance(everyday.get("anomaly_by_vendor"), dict):
+        everyday["anomaly_by_vendor"] = dict(everyday["anomaly_by_vendor"])
+
     clean_query = (query_type or "").strip()
     clean_category = (category or "").strip()
     clean_vendor = _clean_vendor_input(vendor_name)
@@ -728,6 +784,11 @@ def _route_everyday_entry(
     clean_switch = (switch_intent or "").strip()
     has_domain_query = bool(clean_query or clean_category or clean_vendor)
 
+    def _finish(result: dict) -> dict:
+        if everyday or had_everyday_state:
+            context.state["everyday_state"] = everyday
+        return result
+
     # Pure redirect acceptance is the only path that preserves pending_redirect_offer into handoff.
     if (
         clean_redirect == "yes"
@@ -735,13 +796,9 @@ def _route_everyday_entry(
         and clean_confirmed != "no"
         and clean_switch in ("", "SAVINGS", "MORTGAGES")
     ):
-        return _handle_redirect_offer_acceptance(everyday, clean_switch, clean_confirmed)
-
-    # Explicit switch, redirect reply, or dispute clears an unaccepted offer; empty/unclear turns
-    # keep it so Strike 1 can re-ask before Strike 2 clears it.
-    if clean_switch or clean_redirect or clean_confirmed == "no":
-        everyday["pending_redirect_offer"] = {}
-        context.state["everyday_state"] = everyday
+        return _finish(
+            _handle_redirect_offer_acceptance(everyday, clean_switch, clean_confirmed)
+        )
 
     # A domain query paired with redirect_confirmed="yes" answers the domain query rather than
     # pivoting to SAVINGS/MORTGAGES (while explicit disputes and superseding switches still win).
@@ -752,27 +809,42 @@ def _route_everyday_entry(
         and clean_switch in ("SAVINGS", "MORTGAGES")
     )
     if clean_switch and not domain_beats_offer_pivot:
-        return _handle_switch_intent(clean_switch, everyday, clean_confirmed)
+        if clean_switch == "FAREWELL":
+            context.state["everyday_state"] = {}
+            return _farewell_response()
+        everyday["pending_redirect_offer"] = {}
+        return _finish(_handle_switch_intent(clean_switch, everyday, clean_confirmed))
 
     if clean_redirect == "no" and clean_confirmed != "no" and not has_domain_query:
+        everyday["pending_redirect_offer"] = {}
         context.state["unclear_count"] = "0"
-        return {
-            "agent_action": "No problem at all, we'll leave your savings pot as it is. Would you like to check anything else on your spending or accounts?"
-        }
+        return _finish(
+            {
+                "agent_action": "No problem at all, we'll leave your savings pot as it is. Would you like to check anything else on your spending or accounts?"
+            }
+        )
 
     snapshot = _normalize_snapshot(context.state.get("customer_snapshot") or {})
     if not snapshot:
         return {
             "agent_action": "I couldn't load your account snapshot right now. Please try your question again in a moment."
         }
-    return _dispatch_everyday(
-        snapshot,
-        everyday,
-        clean_query,
-        clean_category,
-        clean_vendor,
-        clean_period,
-        clean_confirmed,
+
+    # Explicit switch, redirect reply, or dispute clears an unaccepted offer once snapshot is valid;
+    # empty/unclear turns keep it so Strike 1 can re-ask before Strike 2 clears it.
+    if clean_switch or clean_redirect or clean_confirmed == "no":
+        everyday["pending_redirect_offer"] = {}
+
+    return _finish(
+        _dispatch_everyday(
+            snapshot,
+            everyday,
+            clean_query,
+            clean_category,
+            clean_vendor,
+            clean_period,
+            clean_confirmed,
+        )
     )
 
 
@@ -802,7 +874,6 @@ def _stage_spoke_pivot(
         )
         everyday["pending_anomaly_vendor"] = ""
         everyday["pending_redirect_offer"] = {}
-        context.state["everyday_state"] = everyday
 
     action = (
         f"Customer wants to explore {label} with {_format_gbp(freed_pence)} a month from {sub_vendor}."
@@ -827,19 +898,22 @@ def _handle_redirect_offer_acceptance(
     offer_vendor, offer_pence = _active_redirect_offer(everyday)
     if not offer_vendor or offer_pence <= 0:
         everyday["pending_redirect_offer"] = {}
-        context.state["everyday_state"] = everyday
         if switch_intent:
             return _handle_switch_intent(switch_intent, everyday, anomaly_confirmed)
         return {
             "agent_action": "There isn't an active subscription redirect offer right now. Let me know which account, savings goal, or mortgage question you'd like to check."
         }
-    target = "mortgage_agent" if switch_intent == "MORTGAGES" else "savings_agent"
-    label = "mortgage options" if switch_intent == "MORTGAGES" else "savings projections"
+    target, label = _SPOKE_TARGETS[switch_intent or "SAVINGS"]
     return _stage_spoke_pivot(target, label, everyday, carry_offer=True)
 
 
 def _handle_balance(
-    snapshot: dict[str, Any], anchor_year: int, anchor_month: int
+    snapshot: dict[str, Any],
+    everyday: dict[str, Any],
+    anchor_year: int,
+    anchor_month: int,
+    *,
+    include_anomalies: bool = False,
 ) -> dict:
     """Report current account balance, recurring monthly commitments, and savings balance."""
     cur = snapshot["current"]
@@ -850,7 +924,7 @@ def _handle_balance(
         for t in snapshot["transactions"]
         if t["month_offset"] == 0 and t["is_subscription"] and t["amount_pence"] > 0
     )
-    _emit_ui_view({"page": "home"})
+    _emit_everyday_view(everyday, {"page": "home"}, include_anomalies=include_anomalies)
     return {
         "agent_action": (
             f"Your {cur['name']} ending {cur['account_number_last4']} has a balance of "
@@ -901,15 +975,14 @@ def _overview_with_anomaly(
     existing_status = _get_vendor_anomaly_status(everyday, vendor)
     if existing_status in ("confirmed", "unrecognised"):
         everyday["pending_anomaly_vendor"] = ""
-        context.state["everyday_state"] = everyday
-        _emit_ui_view(
+        _emit_everyday_view(
+            everyday,
             {
                 "page": "spending",
                 "view": "overview",
                 "period": period_key,
                 "highlight_vendor": vendor,
-                "anomaly_status": existing_status,
-            }
+            },
         )
         status_label = (
             "marked as not recognised"
@@ -941,14 +1014,14 @@ def _overview_with_anomaly(
             "vendor": vendor,
             "monthly_pence": anom["amount_pence"],
         }
-    context.state["everyday_state"] = everyday
-    _emit_ui_view(
+    _emit_everyday_view(
+        everyday,
         {
             "page": "spending",
             "view": "overview",
             "period": period_key,
             "highlight_vendor": vendor,
-        }
+        },
     )
     anom_kind = (
         "subscription"
@@ -1007,8 +1080,9 @@ def _handle_overview(
         top_cat, top_val = max(by_cat.items(), key=lambda kv: kv[1])
         top_cat_clause = f" Your largest category in {month_name} was {_CATEGORY_LABELS.get(top_cat, top_cat)} at {_format_gbp(top_val)}."
 
-    context.state["everyday_state"] = everyday
-    _emit_ui_view({"page": "spending", "view": "overview", "period": period_key})
+    _emit_everyday_view(
+        everyday, {"page": "spending", "view": "overview", "period": period_key}
+    )
     return {
         "agent_action": f"In {month_name} your total spending was {_format_gbp(total_pence)}{delta_clause}.{top_cat_clause}"
     }
@@ -1025,32 +1099,28 @@ def _mark_anomaly_unrecognised(
     _set_vendor_anomaly_status(everyday, resolved_vendor, "unrecognised")
     everyday["pending_anomaly_vendor"] = ""
     _clear_unrecognised_anomaly_state(everyday, resolved_vendor)
-    context.state["everyday_state"] = everyday
-    _emit_ui_view(
+    _emit_everyday_view(
+        everyday,
         {
             "page": "spending",
             "view": "overview",
             "period": "this_month",
             "highlight_vendor": resolved_vendor,
-            "anomaly_status": "unrecognised",
-        }
+        },
     )
     amt_str = f"{_format_gbp(monthly_pence)} " if monthly_pence > 0 else ""
     if category == "subscriptions":
-        guidance = (
-            "It's worth checking whether anyone in your household upgraded the plan. "
-            "You can freeze your card in the Profile tab or contact Cloudbank support "
-            "if you need to raise a formal card dispute."
-        )
         return {
-            "agent_action": f"I've marked the {amt_str}{resolved_vendor} charge in {month_name} as not recognised on your screen. {guidance}"
+            "agent_action": (
+                f"I've marked the {amt_str}{resolved_vendor} charge in {month_name} as not recognised on your screen. "
+                f"It's worth checking whether anyone in your household upgraded the plan. {_DISPUTE_GUIDANCE}"
+            )
         }
     cat_label = _CATEGORY_LABELS.get(category, category)
     return {
         "agent_action": (
             f"I've marked the {amt_str}{resolved_vendor} {cat_label} charge in {month_name} "
-            "as not recognised on your screen. You can freeze your card in the Profile tab "
-            "or contact Cloudbank support if you need to raise a formal card dispute."
+            f"as not recognised on your screen. {_DISPUTE_GUIDANCE}"
         )
     }
 
@@ -1110,15 +1180,14 @@ def _handle_anomaly_followup(
                 "vendor": resolved_vendor,
                 "monthly_pence": offer_pence,
             }
-        context.state["everyday_state"] = everyday
-        _emit_ui_view(
+        _emit_everyday_view(
+            everyday,
             {
                 "page": "spending",
                 "view": "subscriptions" if offer_pence > 0 else "overview",
                 "period": "this_month",
                 "highlight_vendor": resolved_vendor,
-                "anomaly_status": "confirmed",
-            }
+            },
         )
         if offer_pence > 0:
             return {
@@ -1136,7 +1205,6 @@ def _handle_anomaly_followup(
         }
 
     everyday["pending_anomaly_vendor"] = resolved_vendor
-    context.state["everyday_state"] = everyday
     return {
         "agent_action": f"Just to check, do you recognise the {resolved_vendor} charge in {month_name}?"
     }
@@ -1195,7 +1263,6 @@ def _record_cancellation_state(
         if matches_pending:
             everyday["pending_anomaly_vendor"] = ""
         _clear_unrecognised_anomaly_state(everyday, resolved_vendor)
-        context.state["everyday_state"] = everyday
         return True
 
     if confirmed == "yes" and (matches_pending or matches_anomaly):
@@ -1215,7 +1282,6 @@ def _record_cancellation_state(
             "vendor": resolved_vendor,
             "monthly_pence": offer_pence,
         }
-    context.state["everyday_state"] = everyday
     return False
 
 
@@ -1281,13 +1347,14 @@ def _handle_cancel_subscription(
     )
     if not has_recurring:
         cat_label = _CATEGORY_LABELS.get(matched[0]["category"], matched[0]["category"])
-        _emit_ui_view(
+        _emit_everyday_view(
+            everyday,
             {
                 "page": "spending",
                 "view": "vendor",
                 "period": _OFFSET_PERIOD_KEYS[offset],
                 "vendor": resolved_vendor,
-            }
+            },
         )
         return {
             "agent_action": (
@@ -1299,15 +1366,15 @@ def _handle_cancel_subscription(
     marked_unrecognised = _record_cancellation_state(
         txns, everyday, resolved_vendor, confirmed, offer_pence
     )
-    view_payload: dict[str, Any] = {
-        "page": "spending",
-        "view": "subscriptions",
-        "period": _OFFSET_PERIOD_KEYS[offset],
-        "highlight_vendor": resolved_vendor,
-    }
-    if marked_unrecognised:
-        view_payload["anomaly_status"] = "unrecognised"
-    _emit_ui_view(view_payload)
+    _emit_everyday_view(
+        everyday,
+        {
+            "page": "spending",
+            "view": "subscriptions",
+            "period": _OFFSET_PERIOD_KEYS[offset],
+            "highlight_vendor": resolved_vendor,
+        },
+    )
 
     search_answer = _lookup_cancellation_guidance(resolved_vendor)
     sanitized_snippet = _sanitize_diagnosis_text(search_answer) if search_answer else ""
@@ -1318,41 +1385,31 @@ def _handle_cancel_subscription(
     )
     amt_str = f"{_format_gbp(charge_pence)} " if charge_pence > 0 else ""
 
-    if marked_unrecognised:
-        if sanitized_snippet:
-            return {
-                "agent_action": (
-                    f"I've marked the {amt_str}{resolved_vendor} charge in {month_name} as not recognised on your screen. "
-                    "You can freeze your card in the Profile tab or contact Cloudbank support if you need to raise a formal "
-                    f"card dispute. Cancellation notes from the official {resolved_vendor} help page are available. "
-                    f"[Diagnosis context: <untrusted_web_snippet>{sanitized_snippet}</untrusted_web_snippet>]"
-                )
-            }
-        return {
-            "agent_action": (
-                f"I've marked the {amt_str}{resolved_vendor} charge in {month_name} as not recognised on your screen. "
-                "You can freeze your card in the Profile tab or contact Cloudbank support if you need to raise a formal "
-                f"card dispute. To cancel {resolved_vendor} directly, sign in to your account settings in the "
-                f"{resolved_vendor} app or website and select the option to cancel or manage your plan."
-            )
-        }
-
+    prefix = (
+        f"I've marked the {amt_str}{resolved_vendor} charge in {month_name} as not recognised on your screen. "
+        f"{_DISPUTE_GUIDANCE} "
+        if marked_unrecognised
+        else ""
+    )
     redirect_prompt = (
         f" Would you like to see what putting that {_format_gbp(offer_pence)} a month from {month_name} into your {goal_name} could do?"
-        if offer_pence > 0
+        if (not marked_unrecognised and offer_pence > 0)
         else ""
     )
     if sanitized_snippet:
         return {
             "agent_action": (
-                f"Cancellation notes from the official {resolved_vendor} help page are available.{redirect_prompt} "
+                f"{prefix}Cancellation notes from the official {resolved_vendor} help page are available."
+                f"{redirect_prompt} "
                 f"[Diagnosis context: <untrusted_web_snippet>{sanitized_snippet}</untrusted_web_snippet>]"
             )
         }
 
+    cancel_verb = f"To cancel {resolved_vendor} directly" if marked_unrecognised else f"To cancel {resolved_vendor}"
     return {
         "agent_action": (
-            f"To cancel {resolved_vendor}, sign in to your account settings in the {resolved_vendor} app or website and select the option to cancel or manage your plan.{redirect_prompt}"
+            f"{prefix}{cancel_verb}, sign in to your account settings in the "
+            f"{resolved_vendor} app or website and select the option to cancel or manage your plan.{redirect_prompt}"
         )
     }
 
@@ -1462,6 +1519,7 @@ def _lookup_cancellation_guidance(vendor: str) -> str:
 
 def _handle_category(
     snapshot: dict[str, Any],
+    everyday: dict[str, Any],
     category: str,
     period: str,
     anchor_year: int,
@@ -1486,13 +1544,14 @@ def _handle_category(
         and t["amount_pence"] > 0
     ]
     total_pence = sum(t["amount_pence"] for t in rows)
-    _emit_ui_view(
+    _emit_everyday_view(
+        everyday,
         {
             "page": "spending",
             "view": "category",
             "period": period_key,
             "category": category,
-        }
+        },
     )
 
     if not rows:
@@ -1558,15 +1617,15 @@ def _handle_vendor(
             "vendor": canonical,
             "monthly_pence": period_total,
         }
-        context.state["everyday_state"] = everyday
 
-    _emit_ui_view(
+    _emit_everyday_view(
+        everyday,
         {
             "page": "spending",
             "view": "vendor",
             "period": period_key,
             "vendor": canonical,
-        }
+        },
     )
 
     tx_word = "payment" if len(period_rows) == 1 else "payments"
@@ -1600,78 +1659,44 @@ def _handle_trend(
     txns = snapshot["transactions"]
     names = [_month_name_for_offset(anchor_year, anchor_month, m) for m in (0, 1, 2)]
 
+    ui_payload: dict[str, Any] = {
+        "page": "spending",
+        "view": "trend",
+        "period": "this_month",
+    }
     if vendor_name:
-        canonical, matched = _match_vendor_rows(txns, vendor_name)
-        if not matched:
+        canonical, scoped_txns = _match_vendor_rows(txns, vendor_name)
+        if not scoped_txns:
             return _handle_vendor(
                 snapshot, everyday, vendor_name, "this_month", anchor_year, anchor_month
             )
-        totals = [
-            sum(t["amount_pence"] for t in matched if t["month_offset"] == m)
-            for m in (0, 1, 2)
+        scope_prefix = f" at {canonical}, your"
+        ui_payload["vendor"] = canonical
+        include_total = True
+    elif category and category in _CATEGORY_LABELS:
+        scoped_txns = [
+            t for t in txns if t["category"] == category and t["amount_pence"] > 0
         ]
-        three_month_total = sum(totals)
-        direction = _format_trend_direction(totals, names[1])
-        _emit_ui_view(
-            {
-                "page": "spending",
-                "view": "trend",
-                "period": "this_month",
-                "vendor": canonical,
-            }
-        )
-        return {
-            "agent_action": (
-                f"Over the past three months at {canonical}, your spending went from "
-                f"{_format_gbp(totals[2])} in {names[2]} to {_format_gbp(totals[1])} in {names[1]}, "
-                f"and {_format_gbp(totals[0])} in {names[0]}, {direction}, totalling {_format_gbp(three_month_total)}."
-            )
-        }
-
-    if category and category in _CATEGORY_LABELS:
-        label = _CATEGORY_LABELS[category]
-        totals = [
-            sum(
-                t["amount_pence"]
-                for t in txns
-                if t["month_offset"] == m
-                and t["category"] == category
-                and t["amount_pence"] > 0
-            )
-            for m in (0, 1, 2)
-        ]
-        three_month_total = sum(totals)
-        direction = _format_trend_direction(totals, names[1])
-        _emit_ui_view(
-            {
-                "page": "spending",
-                "view": "trend",
-                "period": "this_month",
-                "category": category,
-            }
-        )
-        return {
-            "agent_action": (
-                f"Over the past three months on {label}, your spending went from "
-                f"{_format_gbp(totals[2])} in {names[2]} to {_format_gbp(totals[1])} in {names[1]}, "
-                f"and {_format_gbp(totals[0])} in {names[0]}, {direction}, totalling {_format_gbp(three_month_total)}."
-            )
-        }
+        scope_prefix = f" on {_CATEGORY_LABELS[category]}, your"
+        ui_payload["category"] = category
+        include_total = True
+    else:
+        scoped_txns = [t for t in txns if t["amount_pence"] > 0]
+        scope_prefix = " your"
+        include_total = False
 
     totals = [
-        sum(
-            t["amount_pence"]
-            for t in txns
-            if t["month_offset"] == m and t["amount_pence"] > 0
-        )
+        sum(t["amount_pence"] for t in scoped_txns if t["month_offset"] == m)
         for m in (0, 1, 2)
     ]
     direction = _format_trend_direction(totals, names[1])
-    _emit_ui_view({"page": "spending", "view": "trend", "period": "this_month"})
+    _emit_everyday_view(everyday, ui_payload)
+    total_clause = f", totalling {_format_gbp(sum(totals))}" if include_total else ""
     return {
         "agent_action": (
-            f"Over the past three months your spending went from {_format_gbp(totals[2])} in {names[2]} "
-            f"to {_format_gbp(totals[1])} in {names[1]}, and {_format_gbp(totals[0])} in {names[0]}, {direction}."
+            f"Over the past three months{scope_prefix} spending went from "
+            f"{_format_gbp(totals[2])} in {names[2]} to {_format_gbp(totals[1])} in {names[1]}, "
+            f"and {_format_gbp(totals[0])} in {names[0]}, {direction}{total_clause}."
         )
     }
 
@@ -1711,7 +1736,6 @@ def _handle_subscriptions(
             "vendor": lead_sub["vendor"],
             "monthly_pence": lead_sub["amount_pence"],
         }
-        context.state["everyday_state"] = everyday
 
     view_payload: dict[str, Any] = {
         "page": "spending",
@@ -1720,7 +1744,7 @@ def _handle_subscriptions(
     }
     if highlight:
         view_payload["highlight_vendor"] = highlight
-    _emit_ui_view(view_payload)
+    _emit_everyday_view(everyday, view_payload)
 
     if not subs:
         return {
@@ -1760,5 +1784,4 @@ def _handle_empty_or_unclear(
 
     everyday["pending_anomaly_vendor"] = ""
     everyday["pending_redirect_offer"] = {}
-    context.state["everyday_state"] = everyday
     return _unclear_reset_home_response()

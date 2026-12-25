@@ -60,7 +60,6 @@
         "sunday": "10:00-16:00"
       },
       "indoor": true,
-      "short_blurb": "Independent Northern Quarter coffee bar and handmade doughnut shop on Tib Street.",
       "itinerary_slot": "morning",
       "pronunciation_hint": "Siop Shop as Shop Shop"
     },
@@ -84,7 +83,6 @@
         "sunday": "08:30-16:00"
       },
       "indoor": true,
-      "short_blurb": "Independent Ancoats sourdough bakery and viennoiserie kitchen overlooking New Islington Marina.",
       "itinerary_slot": "morning"
     },
     {
@@ -107,7 +105,6 @@
         "sunday": "09:00-17:30"
       },
       "indoor": true,
-      "short_blurb": "Spacious Northern Quarter independent coffee house serving seasonal roasts and brunch.",
       "itinerary_slot": "morning"
     },
     {
@@ -130,7 +127,6 @@
         "sunday": "09:00-21:00"
       },
       "indoor": true,
-      "short_blurb": "Independent Tib Street kitchen serving seasonal brunch, bowls, and small plates.",
       "itinerary_slot": "lunch"
     },
     {
@@ -154,7 +150,6 @@
         "sunday": "12:00-21:00"
       },
       "indoor": true,
-      "short_blurb": "Independent vegetarian Indian street food canteen and craft beer taproom near Piccadilly.",
       "itinerary_slot": "lunch"
     },
     {
@@ -177,7 +172,6 @@
         "sunday": "12:00-21:30"
       },
       "indoor": true,
-      "short_blurb": "Neighbourhood pizzeria in Cutting Room Square making slow-fermented Neapolitan dough daily.",
       "itinerary_slot": "lunch"
     },
     {
@@ -201,7 +195,6 @@
         "sunday": "09:00-18:00"
       },
       "indoor": true,
-      "short_blurb": "Restored Victorian market hall bringing together independent kitchens, bakeries, and wine bars.",
       "itinerary_slot": "lunch"
     },
     {
@@ -224,7 +217,6 @@
         "sunday": "08:30-20:00"
       },
       "indoor": true,
-      "short_blurb": "Independent neighbourhood grocer, bakery counter, and refill pantry in Ancoats.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -247,7 +239,6 @@
         "sunday": "11:00-17:00"
       },
       "indoor": true,
-      "short_blurb": "Independent art, magazine, and design shop on Stevenson Square.",
       "itinerary_slot": "late_morning",
       "pronunciation_hint": "UNITOM as Unitom"
     },
@@ -272,7 +263,6 @@
         "sunday": "11:00-17:00"
       },
       "indoor": true,
-      "short_blurb": "Landmark independent Manchester record shop curating vinyl, CDs, and local music.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -295,7 +285,6 @@
         "sunday": "closed"
       },
       "indoor": true,
-      "short_blurb": "Independent Northern Quarter florist specialising in seasonal cut stems and houseplants.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -319,7 +308,6 @@
         "sunday": "11:00-16:00"
       },
       "indoor": true,
-      "short_blurb": "Independent botanical studio offering British-grown blooms, dried stems, and planters.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -343,7 +331,6 @@
         "sunday": "09:00-16:00"
       },
       "indoor": true,
-      "short_blurb": "Independent Northern Quarter yoga and breathwork studio welcoming all experience levels.",
       "itinerary_slot": "morning"
     },
     {
@@ -366,7 +353,6 @@
         "sunday": "09:00-15:00"
       },
       "indoor": true,
-      "short_blurb": "Boutique Ancoats reformer pilates and mobility studio in a converted mill space.",
       "itinerary_slot": "afternoon"
     },
     {
@@ -389,7 +375,6 @@
         "sunday": "11:00-21:00"
       },
       "indoor": true,
-      "short_blurb": "Independent arts centre with cinema screens, contemporary galleries, and theatre.",
       "itinerary_slot": "afternoon",
       "pronunciation_hint": "HOME Manchester as Home Manchester"
     },
@@ -413,7 +398,6 @@
         "sunday": "11:00-17:00"
       },
       "indoor": true,
-      "short_blurb": "Victorian fish market housing over thirty independent designer-maker studios and craft classes.",
       "itinerary_slot": "afternoon"
     },
     {
@@ -437,7 +421,6 @@
         "sunday": "09:00-15:30"
       },
       "indoor": true,
-      "short_blurb": "Independent coffee roaster and bakery kitchen beside Leeds Station.",
       "itinerary_slot": "morning"
     },
     {
@@ -460,7 +443,6 @@
         "sunday": "10:00-16:00"
       },
       "indoor": true,
-      "short_blurb": "Independent espresso bar tucked inside Thornton's Arcade pouring rotating UK roasters.",
       "itinerary_slot": "morning"
     },
     {
@@ -483,7 +465,6 @@
         "sunday": "09:00-16:30"
       },
       "indoor": true,
-      "short_blurb": "Family-run independent Leeds coffee shop known for homemade cakes and hot brunches.",
       "itinerary_slot": "morning"
     },
     {
@@ -507,7 +488,6 @@
         "sunday": "12:00-20:00"
       },
       "indoor": true,
-      "short_blurb": "Independent charcuterie, cheese, and craft drinks kitchen in central Leeds.",
       "itinerary_slot": "lunch"
     },
     {
@@ -530,7 +510,6 @@
         "sunday": "12:00-21:00"
       },
       "indoor": true,
-      "short_blurb": "Original Leeds home of vegetarian Gujarati street food paired with independent Yorkshire beers.",
       "itinerary_slot": "lunch"
     },
     {
@@ -553,7 +532,6 @@
         "sunday": "12:00-21:30"
       },
       "indoor": true,
-      "short_blurb": "Historic independent Victorian pub tucked off Briggate serving seasonal Yorkshire dishes.",
       "itinerary_slot": "lunch"
     },
     {
@@ -577,7 +555,6 @@
         "sunday": "closed"
       },
       "indoor": true,
-      "short_blurb": "Historic indoor market hall featuring independent street food kitchens and Yorkshire produce.",
       "itinerary_slot": "lunch"
     },
     {
@@ -600,7 +577,6 @@
         "sunday": "10:00-15:00"
       },
       "indoor": true,
-      "short_blurb": "Specialist independent Leeds cheesemonger championing small Yorkshire dairies and chutneys.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -623,7 +599,6 @@
         "sunday": "11:00-16:30"
       },
       "indoor": true,
-      "short_blurb": "Independent art bookshop and gallery inside historic Thornton's Arcade.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -647,7 +622,6 @@
         "sunday": "11:00-16:00"
       },
       "indoor": true,
-      "short_blurb": "Long-standing independent Leeds record store stocking vinyl, gig tickets, and local bands.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -670,7 +644,6 @@
         "sunday": "10:30-16:30"
       },
       "indoor": true,
-      "short_blurb": "Independent botanical studio and florist inside Leeds Corn Exchange.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -694,7 +667,6 @@
         "sunday": "closed"
       },
       "indoor": true,
-      "short_blurb": "Independent Grand Arcade florist creating seasonal British bouquets and potted arrangements.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -718,7 +690,6 @@
         "sunday": "09:00-16:00"
       },
       "indoor": true,
-      "short_blurb": "Community-focused yoga and mindfulness studio overlooking the water at Leeds Dock.",
       "itinerary_slot": "morning"
     },
     {
@@ -741,7 +712,6 @@
         "sunday": "09:00-18:00"
       },
       "indoor": true,
-      "short_blurb": "Independent Nordic-style sauna and recovery space by the River Aire on The Calls.",
       "itinerary_slot": "afternoon"
     },
     {
@@ -764,7 +734,6 @@
         "sunday": "10:30-16:30"
       },
       "indoor": true,
-      "short_blurb": "Victorian domed landmark hosting independent makers, boutiques, and weekend workshops.",
       "itinerary_slot": "afternoon"
     },
     {
@@ -787,7 +756,6 @@
         "sunday": "11:00-22:00"
       },
       "indoor": true,
-      "short_blurb": "Grade II listed gas-lit independent cinema screening world cinema and restorations.",
       "itinerary_slot": "afternoon"
     },
     {
@@ -810,7 +778,6 @@
         "sunday": "09:00-17:00"
       },
       "indoor": true,
-      "short_blurb": "Neighbourhood Clifton Village cafe known for homemade cakes and morning coffee.",
       "itinerary_slot": "morning"
     },
     {
@@ -834,7 +801,6 @@
         "sunday": "closed"
       },
       "indoor": true,
-      "short_blurb": "Independent railway-arch bakery turning out sourdough loaves, pastel de nata, and seasonal bakes.",
       "itinerary_slot": "morning"
     },
     {
@@ -857,7 +823,6 @@
         "sunday": "09:30-16:00"
       },
       "indoor": true,
-      "short_blurb": "Independent Old City coffee bar highlighting small-batch UK roasters and local bakes.",
       "itinerary_slot": "morning"
     },
     {
@@ -881,7 +846,6 @@
         "sunday": "11:00-22:00"
       },
       "indoor": true,
-      "short_blurb": "Independent waterfront kitchen focused on local West Country produce.",
       "itinerary_slot": "lunch"
     },
     {
@@ -904,7 +868,6 @@
         "sunday": "12:00-16:00"
       },
       "indoor": true,
-      "short_blurb": "Independent shipping-container restaurant celebrating seasonal Somerset vegetables and growers.",
       "itinerary_slot": "lunch"
     },
     {
@@ -927,7 +890,6 @@
         "sunday": "12:00-20:00"
       },
       "indoor": true,
-      "short_blurb": "Independent neighbourhood bistro on Stokes Croft serving rotating local tasting plates.",
       "itinerary_slot": "lunch"
     },
     {
@@ -951,7 +913,6 @@
         "sunday": "closed"
       },
       "indoor": true,
-      "short_blurb": "Georgian covered market packed with independent Bristol street food stalls and delis.",
       "itinerary_slot": "lunch"
     },
     {
@@ -974,7 +935,6 @@
         "sunday": "09:00-18:00"
       },
       "indoor": true,
-      "short_blurb": "Independent organic grocer and ethical deli sourcing fruit, veg, and bread around Bristol.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -997,7 +957,6 @@
         "sunday": "11:00-16:00"
       },
       "indoor": true,
-      "short_blurb": "Independent Clifton bookshop with curated fiction, non-fiction, and cards.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -1021,7 +980,6 @@
         "sunday": "11:00-17:00"
       },
       "indoor": true,
-      "short_blurb": "Independent record store, bookshop, and live music space on Nelson Street.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -1044,7 +1002,6 @@
         "sunday": "closed"
       },
       "indoor": true,
-      "short_blurb": "Independent Clifton florist crafting seasonal bouquets from British growers.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -1068,7 +1025,6 @@
         "sunday": "11:00-16:00"
       },
       "indoor": true,
-      "short_blurb": "Independent Gloucester Road botanical shop specialising in rare houseplants and ceramics.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -1092,7 +1048,6 @@
         "sunday": "09:00-16:00"
       },
       "indoor": true,
-      "short_blurb": "Warm independent South Bristol studio running daily vinyasa, yin, and restorative classes.",
       "itinerary_slot": "morning"
     },
     {
@@ -1115,7 +1070,6 @@
         "sunday": "09:30-15:00"
       },
       "indoor": true,
-      "short_blurb": "Independent Clifton Village studio offering matwork and reformer pilates in small groups.",
       "itinerary_slot": "afternoon"
     },
     {
@@ -1138,7 +1092,6 @@
         "sunday": "10:00-22:00"
       },
       "indoor": true,
-      "short_blurb": "Harbourside independent cinema and cultural venue overlooking the docks.",
       "itinerary_slot": "afternoon"
     },
     {
@@ -1161,7 +1114,6 @@
         "sunday": "11:00-18:00"
       },
       "indoor": true,
-      "short_blurb": "International contemporary arts centre on Bristol Harbourside with bookshop and talks.",
       "itinerary_slot": "afternoon"
     },
     {
@@ -1184,7 +1136,6 @@
         "sunday": "10:00-18:00"
       },
       "indoor": true,
-      "short_blurb": "Historic independent Soho coffee and tea merchant established in 1887.",
       "itinerary_slot": "morning"
     },
     {
@@ -1208,7 +1159,6 @@
         "sunday": "closed"
       },
       "indoor": true,
-      "short_blurb": "Pioneering London coffee roaster and tasting bar on Monmouth Street since 1978.",
       "itinerary_slot": "morning"
     },
     {
@@ -1231,7 +1181,6 @@
         "sunday": "09:00-17:00"
       },
       "indoor": true,
-      "short_blurb": "Independent Fitzrovia cafe serving Antipodean espresso, breakfast bowls, and fresh pastries.",
       "itinerary_slot": "morning"
     },
     {
@@ -1254,7 +1203,6 @@
         "sunday": "08:00-16:00"
       },
       "indoor": true,
-      "short_blurb": "Artisanal East London bakery renowned for inventive handmade pastries and fresh pasta.",
       "itinerary_slot": "morning"
     },
     {
@@ -1278,7 +1226,6 @@
         "sunday": "12:00-21:30"
       },
       "indoor": true,
-      "short_blurb": "Independent Soho noodle bar serving handmade udon and seasonal dashi.",
       "itinerary_slot": "lunch"
     },
     {
@@ -1301,7 +1248,6 @@
         "sunday": "12:00-21:30"
       },
       "indoor": true,
-      "short_blurb": "Marble-counter Soho tapas bar preparing daily market seafood and regional Spanish dishes.",
       "itinerary_slot": "lunch"
     },
     {
@@ -1324,7 +1270,6 @@
         "sunday": "09:00-22:00"
       },
       "indoor": true,
-      "short_blurb": "Bombay-inspired Soho cafe serving bacon naan breakfasts, grills, and small plates.",
       "itinerary_slot": "lunch"
     },
     {
@@ -1347,7 +1292,6 @@
         "sunday": "10:00-18:00"
       },
       "indoor": true,
-      "short_blurb": "Iconic mint-green Soho Italian delicatessen making fresh pasta and antipasti since 1944.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -1371,7 +1315,6 @@
         "sunday": "11:00-17:00"
       },
       "indoor": true,
-      "short_blurb": "Specialist British and Irish farmhouse cheese shop maturing wheels from small dairies.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -1395,7 +1338,6 @@
         "sunday": "12:00-18:00"
       },
       "indoor": true,
-      "short_blurb": "Iconic Berwick Street independent record shop stocking new releases, rare vinyl, and music gifts.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -1418,7 +1360,6 @@
         "sunday": "11:30-17:30"
       },
       "indoor": true,
-      "short_blurb": "Independent Seven Dials stationery and gift boutique curating Japanese paper, pens, and art supplies.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -1441,7 +1382,6 @@
         "sunday": "11:00-17:00"
       },
       "indoor": true,
-      "short_blurb": "Independent East London community bookshop, cafe, and cultural space.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -1465,7 +1405,6 @@
         "sunday": "14:00-18:00"
       },
       "indoor": true,
-      "short_blurb": "Historic Bloomsbury independent bookshop hosting author readings and curated fiction.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -1488,7 +1427,6 @@
         "sunday": "closed"
       },
       "indoor": true,
-      "short_blurb": "Independent Charlotte Street florist offering seasonal stems and bespoke bouquets.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -1511,7 +1449,6 @@
         "sunday": "closed"
       },
       "indoor": true,
-      "short_blurb": "Independent Covent Garden florist creating seasonal hand-tied arrangements and botanical gifts.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -1535,7 +1472,6 @@
         "sunday": "11:00-17:00"
       },
       "indoor": true,
-      "short_blurb": "Independent botanical studio packed with tropical houseplants, pots, and care advice.",
       "itinerary_slot": "late_morning"
     },
     {
@@ -1559,7 +1495,6 @@
         "sunday": "09:00-18:00"
       },
       "indoor": true,
-      "short_blurb": "Central London yoga, pilates, and wellness studio tucked above Kingly Court.",
       "itinerary_slot": "morning"
     },
     {
@@ -1582,7 +1517,6 @@
         "sunday": "09:30-18:00"
       },
       "indoor": true,
-      "short_blurb": "Independent Soho recovery studio offering Finnish sauna, cold plunge, and breathwork.",
       "itinerary_slot": "afternoon"
     },
     {
@@ -1605,7 +1539,6 @@
         "sunday": "11:30-22:30"
       },
       "indoor": true,
-      "short_blurb": "Independent West End repertory cinema screening classics and new releases.",
       "itinerary_slot": "afternoon"
     },
     {
@@ -1628,7 +1561,6 @@
         "sunday": "11:00-18:00"
       },
       "indoor": true,
-      "short_blurb": "Independent Soho photography gallery with exhibitions, print sales, and bookshop.",
       "itinerary_slot": "afternoon"
     }
   ]

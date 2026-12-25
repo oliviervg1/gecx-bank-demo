@@ -23,6 +23,7 @@ The goldens directory and journey prefixes come from the workspace's
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import logging
 import sys
@@ -41,6 +42,8 @@ from gecx_workspace import (  # noqa: E402
     Workspace,
     add_config_argument,
     confirm_action,
+    load_canonical_personas,
+    load_declared_variables,
     load_workspace,
     resolve_catalog_mode,
 )
@@ -62,6 +65,66 @@ logger = logging.getLogger(__name__)
 
 _SYSTEM_TOOL_ACTIONS = frozenset({"end_session"})
 _SAMPLE_DEMO_ONLY_TAG = "sample_demo_only"
+_PROTECTED_SESSION_VARS = frozenset({"persona_id", "first_name", "customer_snapshot"})
+
+
+def hydrate_golden_session_parameters(
+    session_params: dict[str, Any],
+    personas: dict[str, dict[str, Any]],
+    *,
+    declared_vars: set[str] | None = None,
+    source_label: str = "golden",
+) -> dict[str, Any]:
+    """Validate and hydrate canonical first_name and customer_snapshot from shared/personas/."""
+    hydrated = copy.deepcopy(session_params)
+    raw_pid = hydrated.get("persona_id")
+    if not isinstance(raw_pid, str) or not raw_pid.strip():
+        raise ValueError(
+            f"{source_label}: session parameters must declare a canonical 'persona_id'."
+        )
+    pid = raw_pid.strip()
+    if pid not in personas:
+        raise ValueError(f"{source_label}: unknown persona_id {pid!r}.")
+    expected_snap = personas[pid]
+    expected_first = str(expected_snap["user"]["first_name"])
+    if "first_name" in hydrated and hydrated["first_name"] != expected_first:
+        raise ValueError(
+            f"{source_label}: first_name {hydrated['first_name']!r} does not match persona {pid!r}."
+        )
+    if "customer_snapshot" in hydrated and hydrated["customer_snapshot"] != expected_snap:
+        raise ValueError(
+            f"{source_label}: customer_snapshot drifted from shared/personas/{pid}.json."
+        )
+    hydrated["persona_id"] = pid
+    hydrated["first_name"] = expected_first
+    hydrated["customer_snapshot"] = copy.deepcopy(expected_snap)
+    if declared_vars is not None:
+        undeclared = sorted(k for k in hydrated if k not in declared_vars)
+        if undeclared:
+            raise ValueError(
+                f"{source_label}: undeclared session parameter key(s): {undeclared}."
+            )
+    return hydrated
+
+
+def _make_turn_processor(personas: dict[str, dict[str, Any]] | None) -> Any:
+    """Return a bound-compatible turn compiler using explicit canonical personas."""
+
+    def _process(
+        eval_utils: Any,
+        turn: Any,
+        session_params: dict[str, Any],
+        params_injected: bool,
+    ) -> dict[str, Any]:
+        return build_ordered_turn_steps(
+            eval_utils,
+            turn,
+            session_params,
+            params_injected,
+            personas=personas,
+        )
+
+    return _process
 
 
 def active_catalog_mode(
@@ -204,13 +267,17 @@ def _install_noncreating_expectations_guard(eval_utils: Any) -> None:
     )
 
 
-def eval_utils_client(app_resource: str) -> Any:
+def eval_utils_client(
+    app_resource: str,
+    *,
+    personas: dict[str, dict[str, Any]] | None = None,
+) -> Any:
     """Return a live ``EvalUtils`` instance bound to remote tool/agent maps."""
     from cxas_scrapi.utils.eval_utils import EvalUtils
 
     eval_utils = EvalUtils(app_name=app_resource)
     eval_utils._process_dataset_turn = py_types.MethodType(
-        build_ordered_turn_steps, eval_utils
+        _make_turn_processor(personas), eval_utils
     )
     _install_noncreating_expectations_guard(eval_utils)
     return eval_utils
@@ -243,10 +310,15 @@ def build_ordered_turn_steps(
     turn: Any,
     session_params: dict[str, Any],
     params_injected: bool,
+    *,
+    personas: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Compile a golden Turn into CXAS steps in chronological runtime execution order.
 
-    Splits the turn into per-agent segments delimited by ``transfer_to_agent`` and emits:
+    Hydrates canonical ``first_name`` and ``customer_snapshot`` from
+    ``shared/personas/<persona_id>.json`` on the first turn when session
+    parameters are present, splits the turn into per-agent segments delimited
+    by ``transfer_to_agent``, and emits:
       1. ``toolCall`` expectations (and ``toolResponse`` if present)
       2. ``agentResponse`` expectation for that agent (unless ``# silent``)
       3. ``end_session`` tool call if present
@@ -257,9 +329,20 @@ def build_ordered_turn_steps(
 
     variables: dict[str, Any] = {}
     if not params_injected and session_params:
-        variables.update(session_params)
+        active_personas = (
+            personas if personas is not None else load_canonical_personas()
+        )
+        variables.update(
+            hydrate_golden_session_parameters(session_params, active_personas)
+        )
         params_injected = True
-    variables.update(turn.variables)
+    turn_vars = turn.variables or {}
+    protected = sorted(k for k in turn_vars if k in _PROTECTED_SESSION_VARS)
+    if protected:
+        raise ValueError(
+            f"Turn variables cannot override server-owned identity/snapshot key(s): {protected}."
+        )
+    variables.update(turn_vars)
 
     if variables:
         steps.append({"userInput": {"variables": variables}})
@@ -400,7 +483,11 @@ def _load_local_bundle_maps(
     return tool_map, agent_map
 
 
-def _offline_eval_utils(app_dir: Path | None = None) -> Any:
+def _offline_eval_utils(
+    app_dir: Path | None = None,
+    *,
+    personas: dict[str, dict[str, Any]] | None = None,
+) -> Any:
     """Create a strictly offline EvalUtils instance that never makes network calls."""
     from cxas_scrapi.utils.eval_utils import EvalUtils
 
@@ -408,7 +495,9 @@ def _offline_eval_utils(app_dir: Path | None = None) -> Any:
     eu = EvalUtils.__new__(EvalUtils)
     eu.app_name = offline_app
     eu.tool_map, eu.agent_map = _load_local_bundle_maps(app_dir, offline_app)
-    eu._process_dataset_turn = py_types.MethodType(build_ordered_turn_steps, eu)
+    eu._process_dataset_turn = py_types.MethodType(
+        _make_turn_processor(personas), eu
+    )
     _install_noncreating_expectations_guard(eu)
     return eu
 
@@ -417,8 +506,10 @@ def _validate_compiled_eval_payload(
     eval_dict: dict[str, Any],
     expected_name: str,
     source_name: str,
+    *,
+    expected_session_vars: dict[str, Any] | None = None,
 ) -> None:
-    """Verify compiled golden payload names, expectations, and Evaluation proto wire shape."""
+    """Verify compiled golden payload names, hydrated variables, expectations, and Evaluation proto wire shape."""
     from google.cloud.ces_v1beta import types as ces_types
     from google.protobuf import json_format
 
@@ -439,6 +530,22 @@ def _validate_compiled_eval_payload(
             raise ValueError(
                 f"{source_name} ({expected_name}) turn {idx}: compiled turn has zero expectation steps."
             )
+    if expected_session_vars is not None:
+        first_steps = turns[0].get("steps") or []
+        first_vars = (
+            first_steps[0].get("userInput", {}).get("variables")
+            if first_steps and isinstance(first_steps[0], dict)
+            else None
+        )
+        if not isinstance(first_vars, dict):
+            raise ValueError(
+                f"{source_name} ({expected_name}): compiled turn 1 is missing hydrated session variables."
+            )
+        for key in ("persona_id", "first_name", "customer_snapshot"):
+            if first_vars.get(key) != expected_session_vars[key]:
+                raise ValueError(
+                    f"{source_name} ({expected_name}): compiled turn 1 variable {key!r} did not match canonical persona."
+                )
     try:
         json_format.ParseDict(
             eval_dict, ces_types.Evaluation()._pb, ignore_unknown_fields=True
@@ -487,8 +594,12 @@ def preflight_goldens(
         goldens_dir=gdir, app_dir=app_dir, workspace_root=workspace_root
     )
     skip_sample_demo = mode != DEFAULT_CATALOG_MODE and not include_sample_demo
+    declared_vars = load_declared_variables(app_dir, workspace_root=workspace_root)
+    personas = load_canonical_personas(
+        app_dir=app_dir, workspace_root=workspace_root, evals_dir=gdir
+    )
 
-    offline_eu = _offline_eval_utils(app_dir=app_dir)
+    offline_eu = _offline_eval_utils(app_dir=app_dir, personas=personas)
     seen_names: dict[str, str] = {}
     manifest: list[tuple[Path, list[str]]] = []
     skipped_count = 0
@@ -504,7 +615,16 @@ def preflight_goldens(
         if not isinstance(data, dict) or not isinstance(data.get("conversations"), list) or not data["conversations"]:
             raise ValueError(f"{gf.name}: expected a YAML mapping with a non-empty 'conversations' list.")
 
+        has_common_params = "common_session_parameters" in data
+        raw_common = data.get("common_session_parameters")
+        if has_common_params and not isinstance(raw_common, dict):
+            raise ValueError(
+                f"{gf.name}: 'common_session_parameters' must be a mapping."
+            )
+        common_params: dict[str, Any] = dict(raw_common) if isinstance(raw_common, dict) else {}
+
         active_names: list[str] = []
+        expected_hydrated_by_name: dict[str, dict[str, Any]] = {}
         for idx, conv in enumerate(data["conversations"], start=1):
             if not isinstance(conv, dict):
                 raise ValueError(f"{gf.name}: conversation #{idx} must be a mapping.")
@@ -529,6 +649,44 @@ def preflight_goldens(
             turns = conv.get("turns")
             if not isinstance(turns, list) or not turns:
                 raise ValueError(f"{gf.name} ({name}): must declare a non-empty 'turns' list.")
+
+            has_conv_params = "session_parameters" in conv
+            raw_conv_params = conv.get("session_parameters")
+            if has_conv_params and not isinstance(raw_conv_params, dict):
+                raise ValueError(
+                    f"{gf.name} ({name}): 'session_parameters' must be a mapping."
+                )
+            merged_params = dict(common_params)
+            if isinstance(raw_conv_params, dict):
+                merged_params.update(raw_conv_params)
+            expected_hydrated_by_name[name] = hydrate_golden_session_parameters(
+                merged_params,
+                personas,
+                declared_vars=declared_vars,
+                source_label=f"{gf.name} ({name})",
+            )
+
+            for turn_idx, raw_turn in enumerate(turns, start=1):
+                if not isinstance(raw_turn, dict):
+                    continue
+                if "variables" in raw_turn:
+                    turn_vars = raw_turn["variables"]
+                    if not isinstance(turn_vars, dict):
+                        raise ValueError(
+                            f"{gf.name} ({name}) turn {turn_idx}: 'variables' must be a mapping."
+                        )
+                    bad_turn_vars = sorted(k for k in turn_vars if k not in declared_vars)
+                    if bad_turn_vars:
+                        raise ValueError(
+                            f"{gf.name} ({name}) turn {turn_idx}: undeclared turn variable(s): {bad_turn_vars}."
+                        )
+                    protected = sorted(k for k in turn_vars if k in _PROTECTED_SESSION_VARS)
+                    if protected:
+                        raise ValueError(
+                            f"{gf.name} ({name}) turn {turn_idx}: variables cannot override "
+                            f"server-owned identity/snapshot key(s): {protected}."
+                        )
+
             if skip_sample_demo and _has_sample_demo_only_tag(conv.get("tags")):
                 skipped_count += 1
                 continue
@@ -546,7 +704,12 @@ def preflight_goldens(
         compiled = offline_eu.load_golden_evals_from_yaml(str(gf))
         active_compiled = _filter_compiled_by_names(compiled, active_names, gf.name)
         for eval_dict, expected_name in zip(active_compiled, active_names, strict=True):
-            _validate_compiled_eval_payload(eval_dict, expected_name, gf.name)
+            _validate_compiled_eval_payload(
+                eval_dict,
+                expected_name,
+                gf.name,
+                expected_session_vars=expected_hydrated_by_name.get(expected_name),
+            )
         manifest.append((gf, active_names))
 
     if not manifest:
@@ -644,8 +807,11 @@ def sync_evals(
         operation_label="golden evaluation sync",
     )
 
+    personas = load_canonical_personas(
+        app_dir=app_dir, workspace_root=workspace_root, evals_dir=goldens_dir
+    )
     eval_client = evaluations_client(app_resource)
-    live_eval_utils = eval_utils_client(app_resource)
+    live_eval_utils = eval_utils_client(app_resource, personas=personas)
     _validate_live_maps_populated(live_eval_utils, app_resource)
     bound_evals: list[dict[str, Any]] = []
     for gf, expected_names in manifest:
