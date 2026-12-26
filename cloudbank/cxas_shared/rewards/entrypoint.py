@@ -142,9 +142,9 @@ def assist_rewards(
             under the 4-stop cap, or prioritising existing stops while making
             room for an explicitly requested day-part at the 4-stop cap), or
             "weekend_itinerary" to start or replace an itinerary.
-        categories: Comma-separated category slugs ("coffee_and_bakery", "dining",
-            "food_markets", "shops", "florists", "wellness", "activities") or
-            "all" / "mix".
+        categories: Comma-separated category slugs in this exact listed order
+            ("coffee_and_bakery", "dining", "food_markets", "shops", "florists",
+            "wellness", "activities") or "all" / "mix".
         location_override: Spoken UK city, neighbourhood, street address, or
             postcode overriding browser or default location.
         location_confirmed: Explicit confirmation ("yes" or "no") when asked to

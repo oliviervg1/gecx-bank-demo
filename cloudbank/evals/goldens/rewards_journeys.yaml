@@ -39,7 +39,7 @@ conversations:
         tool_calls:
           - action: assist_rewards
             args:
-              categories: "shops,coffee_and_bakery"
+              categories: "coffee_and_bakery,shops"
               day_preference: "saturday"
         agent: "Near Northern Quarter, Manchester for Saturday: Piccadilly Records (a 2-minute walk, open 10am to 6pm) for £5 off vinyl records and independent releases when you spend £30 or more; Foundation Coffee House for 12% cashback on artisan coffee and breakfast bowls; UNITOM for 15% off design books and prints; and Siop Shop for a free doughnut with any speciality coffee. This uses Google Maps data; full hours and source links are in the Rewards panel. Would you like details on any of these, or a walking itinerary?"
 

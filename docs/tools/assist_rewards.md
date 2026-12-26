@@ -111,7 +111,7 @@ def assist_rewards(
 | Parameter | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | `query_type` | `Literal[...]` | No (default `""`) | Rewards action (`"nearby_offers"`, `"weekend_itinerary"`, `"add_itinerary_stop"`, `"merchant_details"`, or `"source_info"`). Use `"add_itinerary_stop"` to extend an active walking itinerary while preserving existing stops under the 4-stop cap (or replanning one slot for a newly requested day-part at 4 stops), and `"weekend_itinerary"` to start or replace a plan. |
-| `categories` | `str` | No (default `""`) | Comma-separated canonical category slugs (`"coffee_and_bakery"`, `"dining"`, `"food_markets"`, `"shops"`, `"florists"`, `"wellness"`, `"activities"`), or `"all"` / `"mix"` for all local categories. |
+| `categories` | `str` | No (default `""`) | Comma-separated canonical category slugs in listed order (`"coffee_and_bakery"`, `"dining"`, `"food_markets"`, `"shops"`, `"florists"`, `"wellness"`, `"activities"`), or `"all"` / `"mix"` for all local categories. |
 | `location_override` | `str` | No (default `""`) | Spoken UK city, neighbourhood, street address, or postcode overriding browser or default location. |
 | `location_confirmed` | `Literal["", "yes", "no"]` | No (default `""`) | `"yes"` or `"no"` response to a Stage 1 area prompt or out-of-area proposed-city prompt. |
 | `travel_mode` | `Literal["", "walking", "driving"]` | No (default `""`) | Requested travel mode for nearby or arrival duration (`"walking"` or `"driving"`); itinerary map polylines and inter-stop legs always use walking routes. |
