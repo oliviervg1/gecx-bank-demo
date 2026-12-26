@@ -66,6 +66,7 @@ class _FakeCloudStack:
         self.bin_dir = tmp_path / "bin"
         self.bin_dir.mkdir()
         self.cmd_log = tmp_path / "cmd_log.jsonl"
+        self.npx_cache_log = tmp_path / "npx_cache_log.jsonl"
         self.env_dir = tmp_path / "captured_env"
         self.env_dir.mkdir()
         self.cloud_state_path = tmp_path / "cloud_state.json"
@@ -195,13 +196,18 @@ class _FakeCloudStack:
         fake_npx = self.bin_dir / "npx"
         fake_npx.write_text(
             f"#!{sys.executable}\n"
-            "import json, pathlib, sys\n"
+            "import json, os, pathlib, sys\n"
             "args = sys.argv[1:]\n"
             f"log_path = pathlib.Path({str(self.cmd_log)!r})\n"
+            f"cache_log_path = pathlib.Path({str(self.npx_cache_log)!r})\n"
             f"state_path = pathlib.Path({str(self.cloud_state_path)!r})\n"
             "st = json.loads(state_path.read_text(encoding='utf-8'))\n"
             "with log_path.open('a', encoding='utf-8') as fh:\n"
             "    fh.write(json.dumps(['npx', *args]) + '\\n')\n"
+            "with cache_log_path.open('a', encoding='utf-8') as fh:\n"
+            "    cache_val = os.environ.get('npm_config_cache')\n"
+            "    cache_upper = os.environ.get('NPM_CONFIG_CACHE')\n"
+            "    fh.write(json.dumps({'args': args, 'npm_config_cache': cache_val, 'NPM_CONFIG_CACHE': cache_upper, 'exists': bool(cache_val and pathlib.Path(cache_val).is_dir())}) + '\\n')\n"
             "if 'hosting:sites:list' in args:\n"
             "    print(json.dumps({'status': 'success', 'result': {'sites': [{'name': n} for n in st['hosting_sites']]}}))\n"
             "elif 'hosting:sites:create' in args:\n"
@@ -1057,6 +1063,11 @@ def test_clean_state_dir_guards_google_retry_edge_cases_and_hosting_delete_recov
     with pytest.raises(gcip_common.GcipCliError, match="hosting:sites:delete"):
         stack_pw.run(["teardown", "--state-dir", str(s_pw), "--delete-service", "--yes"])
 
+    failed_del_rec = json.loads(stack_pw.npx_cache_log.read_text(encoding="utf-8").splitlines()[-1])
+    assert failed_del_rec["args"][:3] == ["--yes", driver._FIREBASE_TOOLS_SPEC, "hosting:sites:delete"]
+    assert failed_del_rec["exists"] is True
+    assert not Path(failed_del_rec["npm_config_cache"]).exists()
+
     saved_pw = json.loads((s_pw / "deployment.gcip-state.json").read_text(encoding="utf-8"))
     assert saved_pw["teardown_complete"] is True
     assert saved_pw["hosting_site_deleted"] is False
@@ -1070,3 +1081,99 @@ def test_clean_state_dir_guards_google_retry_edge_cases_and_hosting_delete_recov
     assert len(stack_pw.rest_mutations) == rest_before
     new_cmds = stack_pw.cmd_calls()[cmds_before:]
     assert len(new_cmds) == 1 and "hosting:sites:delete" in new_cmds[0]
+
+
+def test_firebase_tools_pinned_and_uses_cleaned_temp_cache(tmp_path: Path) -> None:
+    """Every firebase-tools invocation uses the pinned version and a cleaned temporary npm cache."""
+    stack = _FakeCloudStack(tmp_path / "npx_pin")
+    state_dir = tmp_path / "state_npx_pin"
+    pw_file = _write_0600(tmp_path / "pw.txt", ["reviewer@example.com"])
+    ambient_cache = tmp_path / "ambient_npm_cache"
+    ambient_cache.mkdir()
+    stack.set_cloud_state(hosting_sites=[f"projects/{PROJECT}/sites/cloudbank-pin"])
+
+    env_with_ambient = {
+        "PATH": f"{stack.bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+        "NPM_CONFIG_CACHE": str(ambient_cache),
+    }
+    res = driver.run_cli(
+        [
+            "deploy", "--state-dir", str(state_dir), "--project", PROJECT, "--location", "eu",
+            "--app-id", APP_ID, "--service-account", VALID_SA, "--site", "cloudbank-pin",
+            "--adopt-existing-site", "--providers", "password",
+            "--password-emails-file", str(pw_file), "--web-api-key", VALID_API_KEY, "--yes",
+        ],
+        cloudbank_dir=stack.cb_dir,
+        env=env_with_ambient,
+        rest_client=stack.rest_client(),
+        stdout_stream=io.StringIO(),
+    )
+    assert res == 0
+
+    deploy_records = [
+        json.loads(line)
+        for line in stack.npx_cache_log.read_text(encoding="utf-8").splitlines()
+    ]
+    assert [r["args"][2] for r in deploy_records] == ["hosting:sites:list", "deploy"]
+    deploy_caches = set()
+    for rec in deploy_records:
+        assert rec["args"][:2] == ["--yes", driver._FIREBASE_TOOLS_SPEC]
+        assert rec["args"][1] == "firebase-tools@16.0.1"
+        assert rec["NPM_CONFIG_CACHE"] is None
+        cache_dir = rec["npm_config_cache"]
+        assert cache_dir and cache_dir != str(ambient_cache)
+        assert rec["exists"] is True
+        assert not Path(cache_dir).exists()
+        deploy_caches.add(cache_dir)
+    # Single deploy shares one temporary cache across all firebase-tools calls.
+    assert len(deploy_caches) == 1
+
+    # Verify default (non-adopted) deploy pins and shares one cleaned cache across create + deploy.
+    stack_create = _FakeCloudStack(tmp_path / "npx_pin_create")
+    state_create = tmp_path / "state_npx_pin_create"
+    res_create = driver.run_cli(
+        [
+            "deploy", "--state-dir", str(state_create), "--project", PROJECT, "--location", "eu",
+            "--app-id", APP_ID, "--service-account", VALID_SA, "--site", "cloudbank-create",
+            "--providers", "password", "--password-emails-file", str(pw_file),
+            "--web-api-key", VALID_API_KEY, "--yes",
+        ],
+        cloudbank_dir=stack_create.cb_dir,
+        env={
+            "PATH": f"{stack_create.bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            "NPM_CONFIG_CACHE": str(ambient_cache),
+        },
+        rest_client=stack_create.rest_client(),
+        stdout_stream=io.StringIO(),
+    )
+    assert res_create == 0
+    create_records = [
+        json.loads(line)
+        for line in stack_create.npx_cache_log.read_text(encoding="utf-8").splitlines()
+    ]
+    assert [r["args"][2] for r in create_records] == ["hosting:sites:create", "deploy"]
+    create_caches = set()
+    for rec in create_records:
+        assert rec["args"][:2] == ["--yes", driver._FIREBASE_TOOLS_SPEC]
+        assert rec["NPM_CONFIG_CACHE"] is None
+        cache_dir = rec["npm_config_cache"]
+        assert cache_dir and cache_dir != str(ambient_cache)
+        assert rec["exists"] is True
+        assert not Path(cache_dir).exists()
+        create_caches.add(cache_dir)
+    assert len(create_caches) == 1
+
+    stack.set_cloud_state(hosting_sites=[f"projects/{PROJECT}/sites/cloudbank-del"])
+    driver._delete_hosting_site(
+        {"site": "cloudbank-del", "project": PROJECT},
+        env=env_with_ambient,
+    )
+    all_records = [
+        json.loads(line)
+        for line in stack.npx_cache_log.read_text(encoding="utf-8").splitlines()
+    ]
+    delete_rec = all_records[-1]
+    assert delete_rec["args"][:3] == ["--yes", "firebase-tools@16.0.1", "hosting:sites:delete"]
+    assert delete_rec["NPM_CONFIG_CACHE"] is None
+    assert delete_rec["exists"] is True
+    assert not Path(delete_rec["npm_config_cache"]).exists()

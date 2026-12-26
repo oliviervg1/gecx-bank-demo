@@ -4,6 +4,12 @@ All notable changes to the Cloudbank Multi-Product Retail Banking Reference Appl
 
 ## [Unreleased] - 2026-12-26
 
+### Pin `firebase-tools@16.0.1` and Isolate Temporary `npx` Cache
+
+- **Why:** Unpinned `npx --yes firebase-tools` calls in `deploy_gcip_iap.py` and deployment guide snippets rely on the registry's `latest` dist-tag and leave downloaded packages persisted under `~/.npm/_npx`, which can resolve and retain older vulnerable transitive dependencies when a registry mirror serves a stale `latest` tag.
+- **Fix:** Added `_FIREBASE_TOOLS_SPEC = "firebase-tools@16.0.1"` and `_run_firebase_tools` in `cloudbank/scripts/deploy_gcip_iap.py` so every Firebase CLI invocation (`hosting:sites:list`, `hosting:sites:create`, `deploy`, and `hosting:sites:delete`) runs the pinned version against a cleaned temporary `npm_config_cache` directory (stripping any pre-existing `npm_config_cache` case variant and sharing one temporary cache across all Hosting calls in `cmd_deploy`).
+- **Test & Docs:** Added `test_firebase_tools_pinned_and_uses_cleaned_temp_cache` (plus failed-delete cache cleanup assertion) in `cloudbank/tests/test_deploy_gcip_iap.py` and updated `docs/guides/cloud_run_iap_deployment_guide.md` to define a reusable `run_firebase_tools` shell helper (Node.js 22.13+, `firebase-tools@16.0.1`, `--cache="$c"`, and automatic cleanup) used for login and every manual Hosting step.
+
 ### Header Stop Button for Lengthy Spoken Concierge Turns
 
 - **Why:** In default Push-to-Talk mode, customers had no dedicated button to silence a lengthy spoken reply without starting the microphone or submitting a new message, and stopping mid-stream before upstream `turn_complete` could allow late audio chunks to resume playback.
