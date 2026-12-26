@@ -9,7 +9,7 @@
 # install so `Path(__file__).resolve().parents[3]` in `proxy/config.py`,
 # `proxy/maps_static_url.py`, and `proxy/relay.py` resolves `/app/shared` identically to local development.
 
-FROM node:22-slim AS web-builder
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS web-builder
 WORKDIR /build/web
 
 COPY web/package.json web/package-lock.json ./
@@ -21,7 +21,7 @@ COPY web /build/web
 # tightenProductionCspPlugin locks script-src 'self' and connect-src 'self'.
 RUN unset VITE_PROXY_URL && npm run build
 
-FROM python:3.12-slim AS python-builder
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS python-builder
 WORKDIR /app/proxy
 
 RUN python -m pip install --no-cache-dir "uv>=0.6,<1"
@@ -29,7 +29,7 @@ COPY proxy/pyproject.toml proxy/uv.lock /app/proxy/
 COPY proxy/src /app/proxy/src
 RUN uv sync --locked --no-dev
 
-FROM python:3.12-slim AS runtime
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS runtime
 
 RUN groupadd --system --gid 10001 cloudbank && \
     useradd --system --uid 10001 --gid 10001 --home-dir /app --no-create-home --shell /usr/sbin/nologin cloudbank

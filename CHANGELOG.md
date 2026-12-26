@@ -4,6 +4,15 @@ All notable changes to the Cloudbank Multi-Product Retail Banking Reference Appl
 
 ## [Unreleased] - 2026-12-26
 
+### Python Dependency Upgrades & Digest-Pinned Container Base Images
+
+- **Why:** Keep the Cloudbank agent tooling and BidiRunSession WebSocket proxy current on upstream security and runtime releases, and lock container builds to immutable base image digests.
+- **Changes:**
+  - Upgraded `cloudbank/pyproject.toml` and `cloudbank/uv.lock` to allow `protobuf>=5.28,<8` (`protobuf 7.37.1`), refreshing `google-cloud-ces` (`0.7.4`), `cryptography` (`51.0.1`), `google-genai` (`3.12.0`), `grpcio` (`1.86.1`), and `urllib3` (`2.8.1`).
+  - Upgraded `cloudbank/proxy/uv.lock` to `fastapi 0.168.5`, `uvicorn 0.58.0`, `websockets 17.4`, `google-auth 2.63.7`, `starlette 1.11.2`, `cryptography 51.0.1`, and `pyyaml 6.0.5`.
+  - Pinned `node:22-slim` and `python:3.12-slim` in `cloudbank/Dockerfile` to their current SHA-256 digests and tightened `tests/test_docs_and_pipeline_integrity.py` to enforce digest-pinned `FROM` directives.
+- **Verification:** Verified `make hygiene`, `ruff`, `pyright`, `cxas lint`, `sync_shared.py --check`, `pip-audit` (0 vulnerabilities in both Python lockfiles), and offline `pytest` (`249 passed` in `cloudbank/`, `137 passed` in `cloudbank/proxy/`).
+
 ### Move `firebase-tools` into `cloudbank/auth_ui` `devDependencies`
 
 - **Why:** Hardcoding `firebase-tools@16.0.1` inside `deploy_gcip_iap.py` and the deployment guide prevented Dependabot and CI `npm audit` from tracking or updating the Firebase CLI.

@@ -511,9 +511,23 @@ def test_dockerfile_and_ignore_files_preserve_layout_and_exclude_secrets() -> No
     ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci_yml.count('python-version: "3.12"') == 4
 
+    assert re.search(
+        r"^FROM node:22-slim@sha256:[0-9a-f]{64} AS web-builder$",
+        active_docker,
+        re.M,
+    ), "Dockerfile missing digest-pinned FROM node:22-slim AS web-builder"
+    assert re.search(
+        r"^FROM python:3\.12-slim@sha256:[0-9a-f]{64} AS python-builder$",
+        active_docker,
+        re.M,
+    ), "Dockerfile missing digest-pinned FROM python:3.12-slim AS python-builder"
+    assert re.search(
+        r"^FROM python:3\.12-slim@sha256:[0-9a-f]{64} AS runtime$",
+        active_docker,
+        re.M,
+    ), "Dockerfile missing digest-pinned FROM python:3.12-slim AS runtime"
+
     for expected_snippet in (
-        "FROM node:22-slim AS web-builder",
-        "FROM python:3.12-slim AS runtime",
         "unset VITE_PROXY_URL && npm run build",
         "uv sync --locked --no-dev",
         "/app/shared",
