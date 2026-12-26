@@ -1,37 +1,40 @@
 # `route_banking_intent` Specification
 
 - **Owning Agent:** `root_agent`
-- **Implementation:** [python_code.py](../../cloudbank/cxas_app/Cloudbank/tools/route_banking_intent/python_function/python_code.py) (thin entrypoint `route_banking_intent` delegating to `_dispatch_route`)
+- **Implementation:** [python_code.py](../../cloudbank/cxas_app/Cloudbank/tools/route_banking_intent/python_function/python_code.py)
 - **Manifest:** [route_banking_intent.json](../../cloudbank/cxas_app/Cloudbank/tools/route_banking_intent/route_banking_intent.json)
 
-## 1. Overview & Architectural Principles
+## 1. Purpose and Design Rationale
 
-`route_banking_intent` is the entry concierge controller on `root_agent`. It handles greetings, top-level screen navigation (`Home`, `Profile`), capability inquiries, session farewells, and silent routing into the four specialist product agents (`everyday_banking_agent`, `savings_agent`, `mortgage_agent`, `rewards_agent`).
+`route_banking_intent` is the Front Concierge controller attached to `root_agent`. Every new conversation begins here. Its job is to answer simple top-level turns directly (greetings, opening the Home or Profile screens, explaining what Cloudbank can help with, and saying goodbye) while silently handing product-specific requests off to the matching specialist (`everyday_banking_agent`, `savings_agent`, `mortgage_agent`, or `rewards_agent`).
 
-Core invariants:
-- Single-key return: always returns `{"agent_action": "..."}` and catches unexpected exceptions gracefully without crashing the session.
-- Silent callback handoff: stages `context.state["target_agent"]` for specialist intents without ever using the words `"transfer"`, `"transferring"`, or `"connecting"`.
-- Unified navigation & farewell phrasing: `NAVIGATE_HOME`, `NAVIGATE_PROFILE`, and `FAREWELL` share natural British contractions and pending-state hygiene across hub and spokes, and `root_agent` invokes `route_banking_intent` silently with zero pre-call filler in both voice and text modes.
-- Non-terminating 2-strike unclear policy: Strike 1 increments `unclear_count` to `"1"` and asks a brief clarifying question; Strike 2 resets `unclear_count` to `"0"`, navigates `ui_view_state` to `Home`, states full capabilities, and keeps the session open.
+Why route through a dedicated Front Concierge controller instead of letting the root prompt call `transfer_to_agent` directly? Staging the destination in session state lets the `before_model_guard` callback validate the agent name against an allowlist and execute the handoff silently right after the tool returns. The customer never hears awkward "transferring you now" filler and never has to repeat their opening question.
 
-## 2. Complete Workflow Flowchart
+Core design invariants:
+
+- **Single-key, fail-safe contract:** Always returns `{"agent_action": "..."}` and catches unexpected exceptions gracefully so an error never drops the live session.
+- **Silent specialist handoffs:** Stages `context.state["target_agent"]` for specialist intents without ever using the words `"transfer"`, `"transferring"`, or `"connecting"`.
+- **Consistent navigation and voice silence:** Greetings, Home or Profile navigation, capabilities summaries, and farewells share the same British English helpers used across all four spokes (`controller_common.py`). Because `route_banking_intent` runs locally in milliseconds, `root_agent` invokes it silently with zero pre-call filler in both voice and text modes.
+- **Patient two-strike unclear handling:** Background noise or an ambiguous opener should not end a banking conversation. On Strike 1, `route_banking_intent` sets `unclear_count = "1"` and asks a short clarifying question. On Strike 2, it resets `unclear_count = "0"`, clears stale handoff context, opens the **Home** screen, lists all four banking areas, and keeps the session open.
+
+## 2. Workflow Flowchart
 
 ```mermaid
 flowchart TD
-    Entry["route_banking_intent(intent, topic_hint)"] --> Farewell{"intent == FAREWELL?"}
-    Farewell -->|"Yes"| HFarewell["_farewell_response(): call_complete = true, escalation_reason = CALL_COMPLETED"]
-    Farewell -->|"No"| Domain{"intent in EVERYDAY_BANKING | SAVINGS | MORTGAGES | REWARDS?"}
-    Domain -->|"Yes"| HStage["_stage_domain_route(): unclear_count = 0, target_agent"]
+    Entry["route_banking_intent(intent, topic_hint)"] -->|"Checks closing"| Farewell{"intent == FAREWELL?"}
+    Farewell -->|"Yes"| HFarewell["Latch call_complete = true and escalation_reason = CALL_COMPLETED"]
+    Farewell -->|"No"| Domain{"Product specialist intent?"}
+    Domain -->|"Yes"| HStage["Reset unclear_count and stage target_agent"]
     Domain -->|"No"| Greet{"intent == GREETING?"}
-    Greet -->|"Yes"| HGreet["unclear_count = 0, _emit_ui_view(home), _build_greeting()"]
-    Greet -->|"No"| Nav{"intent in NAVIGATE_HOME | NAVIGATE_PROFILE?"}
-    Nav -->|"Yes"| HNav["_shared_navigation_response(): unclear_count = 0, _emit_ui_view(home | profile)"]
+    Greet -->|"Yes"| HGreet["Reset unclear_count, open Home, build personalised greeting"]
+    Greet -->|"No"| Nav{"NAVIGATE_HOME or NAVIGATE_PROFILE?"}
+    Nav -->|"Yes"| HNav["Reset unclear_count, clear handoff_context, open Home or Profile"]
     Nav -->|"No"| Cap{"intent == CAPABILITIES?"}
-    Cap -->|"Yes"| HCap["_shared_navigation_response(): unclear_count = 0, _capabilities_message()"]
-    Cap -->|"No"| HUnclear["_handle_unclear(): Strike 1 -> unclear_count = 1; Strike 2 -> Home UI"]
+    Cap -->|"Yes"| HCap["Reset unclear_count and list four banking areas"]
+    Cap -->|"No"| HUnclear["Unclear ladder: Strike 1 asks again; Strike 2 opens Home and stays open"]
 ```
 
-## 3. Tool Signature & Parameters
+## 3. Tool Signature and Parameters
 
 ```python
 def route_banking_intent(
@@ -54,28 +57,29 @@ def route_banking_intent(
 
 | Parameter | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
-| `intent` | `Literal[...]` | No (default `""`) | High-level banking intent spoken by the caller (`"GREETING"`, `"EVERYDAY_BANKING"`, `"SAVINGS"`, `"MORTGAGES"`, `"REWARDS"`, `"NAVIGATE_HOME"`, `"NAVIGATE_PROFILE"`, `"CAPABILITIES"`, `"UNCLEAR"`, or `"FAREWELL"`). |
-| `topic_hint` | `str` | No (default `""`) | Short summary of the caller's specific question or request, or `""` when none was given. |
+| `intent` | `Literal[...]` | No (default `""`) | High-level banking intent spoken by the customer (`"GREETING"`, `"EVERYDAY_BANKING"`, `"SAVINGS"`, `"MORTGAGES"`, `"REWARDS"`, `"NAVIGATE_HOME"`, `"NAVIGATE_PROFILE"`, `"CAPABILITIES"`, `"UNCLEAR"`, or `"FAREWELL"`). |
+| `topic_hint` | `str` | No (default `""`) | Short summary of the customer's specific question, or `""` when none was given. |
 
-## 4. Sub-Flow Details & Session State Reads/Writes
+## 4. Internal Structure and Session State
 
-### Helper Index ([python_code.py](../../cloudbank/cxas_app/Cloudbank/tools/route_banking_intent/python_function/python_code.py))
+### Helper Reference
 
-- `_dispatch_route`, `_shared_navigation_response()`, and `_emit_ui_view`: dispatch local hub actions, clear stale `handoff_context` on `NAVIGATE_HOME` / `NAVIGATE_PROFILE`, increment `ui_view_state.seq` monotonically (spliced from `controller_common.py`), and write the new page payload.
-- `_stage_domain_route()`: resets `unclear_count = "0"` and sets `target_agent` (`everyday_banking_agent`, `savings_agent`, `mortgage_agent`, or `rewards_agent`).
-- `_build_greeting()`: composes a `time_of_day` (`morning`, `afternoon`, `evening`) and `first_name`-aware greeting introducing all four banking areas.
-- `_capabilities_message`: summarises support across everyday spending, savings goal projections, mortgages, and local rewards.
-- `_handle_unclear()`, `_increment_unclear()`, and `_unclear_reset_home_response()`: implement the non-terminating 2-strike unclear ladder.
-- `_farewell_response()`: sets `call_complete = "true"` and `escalation_reason = "CALL_COMPLETED"` so `before_model_guard` emits the closing line and `Part.from_end_session` on the post-tool pass (with `after_model_guard` defense-in-depth).
+| Helper Group | Functions in [python_code.py](../../cloudbank/cxas_app/Cloudbank/tools/route_banking_intent/python_function/python_code.py) | Role |
+| :--- | :--- | :--- |
+| Entry and dispatch | `route_banking_intent`, `_dispatch_route` | Thin public entrypoint and top-level intent dispatcher. |
+| Specialist routing | `_stage_domain_route` | Resets `unclear_count` and writes the chosen specialist to `target_agent`. |
+| Greetings and local navigation | `_build_greeting`, `_shared_navigation_response`, `_capabilities_message`, `_emit_ui_view` | Builds time-of-day greetings, opens `home` or `profile` (clearing stale `handoff_context`), and increments `ui_view_state.seq`. |
+| Unclear and farewell handling | `_handle_unclear`, `_increment_unclear`, `_unclear_reset_home_response`, `_farewell_response` | Runs the non-terminating two-strike unclear ladder and latches `call_complete = "true"` on farewell so `before_model_guard` closes cleanly. |
 
-### Session State Reads & Writes
+### Session State Reads and Writes
 
 | Variable | Direction | Purpose |
 | :--- | :--- | :--- |
-| `first_name` | Read | Personalises greeting and farewell copy when present (derived server-side by `cloudbank/proxy`). |
-| `time_of_day` | Read | Selects `"Good morning"`, `"Good afternoon"`, or `"Good evening"`. |
-| `target_agent` | Write | Stages silent specialist handoff for `before_model_guard`. |
+| `first_name` | Read | Personalises greetings and farewells (derived server-side by `cloudbank/proxy`). |
+| `time_of_day` | Read | Chooses `"Good morning"`, `"Good afternoon"`, or `"Good evening"`. |
+| `handoff_context` | Write | Cleared to `{}` on Home/Profile navigation, Strike 2 reset, and farewell. |
+| `target_agent` | Write | Stages silent handoff for `before_model_guard`. |
 | `ui_view_state` | Read / Write | Increments `seq` when opening `home` or `profile` (and on Strike 2 reset). |
-| `unclear_count` | Read / Write | Tracks `"0"` / `"1"` across hub and spokes without terminating on Strike 2. |
+| `unclear_count` | Read / Write | Tracks `"0"` or `"1"` across hub and spokes without ending the call on Strike 2. |
 | `call_complete` | Write | Set to `"true"` on `FAREWELL`. |
 | `escalation_reason` | Write | Set to `"CALL_COMPLETED"` on `FAREWELL`. |
