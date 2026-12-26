@@ -4,6 +4,12 @@ All notable changes to the Cloudbank Multi-Product Retail Banking Reference Appl
 
 ## [Unreleased] - 2026-12-26
 
+### Move `firebase-tools` into `cloudbank/auth_ui` `devDependencies`
+
+- **Why:** Hardcoding `firebase-tools@16.0.1` inside `deploy_gcip_iap.py` and the deployment guide prevented Dependabot and CI `npm audit` from tracking or updating the Firebase CLI.
+- **Fix:** Added `firebase-tools` (`^16.0.1`) to `cloudbank/auth_ui/package.json` `devDependencies` (with `"thenify": "^3.3.1"` in `overrides` so registries with stale `latest` dist-tags cannot downgrade `thenify`), updated `cloudbank/auth_ui/package-lock.json` against `https://registry.npmjs.org/`, and switched `cloudbank/scripts/deploy_gcip_iap.py` to execute `cloudbank/auth_ui/node_modules/.bin/firebase` directly via `_auth_ui_bin` (removing `npx`, `_FIREBASE_TOOLS_SPEC`, and temporary cache wrapper plumbing).
+- **Test & Docs:** Replaced the `npx` cache test with `test_uses_local_auth_ui_firebase_binary_without_npx` in `cloudbank/tests/test_deploy_gcip_iap.py` (verifying both `--adopt-existing-site` and default deploy paths plus missing-binary fail-closed behavior in `deploy` and `release-hosting`), added a credential-free `./node_modules/.bin/firebase --version` smoke check to `auth-ui-check` in `.github/workflows/ci.yml`, updated `docs/guides/cloud_run_iap_deployment_guide.md` to invoke `./node_modules/.bin/firebase` directly, and documented the decision in `cloudbank/auth_ui/README.md`.
+
 ### Pin `firebase-tools@16.0.1` and Isolate Temporary `npx` Cache
 
 - **Why:** Unpinned `npx --yes firebase-tools` calls in `deploy_gcip_iap.py` and deployment guide snippets rely on the registry's `latest` dist-tag and leave downloaded packages persisted under `~/.npm/_npx`, which can resolve and retain older vulnerable transitive dependencies when a registry mirror serves a stale `latest` tag.

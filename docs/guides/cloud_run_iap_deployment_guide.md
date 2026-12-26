@@ -37,18 +37,10 @@ Enable these APIs in your Google Cloud project before deploying:
 10. Firebase Management API (`firebase.googleapis.com`) and Firebase Hosting API (`firebasehosting.googleapis.com`) for the isolated secondary sign-in site (Mode B `gcip` only; initialize Firebase Hosting once in Firebase Console under **Build → Hosting → Get started** before running `hosting:sites:create`, otherwise the API returns `404`)
 11. Secret Manager API (`secretmanager.googleapis.com`), needed for Static Maps secrets, custom IAP OAuth secrets in `iam` mode, or `--client-secret-name` on `manage_gcip_users.py configure-google-idp`
 
-Sign in with Google Cloud CLI and ADC (`gcloud auth login` and `gcloud auth application-default login`). For Mode B (`gcip`), Node.js 22.13+ is required (matching `cloudbank/auth_ui/package.json` and `firebase-tools@16.0.1`). Install dependencies (`make install` at the repository root, or `(cd cloudbank/auth_ui && npm ci)`, because `deploy_gcip_iap.py` invokes local `auth_ui` build scripts), and copy the project's browser-public Firebase Web API key from Identity Platform or Firebase project settings (the same key configures `cloudbank/auth_ui` and `--gcip-login-page-uri`).
-
-`deploy_gcip_iap.py` pins `firebase-tools@16.0.1` and runs `npx` against a temporary `npm_config_cache` directory deleted on exit so registries with stale `latest` dist-tags do not resolve older releases and packages do not accumulate under `~/.npm/_npx`. Define the matching shell helper once per terminal session, then use it for Firebase login and any manual Hosting commands below (clearing any conflicting `NPM_CONFIG_CACHE` / `npm_config_cache` env vars and passing `--cache="$c"` explicitly):
+Sign in with Google Cloud CLI and ADC (`gcloud auth login` and `gcloud auth application-default login`). For Mode B (`gcip`), Node.js 22.13+ is required (matching `cloudbank/auth_ui/package.json`). Install dependencies (`make install` at the repository root, or `(cd cloudbank/auth_ui && npm ci)`), which installs the locked `firebase-tools` CLI alongside the `auth_ui` build scripts so Dependabot and `npm audit --audit-level=high` manage its version and nothing is fetched into `~/.npm/_npx`. Sign in to Firebase Hosting with the local CLI, and copy the project's browser-public Firebase Web API key from Identity Platform or Firebase project settings (the same key configures `cloudbank/auth_ui` and `--gcip-login-page-uri`):
 
 ```bash
-run_firebase_tools() {
-  (
-    c="$(mktemp -d)" && trap 'rm -rf -- "$c"' EXIT &&
-    env -u NPM_CONFIG_CACHE -u npm_config_cache npx --cache="$c" --yes firebase-tools@16.0.1 "$@"
-  )
-}
-run_firebase_tools login
+(cd cloudbank/auth_ui && ./node_modules/.bin/firebase login)
 ```
 
 ### Service Accounts and Optional Static Maps Secrets
@@ -257,10 +249,11 @@ PROJECT_NUMBER="$(gcloud projects describe "$PROJECT" --format='value(projectNum
    )
    ```
 
-1. **Reserve the isolated secondary Firebase Hosting site first** (distinct from `$PROJECT`) so you own the hostname before authorizing it in Identity Platform or OAuth (using `run_firebase_tools` from Section 1; redefine it if you opened a new shell):
+1. **Reserve the isolated secondary Firebase Hosting site first** (distinct from `$PROJECT`) so you own the hostname before authorizing it in Identity Platform or OAuth, using the locked Firebase CLI in `cloudbank/auth_ui`:
    ```bash
-   run_firebase_tools hosting:sites:list --project "$PROJECT"
-   run_firebase_tools hosting:sites:create "$ISOLATED_SITE" --project "$PROJECT"
+   (cd cloudbank/auth_ui && \
+     ./node_modules/.bin/firebase hosting:sites:list --project "$PROJECT" && \
+     ./node_modules/.bin/firebase hosting:sites:create "$ISOLATED_SITE" --project "$PROJECT")
    ```
 
 2. **Create and harden the Identity Platform tenant (`ensure-tenant`):** Snapshots project config, verifies `allowDuplicateEmails: false`, enables multi-tenancy, journals only newly added `authorizedDomains` into `--manifest-file` (`${ISOLATED_SITE}.web.app`, `${CLOUD_RUN_HOST}`, `iap.googleapis.com`), and disables self-signup, self-deletion, email-link sign-in, and anonymous users. Note that backups written by `manage_gcip_users.py` record `_backup_resource_name` bound to the target resource and fail closed if reused without it (unlike raw `gcloud` JSON exports). Serialize project-level `authorizedDomains` updates across concurrent operators because `projects.updateConfig` has no optimistic concurrency check:
@@ -352,7 +345,7 @@ PROJECT_NUMBER="$(gcloud projects describe "$PROJECT" --format='value(projectNum
    export FIREBASE_HOSTING_SITE="$ISOLATED_SITE"
 
    (cd cloudbank/auth_ui && npm run build && npm run render:hosting-config && \
-     run_firebase_tools deploy --only "hosting:${ISOLATED_SITE}")
+     ./node_modules/.bin/firebase deploy --only "hosting:${ISOLATED_SITE}")
    ```
 
 6. **Deploy Cloud Run and enable scoped IAP `gcipSettings`:** Expect a brief access denial window while the new `gcip` Cloud Run revision serves before `set-iap-gcip` switches IAP over. Because each redeploy replaces the container's complete environment-variable policy, unset inherited IAP shell variables (including `IAP_ALLOWED_DOMAINS`, which is OR-ed with `--iap-allowed-emails-file`), pin `--project`, `--location`, `--app-id`, and `--gcip-project-id` explicitly, and supply the full allowlist, provider list, and any active `--iap-denied-emails-file` on every update. Share only the canonical URL `https://${CLOUD_RUN_HOST}` with reviewers (never Cloud Run's legacy hash alias):
@@ -460,7 +453,7 @@ Expect a brief access denial window between Step 1 and Step 2. Keep the exact sa
 
 5. **Delete a newly created secondary Firebase Hosting site only after Step 4 is verified complete.** Always retain any adopted Hosting site (`--adopt-existing-site`). If a preexisting dependency requires keeping either `${ISOLATED_SITE}.web.app` or `${ISOLATED_SITE}.firebaseapp.com` authorized or registered, or if Step 4 cannot be verified, keep the Hosting site and stop to prevent subdomain takeover:
    ```bash
-   run_firebase_tools hosting:sites:delete "$ISOLATED_SITE" --project "$PROJECT"
+   (cd cloudbank/auth_ui && ./node_modules/.bin/firebase hosting:sites:delete "$ISOLATED_SITE" --project "$PROJECT")
    ```
 
 ### Partial-Failure Recovery (Manual or Interrupted `deploy_gcip_iap.py deploy`)
