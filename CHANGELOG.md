@@ -4,6 +4,12 @@ All notable changes to the Cloudbank Multi-Product Retail Banking Reference Appl
 
 ## [Unreleased] - 2026-12-26
 
+### Resolve Moderate Transitive `auth_ui` Advisories (`minimatch`, `glob`, `semver`, `color-string`)
+
+- **Why:** Moving `firebase-tools` into `cloudbank/auth_ui` `devDependencies` pulled nested `glob@10.5.0` / `minimatch@9.0.9` copies (under `archiver-utils` and `exegesis`) plus stale `semver@7.7.2` and `color-string@1.5.4` transitives, triggering two moderate Dependabot alerts (`GHSA-c859-jr93-m5j4` and `GHSA-g3hv-75wg-m249`).
+- **Fix:** Added `overrides` for `glob` (`^14.0.7`, deduplicating `archiver-utils` and `exegesis` onto top-level `glob@14.0.7` and `minimatch@11.0.10`), `semver@^7` (`^7.8.6`, preserving `semver@6.3.2`), and `color-string` (`^1.9.1`) in `cloudbank/auth_ui/package.json`, regenerated `cloudbank/auth_ui/package-lock.json` (`+18/-397` lines, public `registry.npmjs.org` URLs and SHA-512 integrity verified across all 954 registry entries), and updated `cloudbank/auth_ui/README.md`.
+- **Verification:** OSV batch audit across all 904 unique packages in `cloudbank/auth_ui/package-lock.json` reports `0` known vulnerabilities; verified `make hygiene`, `test_docs_and_pipeline_integrity.py`, and full GitHub Actions CI (`auth-ui-check`, including `npm ci`, `firebase --version`, `npm audit`, and Playwright E2E).
+
 ### Python Dependency Upgrades & Digest-Pinned Container Base Images
 
 - **Why:** Keep the Cloudbank agent tooling and BidiRunSession WebSocket proxy current on upstream security and runtime releases, and lock container builds to immutable base image digests.
