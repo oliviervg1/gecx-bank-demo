@@ -47,8 +47,11 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, TextIO, TypeVar
 
@@ -95,6 +98,8 @@ _REQUIRED_GCIP_APIS = (
     "firebase.googleapis.com",
     "firebasehosting.googleapis.com",
 )
+# Pin explicitly so registries with stale "latest" dist-tags do not resolve older vulnerable releases.
+_FIREBASE_TOOLS_SPEC = "firebase-tools@16.0.1"
 _FORBIDDEN_CLI_FLAGS = frozenset(
     {
         "--email",
@@ -203,13 +208,51 @@ def _resolve_node_tool(tool_name: str, *, env: Mapping[str, str]) -> list[str]:
     raise GcipCliError(f"Neither '{tool_name}' nor 'corepack' found on PATH; install Node.js 22+")
 
 
+def _run_firebase_tools(
+    *,
+    npx_cmd: Sequence[str],
+    firebase_args: Sequence[str],
+    env: Mapping[str, str],
+    cache_dir: str | None = None,
+    cwd: Path | None = None,
+    capture: bool = False,
+    stdout_to_stderr: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    """Run pinned ``firebase-tools`` via ``npx`` using a temporary ``npm_config_cache``."""
+    # Remove any case variant so npm always uses the isolated temporary cache directory.
+    fb_env = {k: v for k, v in env.items() if k.lower() != "npm_config_cache"}
+    cmd = [*npx_cmd, "--yes", _FIREBASE_TOOLS_SPEC, *firebase_args]
+    cache_ctx = (
+        nullcontext(cache_dir)
+        if cache_dir is not None
+        else tempfile.TemporaryDirectory(prefix="cloudbank-npx-cache-")
+    )
+    with cache_ctx as active_cache:
+        return run_subprocess(
+            cmd,
+            cwd=cwd,
+            base_env=fb_env,
+            env_overrides={"npm_config_cache": active_cache},
+            capture=capture,
+            stdout_to_stderr=stdout_to_stderr,
+        )
+
+
 def _verify_adopted_hosting_site(
-    *, npx_cmd: Sequence[str], site: str, project: str, project_number: str, env: Mapping[str, str]
+    *,
+    npx_cmd: Sequence[str],
+    site: str,
+    project: str,
+    project_number: str,
+    env: Mapping[str, str],
+    cache_dir: str | None = None,
 ) -> None:
     """Verify via ``firebase-tools hosting:sites:list --json`` that ``site`` belongs to ``project``."""
-    proc = run_subprocess(
-        [*npx_cmd, "--yes", "firebase-tools", "hosting:sites:list", "--project", project, "--json"],
-        base_env=env,
+    proc = _run_firebase_tools(
+        npx_cmd=npx_cmd,
+        firebase_args=["hosting:sites:list", "--project", project, "--json"],
+        env=env,
+        cache_dir=cache_dir,
         capture=True,
     )
     try:
@@ -598,9 +641,10 @@ def _hosting_release_blocker(
 
 def _delete_hosting_site(state: Mapping[str, Any], *, env: Mapping[str, str]) -> None:
     npx_cmd = _resolve_node_tool("npx", env=env)
-    run_subprocess(
-        [*npx_cmd, "--yes", "firebase-tools", "hosting:sites:delete", state["site"], "--project", state["project"], "--force"],
-        base_env=env,
+    _run_firebase_tools(
+        npx_cmd=npx_cmd,
+        firebase_args=["hosting:sites:delete", state["site"], "--project", state["project"], "--force"],
+        env=env,
         stdout_to_stderr=True,
     )
 
@@ -738,101 +782,112 @@ def cmd_deploy(
         preflight_plan, env=deploy_env, capture_iap_iam_policy=True, check_existing_traffic=True
     )
     reject_synthetic_ci_identifier(preflight.deterministic_host, label="Cloud Run host")
-    if args.adopt_existing_site:
-        _verify_adopted_hosting_site(
-            npx_cmd=npx_cmd, site=site, project=preflight_plan.project, project_number=preflight.project_number, env=deploy_env
-        )
-
-    require_confirmation(
-        f"deploying Cloudbank GCIP Direct IAP to {preflight_plan.project}/{preflight_plan.service} "
-        f"(https://{preflight.deterministic_host}/, sign-in https://{site}.web.app/)",
-        assume_yes=bool(args.yes),
-        stdin_stream=stdin_stream,
-    )
-
-    service_ownership = "preexisting" if preflight.service_exists else "created"
-    if preflight.service_exists and preflight.preexisting_iap_iam_policy is not None:
-        write_private_json(
-            state_dir / _IAP_IAM_BACKUP_FILENAME,
-            preflight.preexisting_iap_iam_policy,
-            build_context_root=cb_dir,
-            label=_IAP_IAM_BACKUP_FILENAME,
-        )
-
-    if not args.skip_api_enable:
-        run_subprocess(
-            ["gcloud", "services", "enable", *_REQUIRED_GCIP_APIS, f"--project={preflight_plan.project}", "--quiet"],
-            base_env=deploy_env,
-            stdout_to_stderr=True,
-        )
-
-    site_ownership = "reused" if args.adopt_existing_site else "created"
-    if not args.adopt_existing_site:
-        run_subprocess(
-            [*npx_cmd, "--yes", "firebase-tools", "hosting:sites:create", site, "--project", preflight_plan.project],
-            base_env=deploy_env,
-            stdout_to_stderr=True,
-        )
-
-    client = rest_client if rest_client is not None else GcpRestClient(quota_project=preflight_plan.project)
-    tenant_res = gcip_mgr.ensure_tenant(
-        client,
-        project=preflight_plan.project,
-        display_name=args.tenant_display_name,
-        authorized_domains=(f"{site}.web.app", preflight.deterministic_host, "iap.googleapis.com"),
-        backup_file=state_dir / _CONFIG_BACKUP_FILENAME,
-        manifest_file=state_dir / _MANIFEST_FILENAME,
-        tenant_id=requested_tid,
-    )
-    tenant_id = validate_tenant_id(str(tenant_res["tenant_id"]))
-    reject_synthetic_ci_identifier(tenant_id, label="tenant_id")
-
-    if has_google:
-        gcip_mgr.configure_google_idp(
-            client,
-            project=preflight_plan.project,
-            tenant_id=tenant_id,
-            client_id=args.oauth_client_id,
-            auth_domain=f"{site}.web.app",
-            client_secret_name=args.oauth_secret_name,
-            client_secret_value=oauth_secret_stdin_val,
-        )
-        if not args.yes:
-            require_confirmation(
-                f"confirming 'https://{site}.web.app/__/auth/handler' is added to your OAuth 2.0 Web client",
-                assume_yes=False,
-                stdin_stream=stdin_stream,
+    # Reuse one temporary npm cache across all firebase-tools calls in this deploy and delete it on exit.
+    with tempfile.TemporaryDirectory(prefix="cloudbank-npx-cache-") as npx_cache:
+        if args.adopt_existing_site:
+            _verify_adopted_hosting_site(
+                npx_cmd=npx_cmd,
+                site=site,
+                project=preflight_plan.project,
+                project_number=preflight.project_number,
+                env=deploy_env,
+                cache_dir=npx_cache,
             )
 
-    if pw_emails:
-        gcip_mgr.provision_password_accounts(client, project=preflight_plan.project, tenant_id=tenant_id, emails=pw_emails)
-    if google_emails:
-        gcip_mgr.provision_google_accounts(
-            client,
-            project=preflight_plan.project,
-            tenant_id=tenant_id,
-            emails=google_emails,
-            allow_existing_google_placeholder=True,
+        require_confirmation(
+            f"deploying Cloudbank GCIP Direct IAP to {preflight_plan.project}/{preflight_plan.service} "
+            f"(https://{preflight.deterministic_host}/, sign-in https://{site}.web.app/)",
+            assume_yes=bool(args.yes),
+            stdin_stream=stdin_stream,
         )
 
-    auth_ui_dir = cb_dir / "auth_ui"
-    auth_env = {
-        "VITE_AUTH_API_KEY": web_api_key,
-        "VITE_AUTH_DOMAIN": f"{site}.web.app",
-        "VITE_AUTH_PROJECT_ID": preflight_plan.project,
-        "VITE_AUTH_TENANT_ID": tenant_id,
-        "VITE_AUTH_APP_URL": f"https://{preflight.deterministic_host}/",
-        "VITE_AUTH_ALLOWED_PROVIDERS": ",".join(providers),
-        "FIREBASE_HOSTING_SITE": site,
-    }
-    run_subprocess([*npm_cmd, "run", "build"], cwd=auth_ui_dir, base_env=deploy_env, env_overrides=auth_env, stdout_to_stderr=True)
-    run_subprocess([*npm_cmd, "run", "render:hosting-config"], cwd=auth_ui_dir, base_env=deploy_env, env_overrides=auth_env, stdout_to_stderr=True)
-    run_subprocess(
-        [*npx_cmd, "--yes", "firebase-tools", "deploy", "--only", f"hosting:{site}", "--project", preflight_plan.project],
-        cwd=auth_ui_dir,
-        base_env=deploy_env,
-        stdout_to_stderr=True,
-    )
+        service_ownership = "preexisting" if preflight.service_exists else "created"
+        if preflight.service_exists and preflight.preexisting_iap_iam_policy is not None:
+            write_private_json(
+                state_dir / _IAP_IAM_BACKUP_FILENAME,
+                preflight.preexisting_iap_iam_policy,
+                build_context_root=cb_dir,
+                label=_IAP_IAM_BACKUP_FILENAME,
+            )
+
+        if not args.skip_api_enable:
+            run_subprocess(
+                ["gcloud", "services", "enable", *_REQUIRED_GCIP_APIS, f"--project={preflight_plan.project}", "--quiet"],
+                base_env=deploy_env,
+                stdout_to_stderr=True,
+            )
+
+        site_ownership = "reused" if args.adopt_existing_site else "created"
+        if not args.adopt_existing_site:
+            _run_firebase_tools(
+                npx_cmd=npx_cmd,
+                firebase_args=["hosting:sites:create", site, "--project", preflight_plan.project],
+                env=deploy_env,
+                cache_dir=npx_cache,
+                stdout_to_stderr=True,
+            )
+
+        client = rest_client if rest_client is not None else GcpRestClient(quota_project=preflight_plan.project)
+        tenant_res = gcip_mgr.ensure_tenant(
+            client,
+            project=preflight_plan.project,
+            display_name=args.tenant_display_name,
+            authorized_domains=(f"{site}.web.app", preflight.deterministic_host, "iap.googleapis.com"),
+            backup_file=state_dir / _CONFIG_BACKUP_FILENAME,
+            manifest_file=state_dir / _MANIFEST_FILENAME,
+            tenant_id=requested_tid,
+        )
+        tenant_id = validate_tenant_id(str(tenant_res["tenant_id"]))
+        reject_synthetic_ci_identifier(tenant_id, label="tenant_id")
+
+        if has_google:
+            gcip_mgr.configure_google_idp(
+                client,
+                project=preflight_plan.project,
+                tenant_id=tenant_id,
+                client_id=args.oauth_client_id,
+                auth_domain=f"{site}.web.app",
+                client_secret_name=args.oauth_secret_name,
+                client_secret_value=oauth_secret_stdin_val,
+            )
+            if not args.yes:
+                require_confirmation(
+                    f"confirming 'https://{site}.web.app/__/auth/handler' is added to your OAuth 2.0 Web client",
+                    assume_yes=False,
+                    stdin_stream=stdin_stream,
+                )
+
+        if pw_emails:
+            gcip_mgr.provision_password_accounts(client, project=preflight_plan.project, tenant_id=tenant_id, emails=pw_emails)
+        if google_emails:
+            gcip_mgr.provision_google_accounts(
+                client,
+                project=preflight_plan.project,
+                tenant_id=tenant_id,
+                emails=google_emails,
+                allow_existing_google_placeholder=True,
+            )
+
+        auth_ui_dir = cb_dir / "auth_ui"
+        auth_env = {
+            "VITE_AUTH_API_KEY": web_api_key,
+            "VITE_AUTH_DOMAIN": f"{site}.web.app",
+            "VITE_AUTH_PROJECT_ID": preflight_plan.project,
+            "VITE_AUTH_TENANT_ID": tenant_id,
+            "VITE_AUTH_APP_URL": f"https://{preflight.deterministic_host}/",
+            "VITE_AUTH_ALLOWED_PROVIDERS": ",".join(providers),
+            "FIREBASE_HOSTING_SITE": site,
+        }
+        run_subprocess([*npm_cmd, "run", "build"], cwd=auth_ui_dir, base_env=deploy_env, env_overrides=auth_env, stdout_to_stderr=True)
+        run_subprocess([*npm_cmd, "run", "render:hosting-config"], cwd=auth_ui_dir, base_env=deploy_env, env_overrides=auth_env, stdout_to_stderr=True)
+        _run_firebase_tools(
+            npx_cmd=npx_cmd,
+            firebase_args=["deploy", "--only", f"hosting:{site}", "--project", preflight_plan.project],
+            cwd=auth_ui_dir,
+            env=deploy_env,
+            cache_dir=npx_cache,
+            stdout_to_stderr=True,
+        )
 
     final_plan = preflight_plan.with_gcip_tenant(tenant_id)
     dcr.execute_cloud_run_deploy(
