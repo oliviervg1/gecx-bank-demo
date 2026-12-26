@@ -26,6 +26,7 @@ export function makeStubAgent(
     beginTalking: vi.fn().mockResolvedValue(undefined),
     endTalking: vi.fn(),
     stopMic: vi.fn(),
+    stopSpeaking: vi.fn(),
     submitText: vi.fn(),
     reconnect: vi.fn(),
     reloadPage: vi.fn(),

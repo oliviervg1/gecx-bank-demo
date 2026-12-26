@@ -512,6 +512,155 @@ test.describe('Cloudbank live proxy E2E and WCAG 2.1 AA suite', () => {
     await expect(pill).toHaveAttribute('aria-pressed', 'false')
   })
 
+  test('stops lengthy spoken replies from the header Stop button in desktop and mobile views with WCAG 2.1 AA compliance and focus restoration', async ({
+    page,
+  }) => {
+    let sentAudioFrames = 0
+    let receivedAudioFrames = 0
+    page.on('websocket', (ws) => {
+      if (!ws.url().includes('/ws/agent')) return
+      ws.on('framesent', ({ payload }) => {
+        if (typeof payload === 'string' && payload.includes('"type":"audio"')) {
+          sentAudioFrames += 1
+        }
+      })
+      ws.on('framereceived', ({ payload }) => {
+        if (typeof payload === 'string' && payload.includes('"type":"audio"')) {
+          receivedAudioFrames += 1
+        }
+      })
+    })
+
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/')
+
+    const pill = page.locator('[data-concierge-pill="true"]')
+    const stopBtn = page.getByTestId('stop-speaking-button')
+    const input = page.getByLabel('Ask your Cloudbank concierge')
+
+    await expect(pill).toContainText('Hold to talk')
+    await expect(stopBtn).toHaveCount(0)
+
+    // 1. Desktop: trigger open-ended lengthy spoken turn -> Stop stays visible through axe-core scan -> Stop silences turn immediately
+    await input.fill('Give me a long spoken summary')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await expect(pill).toContainText('Speaking', { timeout: 5_000 })
+    await expect(stopBtn).toBeVisible()
+    await expect(stopBtn).toHaveAccessibleName('Stop speaking')
+    await expectZeroAxeViolations(page, 'Desktop with Stop speaking button visible')
+    await expectNoDesktopDocumentOverflow(page, 'Desktop with Stop speaking button visible')
+
+    await stopBtn.click()
+    await expect(stopBtn).toHaveCount(0)
+    await expect(pill).toContainText('Hold to talk')
+
+    // Immediate follow-up turn works cleanly after stopping a lengthy spoken turn.
+    await input.fill('How much did I spend this month?')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await expect(page.getByTestId('conversation-stream')).toContainText('£2,018.64', {
+      timeout: 5_000,
+    })
+    await expect(pill).toContainText('Hold to talk', { timeout: 5_000 })
+
+    // 2. Stopping mid-stream suppresses subsequent incoming audio frames from the stopped turn.
+    await input.fill('Give me a long spoken summary')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await expect(stopBtn).toBeVisible({ timeout: 5_000 })
+    await stopBtn.click()
+    await expect(stopBtn).toHaveCount(0)
+    const audioFramesAfterStop = receivedAudioFrames
+    await expect.poll(() => receivedAudioFrames, { timeout: 5_000 }).toBeGreaterThan(
+      audioFramesAfterStop,
+    )
+    await expect(stopBtn).toHaveCount(0)
+    await expect(pill).toContainText('Hold to talk')
+
+    // 3. Keyboard Enter restores focus to pill, held auto-repeat Enter does NOT start mic, and fresh Enter still activates PTT.
+    await input.fill('Give me a long spoken summary')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await expect(stopBtn).toBeVisible({ timeout: 5_000 })
+    await stopBtn.focus()
+    await expect(stopBtn).toBeFocused()
+    const audioBeforeRepeat = sentAudioFrames
+    await page.keyboard.down('Enter')
+    await expect(stopBtn).toHaveCount(0)
+    await expect(pill).toContainText('Hold to talk')
+    await expect(pill).toBeFocused()
+    // Simulated held-Enter auto-repeat after focus transfers to the pill must not start recording.
+    await page.keyboard.down('Enter')
+    await page.waitForTimeout(150)
+    await expect(pill).toHaveAttribute('aria-pressed', 'false')
+    await expect(pill).toContainText('Hold to talk')
+    expect(sentAudioFrames).toBe(audioBeforeRepeat)
+    await page.keyboard.up('Enter')
+
+    // Fresh Enter still toggles PTT capture cleanly on the focused pill.
+    await page.keyboard.press('Enter')
+    await expect(pill).toHaveAttribute('aria-pressed', 'true')
+    await expect(pill).toContainText('Release to send')
+    await page.keyboard.press('Enter')
+    await expect(pill).toHaveAttribute('aria-pressed', 'false')
+    await expect(pill).toContainText('Hold to talk', { timeout: 10_000 })
+
+    // 4. Default narrow 320px viewport (400% zoom of 1280px) with hosted Sign out + Chat + Speaking + Stop stays strictly in-bounds.
+    await page.route('**/api/auth/ping', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ authenticated: true, auth_mode: 'gcip' }),
+      })
+    })
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.goto('/')
+    await expect(page.getByTestId('iap-signout-link')).toBeVisible()
+    await page.getByTestId('responsive-concierge-toggle').click()
+    await page.getByLabel('Ask your Cloudbank concierge').fill('Give me a long spoken summary')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await expect(stopBtn).toBeVisible({ timeout: 5_000 })
+    await page.keyboard.press('Escape')
+    await expect(stopBtn).toBeVisible()
+    const narrowOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+    )
+    expect(narrowOverflow).toBe(true)
+    const stopBox = await stopBtn.boundingBox()
+    expect(stopBox).not.toBeNull()
+    expect(stopBox!.x).toBeGreaterThanOrEqual(0)
+    expect(stopBox!.x + stopBox!.width).toBeLessThanOrEqual(320)
+    await expectZeroAxeViolations(page, 'Default narrow 320px hosted header with Stop button visible')
+    await stopBtn.click()
+    await expect(stopBtn).toHaveCount(0)
+    await expect(pill).toContainText('Hold to talk')
+    await page.unroute('**/api/auth/ping')
+
+    // 5. Mobile View (390x844, ?layout=mobile): Stop remains reachable in HeaderBar even when chat drawer is closed.
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/?layout=mobile')
+    const mobilePill = page.locator('[data-concierge-pill="true"]')
+    const mobileStopBtn = page.getByTestId('stop-speaking-button')
+    await expect(mobilePill).toContainText('Hold to talk')
+
+    await page.getByTestId('mobile-concierge-toggle').click()
+    const drawer = page.getByTestId('mobile-concierge-drawer')
+    await drawer.getByLabel('Ask your Cloudbank concierge').fill('Give me a long spoken summary')
+    await drawer.getByRole('button', { name: 'Send message' }).click()
+    await expect(mobileStopBtn).toBeVisible({ timeout: 5_000 })
+
+    // Close the chat drawer so the customer is viewing the banking screen while the concierge speaks.
+    await page.keyboard.press('Escape')
+    await expect(drawer).toHaveCount(0)
+    await expect(mobileStopBtn).toBeVisible()
+    const noHorizontalOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+    )
+    expect(noHorizontalOverflow).toBe(true)
+    await expectZeroAxeViolations(page, 'Mobile View (390x844) with Stop speaking button visible')
+
+    await mobileStopBtn.click()
+    await expect(mobileStopBtn).toHaveCount(0)
+    await expect(mobilePill).toContainText('Hold to talk')
+  })
+
   test('keeps mobile concierge chat open across cross-page ServerUiState navigation and closes on Escape', async ({
     page,
   }) => {

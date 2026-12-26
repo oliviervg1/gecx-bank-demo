@@ -369,6 +369,8 @@ def _build_24khz_tone_b64(duration_ms: int = 80) -> str:
 
 
 _SPEECH_AUDIO_B64 = _build_24khz_tone_b64(80)
+_LONG_SPEECH_AUDIO_B64 = _build_24khz_tone_b64(2500)
+_STREAM_AUDIO_CHUNK_B64 = _build_24khz_tone_b64(1500)
 
 
 class FakeBidiUpstream:
@@ -411,10 +413,56 @@ class FakeBidiUpstream:
         last_audio_at = 0.0
         voice_turn_armed = True
         pending_voice_task: asyncio.Task[None] | None = None
+        pending_stream_task: asyncio.Task[None] | None = None
+        pending_stream_turn_idx: int | None = None
 
         async def _delayed_voice_reply(sid: str) -> None:
             await asyncio.sleep(0.55)
+            await _cancel_pending_stream(notify_interrupt=True)
             await self._reply_to_voice_utterance(conn, sid)
+
+        async def _cancel_pending_stream(*, notify_interrupt: bool) -> None:
+            nonlocal pending_stream_task, pending_stream_turn_idx
+            task = pending_stream_task
+            turn_idx = pending_stream_turn_idx
+            pending_stream_task = None
+            pending_stream_turn_idx = None
+            if task is not None and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                if notify_interrupt and turn_idx is not None:
+                    await conn.send(json.dumps({"interruptionSignal": {"bargeIn": True}}))
+                    await _send_output(conn, turn_idx, turn_completed=True)
+
+        async def _finish_long_spoken_summary(turn_idx: int) -> None:
+            nonlocal pending_stream_task, pending_stream_turn_idx
+            await asyncio.sleep(0.45)
+            await _send_output(
+                conn,
+                turn_idx,
+                turn_completed=False,
+                text=(
+                    "And here is a lengthy second sentence detailing every remaining "
+                    "transaction and offer."
+                ),
+                audio=_STREAM_AUDIO_CHUNK_B64,
+            )
+            # Keep streaming bounded audio chunks until cancelled by a follow-up turn
+            # or socket close so axe-core accessibility scans never race playback drain.
+            for _ in range(18):
+                await asyncio.sleep(1.0)
+                await _send_output(
+                    conn,
+                    turn_idx,
+                    turn_completed=False,
+                    audio=_STREAM_AUDIO_CHUNK_B64,
+                )
+            await _send_output(conn, turn_idx, turn_completed=True)
+            pending_stream_task = None
+            pending_stream_turn_idx = None
 
         try:
             async for raw in conn:
@@ -457,7 +505,26 @@ class FakeBidiUpstream:
                 if isinstance(text, str) and text.strip():
                     if pending_voice_task is not None and not pending_voice_task.done():
                         pending_voice_task.cancel()
-                    should_close = await self._reply_to_text(conn, session_id, text.strip())
+                    await _cancel_pending_stream(notify_interrupt=True)
+                    prompt = text.strip()
+                    if "long spoken summary" in prompt.lower():
+                        turn_idx = self._next_turn(session_id)
+                        await _send_output(
+                            conn,
+                            turn_idx,
+                            turn_completed=False,
+                            text=(
+                                "Here is the first part of a detailed summary across your "
+                                "accounts, savings pots, and local partner rewards."
+                            ),
+                            audio=_LONG_SPEECH_AUDIO_B64,
+                        )
+                        pending_stream_turn_idx = turn_idx
+                        pending_stream_task = asyncio.create_task(
+                            _finish_long_spoken_summary(turn_idx)
+                        )
+                        continue
+                    should_close = await self._reply_to_text(conn, session_id, prompt)
                     if should_close:
                         await conn.close()
                         return
@@ -481,6 +548,7 @@ class FakeBidiUpstream:
         finally:
             if pending_voice_task is not None and not pending_voice_task.done():
                 pending_voice_task.cancel()
+            await _cancel_pending_stream(notify_interrupt=False)
 
     async def _reply_to_voice_utterance(
         self, conn: ServerConnection, session_id: str

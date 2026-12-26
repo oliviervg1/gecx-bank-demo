@@ -9,7 +9,7 @@ import {
 } from '../agent/AgentProvider'
 import { MAX_LATCH_MS } from '../agent/useHoldToTalk'
 import { BankingViewStateProvider } from '../agent/BankingViewStateProvider'
-import { ConciergePill } from '../components/ConciergePill'
+import { ConciergePill, ConciergeVoiceControls } from '../components/ConciergePill'
 import { PersonaProvider } from '../personas/PersonaProvider'
 import { installWebSocketSpy, type FakeSocketInstance } from './testHelpers'
 
@@ -481,6 +481,59 @@ describe('push-to-talk over the wire', () => {
       vi.useRealTimers()
     }
   })
+
+  it('stops lengthy agent playback via the header Stop button, suppresses late chunks until turn_complete, restores focus, and plays the next turn', async () => {
+    await act(async () => {
+      render(
+        <PersonaProvider>
+          <BankingViewStateProvider>
+            <AgentProvider>
+              <ConciergeVoiceControls />
+            </AgentProvider>
+          </BankingViewStateProvider>
+        </PersonaProvider>,
+      )
+    })
+
+    const ws = sockets[sockets.length - 1]!
+    await act(async () => {
+      ws.open()
+      ws.deliver({ type: 'ready', sessionId: 'sess-stop-btn-int' })
+    })
+    expect(screen.queryByTestId('stop-speaking-button')).toBeNull()
+
+    await act(async () => {
+      ws.deliver({ type: 'text', text: 'First long sentence.', partial: true })
+      ws.deliver({ type: 'audio', data: 'AAAAAA==' })
+    })
+    const stopBtn = screen.getByRole('button', { name: 'Stop speaking' })
+    expect(screen.getByRole('button', { name: 'Speaking' })).toBeInTheDocument()
+
+    stopBtn.focus()
+    expect(stopBtn).toHaveFocus()
+    await act(async () => {
+      fireEvent.click(stopBtn)
+    })
+
+    expect(screen.queryByTestId('stop-speaking-button')).toBeNull()
+    const pill = screen.getByRole('button', { name: 'Hold to talk' })
+    expect(pill).toHaveFocus()
+
+    // Late audio from the stopped turn stays silent and does not re-show Stop.
+    await act(async () => {
+      ws.deliver({ type: 'audio', data: 'BBBBBB==' })
+    })
+    expect(screen.queryByTestId('stop-speaking-button')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Hold to talk' })).toBeInTheDocument()
+
+    // Once turn_complete closes the stopped turn, the next spoken turn plays normally.
+    await act(async () => {
+      ws.deliver({ type: 'turn_complete', turnIndex: 1 })
+      ws.deliver({ type: 'text', text: 'Next turn reply.', partial: false })
+      ws.deliver({ type: 'audio', data: 'CCCCCC==' })
+    })
+    expect(screen.getByTestId('stop-speaking-button')).toBeInTheDocument()
+  })
 })
 
 describe('?ptt=0: continuous listening mode round-trip', () => {
@@ -632,5 +685,58 @@ describe('?ptt=0: continuous listening mode round-trip', () => {
       workletPort?.onmessage?.({ data: new Float32Array(160).fill(0.5) })
     })
     expect(ws.sent.length).toBe(sentBefore)
+  })
+
+  it('stops lengthy speech via the header Stop button in ?ptt=0 continuous mode while keeping Listening armed and resuming mic frames', async () => {
+    window.history.replaceState({}, '', '/?ptt=0')
+    await act(async () => {
+      render(
+        <PersonaProvider>
+          <BankingViewStateProvider>
+            <AgentProvider>
+              <ConciergeVoiceControls />
+            </AgentProvider>
+          </BankingViewStateProvider>
+        </PersonaProvider>,
+      )
+    })
+
+    const ws = sockets[sockets.length - 1]!
+    await act(async () => {
+      ws.open()
+      ws.deliver({ type: 'ready', sessionId: 'sess-stop-btn-cont' })
+    })
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Talk to concierge' }))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(screen.getByRole('button', { name: 'Listening' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+
+    await act(async () => {
+      ws.deliver({ type: 'text', text: 'Long continuous reply.', partial: true })
+      ws.deliver({ type: 'audio', data: 'AAAAAA==' })
+    })
+    const stopBtn = screen.getByRole('button', { name: 'Stop speaking' })
+    await act(async () => {
+      fireEvent.click(stopBtn)
+    })
+
+    expect(screen.queryByTestId('stop-speaking-button')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Listening' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(tracks[0]!.enabled).toBe(true)
+
+    const sentBefore = ws.sent.length
+    act(() => {
+      workletPort?.onmessage?.({ data: new Float32Array(160).fill(0.5) })
+    })
+    expect(ws.sent.length).toBeGreaterThan(sentBefore)
   })
 })

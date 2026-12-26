@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react'
-import { Sparkles, MicOff, RefreshCw, AudioLines, Mic, PauseCircle } from 'lucide-react'
+import { useEffect, useRef, type ReactNode, type Ref } from 'react'
+import { Sparkles, MicOff, RefreshCw, AudioLines, Mic, PauseCircle, Square } from 'lucide-react'
 import { useAgent } from '../agent/AgentProvider'
 import type { SessionPhase } from '../agent/sessionMachine'
 import { useHoldToTalk } from '../agent/useHoldToTalk'
@@ -213,7 +213,11 @@ function visualFor({
   }
 }
 
-export function ConciergePill() {
+export interface ConciergePillProps {
+  buttonRef?: Ref<HTMLButtonElement>
+}
+
+export function ConciergePill({ buttonRef }: ConciergePillProps = {}) {
   const agent = useAgent()
   const { phase, micDenied, micActive, authExpired, pushToTalk, captureQueued } = agent
   const isCapturing = phase === 'capturing'
@@ -262,10 +266,18 @@ export function ConciergePill() {
 
   return (
     <button
+      ref={buttonRef}
       type="button"
       data-concierge-pill="true"
       aria-pressed={exposePressedState ? isPressed : undefined}
       aria-disabled={isInactive ? true : undefined}
+      onKeyDown={(e) => {
+        // Ignore auto-repeated Enter/Space keydowns (for example if the user held Enter
+        // slightly past the OS repeat delay when stopping speech and focus moved here).
+        if ((e.key === 'Enter' || e.key === ' ') && e.repeat) {
+          e.preventDefault()
+        }
+      }}
       onClick={(e) => {
         if (holdSessionActive) {
           holdClick?.(e)
@@ -289,5 +301,64 @@ export function ConciergePill() {
       {v.icon}
       <span>{v.label}</span>
     </button>
+  )
+}
+
+export function ConciergeVoiceControls() {
+  const { phase, stopSpeaking } = useAgent()
+  const pillRef = useRef<HTMLButtonElement>(null)
+  const stopButtonRef = useRef<HTMLButtonElement>(null)
+  const stopHasFocusRef = useRef(false)
+  const restoreFocusToPillRef = useRef(false)
+  const canStop = phase === 'agentSpeaking' || phase === 'drainingFarewell'
+
+  useEffect(() => {
+    if (!canStop && (restoreFocusToPillRef.current || stopHasFocusRef.current)) {
+      restoreFocusToPillRef.current = false
+      stopHasFocusRef.current = false
+      pillRef.current?.focus()
+    }
+  }, [canStop])
+
+  function handleStopSpeaking() {
+    if (
+      typeof document !== 'undefined' &&
+      stopButtonRef.current !== null &&
+      stopButtonRef.current.contains(document.activeElement)
+    ) {
+      restoreFocusToPillRef.current = true
+    }
+    stopSpeaking()
+  }
+
+  return (
+    <div className="inline-flex items-center gap-1.5">
+      <ConciergePill buttonRef={pillRef} />
+      {canStop && (
+        <button
+          ref={stopButtonRef}
+          type="button"
+          data-testid="stop-speaking-button"
+          aria-label="Stop speaking"
+          title="Stop the concierge from speaking"
+          onFocus={() => {
+            stopHasFocusRef.current = true
+          }}
+          onBlur={() => {
+            stopHasFocusRef.current = false
+          }}
+          onClick={handleStopSpeaking}
+          className={
+            'min-h-9 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full ' +
+            'border border-brand-danger bg-white text-brand-danger ' +
+            'text-[0.8125rem] font-semibold leading-none transition-colors ' +
+            'hover:bg-[#fef2f2]'
+          }
+        >
+          <Square size={12} aria-hidden="true" className="fill-current" />
+          <span>Stop</span>
+        </button>
+      )}
+    </div>
   )
 }

@@ -1,6 +1,6 @@
 import type { Ref } from 'react'
 import { Landmark, MessageSquare } from 'lucide-react'
-import { ConciergePill } from './ConciergePill'
+import { ConciergeVoiceControls } from './ConciergePill'
 
 interface Props {
   onToggleConcierge?: () => void
@@ -14,7 +14,7 @@ export function HeaderBar({
   toggleButtonRef,
 }: Props = {}) {
   return (
-    <header className="flex items-center justify-between px-4 py-3 border-b border-brand-divider bg-white shrink-0">
+    <header className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-brand-divider bg-white shrink-0">
       <div className="flex items-center gap-2 text-brand-text">
         <Landmark size={18} aria-hidden="true" className="text-brand-green" />
         <span className="text-[0.9375rem] font-semibold tracking-[-0.01em]">Cloudbank</span>
@@ -38,7 +38,7 @@ export function HeaderBar({
             <MessageSquare size={15} aria-hidden="true" />
           </button>
         )}
-        <ConciergePill />
+        <ConciergeVoiceControls />
       </div>
     </header>
   )

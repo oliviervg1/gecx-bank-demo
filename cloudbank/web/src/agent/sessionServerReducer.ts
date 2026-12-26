@@ -124,6 +124,7 @@ export function reduceServerMessage(
         sessionId: msg.sessionId,
         resumeSessionId: null,
         resumeAttempts: 0,
+        stoppedTurnSuppression: isSameSessionResume ? state.stoppedTurnSuppression : 'none',
         pendingGoAwaySessionId: null,
         seenUiSeqKey,
         activeAgentName: isSameSessionResume ? state.activeAgentName : 'root_agent',
@@ -183,6 +184,9 @@ export function reduceServerMessage(
     }
 
     case 'text': {
+      if (state.stoppedTurnSuppression === 'suppressing') {
+        return { state, effects: [] }
+      }
       const nextTurns = appendOrUpdateAssistantText(
         state.turns,
         msg.text,
@@ -190,11 +194,14 @@ export function reduceServerMessage(
         state.currentTurnHadAudio,
       )
       if (nextTurns === state.turns) {
-        return { state, effects: [] }
+        return state.stoppedTurnSuppression === 'awaitingTurnComplete'
+          ? { state: { ...state, stoppedTurnSuppression: 'none' }, effects: [] }
+          : { state, effects: [] }
       }
       return {
         state: {
           ...state,
+          stoppedTurnSuppression: 'none',
           turns: nextTurns,
         },
         effects: [
@@ -205,6 +212,9 @@ export function reduceServerMessage(
     }
 
     case 'audio': {
+      if (state.stoppedTurnSuppression === 'suppressing') {
+        return { state, effects: [] }
+      }
       if (state.userHasFloor) {
         return { state, effects: [{ type: 'STOP_TRAILING_SILENCE' }] }
       }
@@ -217,6 +227,7 @@ export function reduceServerMessage(
           currentTurnHadAudio: true,
           playerActive: true,
           turnCompletedWhileSpeaking: false,
+          stoppedTurnSuppression: 'none',
           turns: markLatestAssistantHadAudio(state.turns),
         },
         effects: [
@@ -228,7 +239,10 @@ export function reduceServerMessage(
     }
 
     case 'ui_state': {
-      const effects: SessionEffect[] = [{ type: 'STOP_TRAILING_SILENCE' }]
+      const effects: SessionEffect[] =
+        state.stoppedTurnSuppression === 'suppressing'
+          ? []
+          : [{ type: 'STOP_TRAILING_SILENCE' }]
       const seq = msg.state.seq
       if (typeof seq !== 'number' || !Number.isInteger(seq)) {
         return { state, effects }
@@ -283,9 +297,13 @@ export function reduceServerMessage(
     }
 
     case 'search_suggestions': {
+      if (state.stoppedTurnSuppression === 'suppressing') {
+        return { state, effects: [] }
+      }
       return {
         state: {
           ...state,
+          stoppedTurnSuppression: 'none',
           turns: attachSearchSuggestions(state.turns, msg, state.currentTurnHadAudio),
         },
         effects: [],
@@ -293,6 +311,19 @@ export function reduceServerMessage(
     }
 
     case 'turn_complete': {
+      // Clear suppression once the stopped upstream turn finishes (either directly or as
+      // the trailing completion after an interrupt) without disturbing any follow-up turn.
+      if (state.stoppedTurnSuppression !== 'none') {
+        return {
+          state: {
+            ...state,
+            stoppedTurnSuppression: 'none',
+            currentTurnHadAudio: false,
+            turnCompletedWhileSpeaking: false,
+          },
+          effects: [],
+        }
+      }
       const preserveHeldUser = state.phase === 'capturing' && state.userHasFloor
       const finalizedTurns = finalizeOpenTurns(state.turns, preserveHeldUser)
       const effects: SessionEffect[] = [
@@ -405,6 +436,20 @@ export function reduceServerMessage(
     }
 
     case 'interrupt': {
+      // An interrupt arriving while suppressing a user-stopped turn marks the end of the
+      // stopped audio/text output: lift output suppression immediately (awaiting an optional
+      // trailing old turn_complete) without disturbing a follow-up turn's phase or watchdog.
+      if (state.stoppedTurnSuppression === 'suppressing') {
+        return {
+          state: {
+            ...state,
+            stoppedTurnSuppression: 'awaitingTurnComplete',
+            currentTurnHadAudio: false,
+            turnCompletedWhileSpeaking: false,
+          },
+          effects: [],
+        }
+      }
       const nextPhase =
         state.phase === 'capturing'
           ? 'capturing'
@@ -420,6 +465,7 @@ export function reduceServerMessage(
           playerActive: false,
           currentTurnHadAudio: false,
           turnCompletedWhileSpeaking: false,
+          stoppedTurnSuppression: 'none',
           phase: nextPhase,
           turns: markActiveAssistantInterrupted(state.turns),
         },
@@ -496,6 +542,7 @@ export function reduceServerMessage(
             phase: nextPhase,
             hasCapturedAudioInTurn: false,
             currentTurnHadAudio: false,
+            stoppedTurnSuppression: 'none',
             userHasFloor: false,
             errorMessage: msg.message,
           },

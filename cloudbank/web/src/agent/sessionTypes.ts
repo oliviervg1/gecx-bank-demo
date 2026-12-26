@@ -14,6 +14,8 @@ export const RESUME_BACKOFF_DELAYS_MS = [250, 500, 1000] as const
 
 export type InputMode = 'ptt' | 'continuous'
 
+export type StoppedTurnSuppression = 'none' | 'suppressing' | 'awaitingTurnComplete'
+
 export type SessionPhase =
   | 'disconnected'
   | 'connecting'
@@ -53,6 +55,7 @@ export const NO_SESSION = {
   resumeAttempts: 0,
   playerActive: false,
   turnCompletedWhileSpeaking: false,
+  stoppedTurnSuppression: 'none' as StoppedTurnSuppression,
   pendingGoAwaySessionId: null,
   pendingPostConnect: null,
   userHasFloor: false,
@@ -106,6 +109,7 @@ export interface SessionMachineState {
   seenUiSeqKey: { sessionId: string; maxSeq: number }
   playerActive: boolean
   turnCompletedWhileSpeaking: boolean
+  stoppedTurnSuppression: StoppedTurnSuppression
   pendingGoAwaySessionId: string | null
   pendingPostConnect: PendingPostConnectAction
   userHasFloor: boolean
@@ -152,6 +156,7 @@ export type SessionEvent =
   | { type: 'MIC_CAPTURE_ACTIVE' }
   | { type: 'MIC_DEVICE_ENDED' }
   | { type: 'STOP_MIC_ONLY' }
+  | { type: 'STOP_AGENT_SPEAKING' }
   | { type: 'MIC_DENIED'; message?: string }
   | { type: 'CLIENT_TEXT_SUBMIT'; text: string }
   | { type: 'LOCATION_REQUEST_STARTED' }
