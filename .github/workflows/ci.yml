@@ -177,6 +177,9 @@ jobs:
       - name: Install (locked)
         run: npm ci
 
+      - name: Verify local Firebase CLI
+        run: ./node_modules/.bin/firebase --version
+
       - name: Typecheck
         run: npm run typecheck
 
