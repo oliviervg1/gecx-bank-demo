@@ -1,16 +1,29 @@
-# Cloud Run Direct IAP Deployment & GCIP Operator Guide
+# Cloud Run Direct IAP Deployment and GCIP Operator Guide
 
-This runbook covers hosting the compiled React workbench (`cloudbank/web/dist`) and FastAPI proxy (`cloudbank/proxy`) from a single HTTPS origin on Google Cloud Run behind [Direct Identity-Aware Proxy (IAP)](https://docs.cloud.google.com/run/docs/securing/identity-aware-proxy-cloud-run) without a Global External Application Load Balancer.
+This operator guide explains how to host Cloudbank as a single HTTPS web application on Google Cloud Run behind [Direct Identity-Aware Proxy (IAP)](https://docs.cloud.google.com/run/docs/securing/identity-aware-proxy-cloud-run), without deploying a separate Global External Application Load Balancer.
 
-`cloudbank/Dockerfile` builds both runtimes into one non-root container (`PROXY_STATIC_DIR=/app/web/dist`, listening on Cloud Run's injected `PORT` when `K_SERVICE` is set) so HTML, `AudioWorklet` modules, `/api/auth/ping`, WebSockets (`wss://<host>/ws/agent`), and Direct IAP cookies stay strictly same-origin. Both `cloudbank/.dockerignore` and `cloudbank/.gcloudignore` exclude `gecx-config.json`, `.env*`, `*.gcip-state.json`, `/auth_ui/`, `/web/e2e/`, `/web/src/__tests__/`, test configs, `.venv`, and `node_modules` from build contexts and Cloud Build staging uploads.
+## How Single-Origin Hosting Works (and Choosing Mode A vs. Mode B)
 
-For trust boundaries, JWT verification rules, and location-privacy invariants, see [SECURITY.md](../../SECURITY.md). For local development, `make check`, CXAS bundle deployment (`./push.sh`), and CI, see the [Developer Workflow & CI/CD Guide](developer_workflow_and_cicd_guide.md). For Google Cloud platform details, see [Cloud Run Direct IAP](https://docs.cloud.google.com/run/docs/securing/identity-aware-proxy-cloud-run), [IAP External Identities](https://docs.cloud.google.com/iap/docs/external-identities), [authenticating external users](https://docs.cloud.google.com/iap/docs/authenticate-users-external-identities), and [Identity Platform multi-tenancy](https://docs.cloud.google.com/identity-platform/docs/multi-tenancy).
+`cloudbank/Dockerfile` builds both the React workbench (`cloudbank/web/dist`) and the FastAPI bridge proxy (`cloudbank/proxy`) into one non-root container (`PROXY_STATIC_DIR=/app/web/dist`, listening on Cloud Run's injected `PORT` when `K_SERVICE` is set). Putting both runtimes behind one HTTPS origin keeps IAP cookies, `AudioWorklet` scripts, `/api/auth/ping`, Static Maps URL requests, and live WebSockets (`wss://<host>/ws/agent`) strictly same-origin. Both `cloudbank/.dockerignore` and `cloudbank/.gcloudignore` keep local secrets, test suites, `gecx-config.json`, `*.gcip-state.json`, and `/auth_ui/` out of container builds and Cloud Build staging uploads.
+
+Choose the authentication mode that matches your organization's access policy:
+
+| Mode | Best For | How It Works |
+| :--- | :--- | :--- |
+| **Mode A: Cloud IAM (`--iap-auth-mode iam`, default)** | Internal teammates or external Google accounts that your organization allows you to add to Cloud IAM. | Reviewers sign in with Google and IAP enforces Cloud IAM `roles/iap.httpsResourceAccessor`. Simplest setup with no extra Firebase site. |
+| **Mode B: Identity Platform External Identities (`--iap-auth-mode gcip`)** | External reviewers when organization policies (such as Domain Restricted Sharing) forbid adding external principals to Cloud IAM. | Reviewers authenticate through a dedicated [Identity Platform multi-tenant](https://docs.cloud.google.com/identity-platform/docs/multi-tenancy) pool using the standalone public sign-in page (`cloudbank/auth_ui`) on a separate Firebase Hosting site. |
+
+For full trust boundaries, JWT verification details, and location-privacy rules, see [SECURITY.md](../../SECURITY.md). For local workstation setup, `make check`, and `./push.sh`, see the [Developer Workflow & CI/CD Guide](developer_workflow_and_cicd_guide.md). Official Google Cloud references: [Cloud Run Direct IAP](https://docs.cloud.google.com/run/docs/securing/identity-aware-proxy-cloud-run), [IAP External Identities](https://docs.cloud.google.com/iap/docs/external-identities), [Authenticating External Users](https://docs.cloud.google.com/iap/docs/authenticate-users-external-identities), and [Identity Platform Multi-Tenancy](https://docs.cloud.google.com/identity-platform/docs/multi-tenancy).
 
 ---
 
-## 1. Required Google Cloud APIs, Tooling & Service Accounts
+## 1. Prerequisites: APIs, Tooling, Service Accounts, and Secrets
 
-`cloudbank/scripts/deploy_cloud_run.py` deploys the Cloud Run service and targets the CXAS application (`CLOUDBANK_GCP_PROJECT_ID`) in the same Google Cloud project (`--project` or `gcp_project_id` in gitignored `cloudbank/gecx-config.json`). Enable these Google Cloud APIs before deploying:
+`cloudbank/scripts/deploy_cloud_run.py` deploys the Cloud Run service and targets the CX Agent Studio app (`CLOUDBANK_GCP_PROJECT_ID`) in the same Google Cloud project (`--project` or `gcp_project_id` in gitignored `cloudbank/gecx-config.json`).
+
+### Required Google Cloud APIs
+
+Enable these APIs in your Google Cloud project before deploying:
 
 1. Cloud Run Admin API (`run.googleapis.com`)
 2. Cloud Build API (`cloudbuild.googleapis.com`)
@@ -18,21 +31,22 @@ For trust boundaries, JWT verification rules, and location-privacy invariants, s
 4. Cloud Identity-Aware Proxy API (`iap.googleapis.com`)
 5. Service Usage API (`serviceusage.googleapis.com`)
 6. CX Agent Studio API (`ces.googleapis.com`)
-7. Google Maps MCP API (`mapstools.googleapis.com`, plus `gcloud beta services mcp enable mapstools.googleapis.com` when required in your project) for live Local Rewards places, routes, and weather
-8. Maps Static API (`static-maps-backend.googleapis.com`) when rendering live Google Static Maps on the Rewards screen
-9. Identity Toolkit API (`identitytoolkit.googleapis.com`, required for `--iap-auth-mode gcip`, with Identity Platform enabled in the project)
-10. Firebase Management API (`firebase.googleapis.com`) and Firebase Hosting API (`firebasehosting.googleapis.com`), required for `--iap-auth-mode gcip` to link Firebase and deploy the isolated secondary Hosting site (initialize Firebase Hosting once in Firebase Console under **Build -> Hosting -> Get started** before running `hosting:sites:create`, otherwise the API returns `404`)
-11. Secret Manager API (`secretmanager.googleapis.com`), required when passing `--maps-static-api-key-secret` / `--maps-static-signing-secret`, custom IAP OAuth credentials (`--iap-oauth-client-id` and `--iap-oauth-secret-name` in `iam` mode), or `--client-secret-name` to `manage_gcip_users.py configure-google-idp`
+7. Google Maps MCP API (`mapstools.googleapis.com`, plus `gcloud beta services mcp enable mapstools.googleapis.com` where required) for live Local Rewards places, routes, and weather
+8. Maps Static API (`static-maps-backend.googleapis.com`) when showing live Google Static Maps on the Rewards screen
+9. Identity Toolkit API (`identitytoolkit.googleapis.com`) with Identity Platform enabled in the project (Mode B `gcip` only)
+10. Firebase Management API (`firebase.googleapis.com`) and Firebase Hosting API (`firebasehosting.googleapis.com`) for the isolated secondary sign-in site (Mode B `gcip` only; initialize Firebase Hosting once in Firebase Console under **Build → Hosting → Get started** before running `hosting:sites:create`, otherwise the API returns `404`)
+11. Secret Manager API (`secretmanager.googleapis.com`), needed for Static Maps secrets, custom IAP OAuth secrets in `iam` mode, or `--client-secret-name` on `manage_gcip_users.py configure-google-idp`
 
-Authenticate Google Cloud CLI and ADC (`gcloud auth login` and `gcloud auth application-default login`), plus Firebase Hosting tooling (`npx --yes firebase-tools login`) when using `gcip` mode. For `gcip` mode, retrieve the project's browser-public Firebase Web API key from Identity Platform or Firebase project settings; the same key is passed to `cloudbank/auth_ui` and `--gcip-login-page-uri`.
+Sign in with Google Cloud CLI and ADC (`gcloud auth login` and `gcloud auth application-default login`). For Mode B (`gcip`), also install dependencies (`make install` at the repository root, or `(cd cloudbank/auth_ui && npm ci)`, because `deploy_gcip_iap.py` invokes local `auth_ui` build scripts), sign in to Firebase Hosting (`npx --yes firebase-tools login`), and copy the project's browser-public Firebase Web API key from Identity Platform or Firebase project settings (the same key configures `cloudbank/auth_ui` and `--gcip-login-page-uri`).
 
-### Service Accounts & Optional Static Maps Secrets
+### Service Accounts and Optional Static Maps Secrets
 
-- **Runtime service account (`--service-account`):** Create a dedicated least-privilege service account in `--project` (`deploy_cloud_run.py` refuses default Compute Engine `-compute@developer.gserviceaccount.com` and App Engine `@appspot.gserviceaccount.com` service accounts). Because `cloudbank/proxy` sends `x-goog-user-project`, the runtime service account needs both `roles/serviceusage.serviceUsageConsumer` and the CX Agent Studio session role on `--project`. Passing `--cxas-role` (such as `--cxas-role roles/ces.client`) binds both roles on `--project`; omitting `--cxas-role` leaves project IAM untouched so you grant both roles manually (and if you point `CLOUDBANK_GCP_PROJECT_ID` at a separate CXAS project, grant the CXAS session role in that project manually as well).
-- **Maps MCP service account (`maps_mcp_service_account`):** Reuse the dedicated least-privilege service account configured before pushing the CXAS bundle (`roles/mcp.toolUser` on `--project` and `roles/iam.serviceAccountTokenCreator` granted to `service-<PROJECT_NUMBER>@gcp-sa-ces.iam.gserviceaccount.com`).
-- **Optional production Static Maps secrets:** Provision a production API key restricted strictly to `static-maps-backend.googleapis.com` and exact HTTPS `.run.app` referrers (never adding `localhost`), store it in Secret Manager without a trailing newline, and pass `--maps-static-api-key-secret "<name>"` (plus optional `--maps-static-signing-secret "<name>"` for server-side HMAC-SHA1 signing). On a fresh service with no prior Maps secret bindings, omitting both flags uses the offline coordinate-free stop summary card. Because `deploy_cloud_run.py` applies `--update-secrets` to preserve unrelated secret bindings, omitting those flags on an already-configured service does **not** remove existing `PROXY_MAPS_STATIC_API_KEY` or `PROXY_MAPS_STATIC_SIGNING_SECRET` bindings; to disable Static Maps on an existing service without affecting unrelated secrets, remove only those two bindings explicitly:
+- **Cloud Run runtime service account (`--service-account`):** Create a dedicated least-privilege service account in `--project`. `deploy_cloud_run.py` deliberately refuses default Compute Engine (`-compute@developer.gserviceaccount.com`) and App Engine (`@appspot.gserviceaccount.com`) accounts because they carry overly broad permissions. Because `cloudbank/proxy` sends `x-goog-user-project`, this account needs both `roles/serviceusage.serviceUsageConsumer` and the CX Agent Studio session role on `--project`. Passing `--cxas-role` (such as `--cxas-role roles/ces.client`) grants both roles on `--project`; omitting `--cxas-role` leaves project IAM untouched so you can grant both manually. Because `deploy_cloud_run.py` deploys Cloud Run and configures `CLOUDBANK_GCP_PROJECT_ID` against a single resolved project (`--project` takes precedence over `gecx-config.json`), confirm that your `--app-id` and `--location` belong to that same project.
+- **Maps MCP service account (`maps_mcp_service_account`):** Reuse the dedicated account created before pushing the CXAS bundle: it holds `roles/mcp.toolUser` on `--project`, and `service-<PROJECT_NUMBER>@gcp-sa-ces.iam.gserviceaccount.com` holds `roles/iam.serviceAccountTokenCreator` **on that Maps MCP service account**.
+- **Optional Static Maps secrets:** Provision a production API key restricted strictly to `static-maps-backend.googleapis.com` and exact HTTPS `.run.app` referrers (never adding `localhost`), store it in Secret Manager with no trailing newline, and pass `--maps-static-api-key-secret "<name>"` (plus optional `--maps-static-signing-secret "<name>"` for server-side HMAC-SHA1 signing). On a fresh service with no prior Maps secret bindings, omitting both flags cleanly uses the coordinate-free stop summary card. Because `deploy_cloud_run.py` uses `--update-secrets` to preserve unrelated secret bindings on existing services, omitting those flags on an already-configured service will **not** remove existing Maps bindings; remove them explicitly if you want to turn Static Maps off:
   ```bash
   gcloud run services update "<service>" \
+    --project="<your-gcp-project-id>" \
     --region="<region>" \
     --remove-secrets=PROXY_MAPS_STATIC_API_KEY,PROXY_MAPS_STATIC_SIGNING_SECRET
   ```
@@ -41,9 +55,9 @@ Authenticate Google Cloud CLI and ADC (`gcloud auth login` and `gcloud auth appl
 
 ## 2. Mode A: Cloud IAM Direct IAP (`--iap-auth-mode iam`, Default)
 
-Use Cloud IAM mode when all reviewers can be granted `roles/iap.httpsResourceAccessor` in Cloud IAM. Always quote placeholder values in shell commands, and note that `deploy_cloud_run.py` calls additive `add-iam-policy-binding` (never removing prior IAM bindings on an existing service). Pick one option below; if switching an existing service from domain-wide access to member-only access, either deploy a fresh `--service` or remove preexisting domain bindings with `gcloud iap web remove-iam-policy-binding`, verify direct service-level bindings with `gcloud iap web get-iam-policy`, and review inherited project/folder/org IAP grants.
+Use Cloud IAM mode when all reviewers can be granted `roles/iap.httpsResourceAccessor` directly in Cloud IAM. Always quote placeholder values in shell commands. Note that `deploy_cloud_run.py` calls additive `add-iam-policy-binding` (it never deletes older bindings on an existing service). If you tighten an existing service from domain-wide access to member-only access, either deploy a fresh `--service` or remove preexisting domain bindings with `gcloud iap web remove-iam-policy-binding`, check direct bindings with `gcloud iap web get-iam-policy`, and audit inherited project, folder, and organization IAP grants.
 
-### Option A1: Organization Domain + Individual Members
+### Option A1: Organization Domain Plus Individual Members
 
 ```bash
 (cd cloudbank && uv run --locked python scripts/deploy_cloud_run.py \
@@ -55,9 +69,9 @@ Use Cloud IAM mode when all reviewers can be granted `roles/iap.httpsResourceAcc
   --yes)
 ```
 
-### Option A2: Member-Only Service (with Optional Custom OAuth Client)
+### Option A2: Member-Only Service (With Optional Custom OAuth Client)
 
-Use a fresh `--service` name (or clear preexisting domain IAM bindings first) and explicitly `unset IAP_DOMAINS` + `--iap-domains ""` because `deploy_cloud_run.py` merges `IAP_DOMAINS` from the environment with `--iap-members`:
+Use a fresh `--service` name (or clear preexisting domain bindings first) and explicitly run `unset IAP_DOMAINS` with `--iap-domains ""` because `deploy_cloud_run.py` merges `IAP_DOMAINS` from the environment with `--iap-members`:
 
 ```bash
 (unset IAP_DOMAINS && cd cloudbank && uv run --locked python scripts/deploy_cloud_run.py \
@@ -81,31 +95,32 @@ gcloud iap web get-iam-policy \
 
 ## 3. Mode B: Identity Platform External Identities (`--iap-auth-mode gcip`)
 
-Use Identity Platform mode when organization policies prevent external Cloud IAM bindings on `roles/iap.httpsResourceAccessor` and invited external reviewers authenticate through a dedicated Identity Platform tenant and an isolated Firebase Hosting sign-in site (`cloudbank/auth_ui`).
+Use Mode B when organization policies prevent adding external reviewers to Cloud IAM. Invited reviewers authenticate on your isolated Firebase Hosting sign-in site (`cloudbank/auth_ui`) against a dedicated Identity Platform tenant, and Cloudbank's proxy enforces your exact allowlist, denylist, and allowed sign-in providers.
 
-### Governance & Preflight Prerequisites
+### Governance and Preflight Checklist
 
-Complete these checks before writing real reviewer data or running either the sequential driver or manual steps:
+Before handling real reviewer email addresses or running either workflow below:
 
-- Obtain explicit approval to store real reviewer emails in Identity Platform and Cloud Run revision environment variables, record a concrete teardown expiry date, and restrict project and Cloud Run viewer roles (`roles/run.viewer`) because `PROXY_IAP_ALLOWED_EMAILS` and `PROXY_IAP_DENIED_EMAILS` appear in Cloud Run revision configuration.
-- Before opting in to `--route-all-traffic` or `--clear-revision-tags` on an existing Cloud Run service, inspect live traffic splits and revision tags (`gcloud run services describe "<service>" --project="<project>" --region="<region>" --format=json`) so you do not divert traffic or drop tagged routes unexpectedly.
-- Keep all private email files, backups, state directories, and deployment manifests outside this repository checkout with owner-only permissions (`0700` directory, `0600` files). Never pass real reviewer emails or OAuth secrets on command lines (`deploy_gcip_iap.py`, `manage_gcip_users.py`, and `deploy_cloud_run.py --iap-auth-mode gcip` refuse raw email and secret CLI flags). Delete state directories and backups securely once they are no longer needed for audit or rollback.
+- Obtain approval to store reviewer email addresses in Identity Platform and Cloud Run revision environment variables, record a concrete teardown date, and keep project and Cloud Run viewer roles (`roles/run.viewer`) restricted because `PROXY_IAP_ALLOWED_EMAILS` and `PROXY_IAP_DENIED_EMAILS` are visible on Cloud Run revisions.
+- Before passing `--route-all-traffic` or `--clear-revision-tags` on an existing Cloud Run service, inspect live traffic splits and revision tags (`gcloud run services describe "<service>" --project="<project>" --region="<region>" --format=json`) so you do not divert traffic or drop tagged routes unintentionally.
+- Store all private email files, backups, state directories, and manifests **outside this repository checkout** with owner-only permissions (`0700` directory, `0600` files). Never pass real reviewer emails or OAuth secrets on CLI flags (the GCIP scripts reject raw email and secret arguments). Delete state directories and backups securely once no longer needed for audit or rollback.
 
-### Option 1: Sequential Driver (`deploy_gcip_iap.py`)
+### Option 1 (Recommended): Sequential Driver (`deploy_gcip_iap.py`)
 
-[`cloudbank/scripts/deploy_gcip_iap.py`](../../cloudbank/scripts/deploy_gcip_iap.py) sequentially drives `manage_gcip_users.py`, `cloudbank/auth_ui`, and `deploy_cloud_run.py`, persisting owner-only `0600` deployment coordinates (`deployment.gcip-state.json`), pre-mutation project backups, and delta manifests (`*.gcip-state.json`) under an owner-only `0700` `--state-dir` outside this checkout.
+[`cloudbank/scripts/deploy_gcip_iap.py`](../../cloudbank/scripts/deploy_gcip_iap.py) drives `manage_gcip_users.py`, `cloudbank/auth_ui`, and `deploy_cloud_run.py` in sequence while keeping owner-only `0600` deployment records (`deployment.gcip-state.json`), pre-mutation backups, and delta manifests (`*.gcip-state.json`) under an owner-only `0700` `--state-dir` outside this checkout.
 
-1. Prepare an owner-only workspace outside this checkout and populate the `0600` email files in a private editor:
+1. **Create an owner-only working directory outside this repository checkout** (for example under `${HOME}/cloudbank-private`) and fill in the `0600` email files in a private editor with one reviewer email address per line:
    ```bash
-   WORK_DIR="$(umask 077 && mktemp -d /secure/dir/cloudbank-gcip-XXXXXX)" && [ -d "$WORK_DIR" ] && \
+   PRIVATE_PARENT="${HOME}/cloudbank-private"
+   mkdir -p -m 700 "${PRIVATE_PARENT}"
+   WORK_DIR="$(umask 077 && mktemp -d "${PRIVATE_PARENT}/cloudbank-gcip-XXXXXX")" && [ -d "$WORK_DIR" ] && \
      STATE_DIR="${WORK_DIR}/state" && INPUTS_DIR="${WORK_DIR}/inputs" && \
      mkdir -m 700 "${STATE_DIR}" "${INPUTS_DIR}" && \
      install -m 600 /dev/null "${INPUTS_DIR}/password-emails.txt" && \
      install -m 600 /dev/null "${INPUTS_DIR}/google-emails.txt"
    ```
 
-2. Deploy end-to-end (`deploy`):
-   `deploy` requires an empty owner-only `--state-dir` (use `add-users`, `revoke-users`, or `teardown` on an already-deployed directory). If an earlier `deploy` failed mid-flight, keep the original backups and manifest and follow the partial-failure recovery checklist in Section 4 rather than restarting from a fresh directory against an active target. For password-only deployments, pass `--providers "password"` and omit `--oauth-client-id`, `--oauth-secret-name`, and `--google-emails-file`. When `google.com` is enabled, omit `--yes` on the initial interactive run so the driver pauses for you to register `https://<isolated-hosting-site-id>.web.app/__/auth/handler` on your OAuth 2.0 Web client. Pass `--adopt-existing-site` when reusing an existing secondary Hosting site and `--tenant-id "<id>"` when adopting an existing tenant (adopted resources are retained on teardown):
+2. **Deploy end to end (`deploy`):** `deploy` requires an empty `0700` `--state-dir` (use `add-users`, `revoke-users`, or `teardown` on an existing deployment directory). If an earlier `deploy` failed partway, preserve the original backups and manifest and follow the partial-failure recovery checklist in Section 4 instead of starting fresh against a half-configured target. For password-only deployments, pass `--providers "password"` and omit `--oauth-client-id`, `--oauth-secret-name`, and `--google-emails-file`. When enabling `google.com`, omit `--yes` on the initial interactive run so the driver pauses for you to register `https://<isolated-hosting-site-id>.web.app/__/auth/handler` on your OAuth 2.0 Web client. Pass `--adopt-existing-site` when reusing an existing secondary Hosting site and `--tenant-id "<id>"` when adopting an existing tenant (adopted resources are kept on teardown):
    ```bash
    (cd cloudbank && uv run --locked python scripts/deploy_gcip_iap.py deploy \
      --state-dir "${STATE_DIR}" \
@@ -126,63 +141,72 @@ Complete these checks before writing real reviewer data or running either the se
      --maps-static-signing-secret "<maps-signing-secret>")
    ```
 
-3. Add or revoke reviewers (`add-users`, `revoke-users`):
-   Always use `revoke-users` on driver-managed deployments so `${STATE_DIR}/deployment.gcip-state.json` stays aligned with the live Cloud Run allowlist and denylist. Pass `--route-all-traffic` (and `--clear-revision-tags` when tags exist) explicitly if the Cloud Run service has pinned traffic splits:
+3. **Add or revoke reviewers (`add-users`, `revoke-users`):** Always use `revoke-users` on driver-managed deployments so `${STATE_DIR}/deployment.gcip-state.json` stays aligned with Cloud Run's live allowlist and denylist. Pass `--route-all-traffic` (and `--clear-revision-tags` if revision tags exist) explicitly when traffic is pinned. Note that if revoking would remove the last positive allowlist grant, `revoke-users` refuses to deploy an empty allowlist and directs you to run `teardown` instead.
+
+   To add reviewers, first create a new `0600` file `${INPUTS_DIR}/new-password-emails.txt` outside this checkout (one email per line in a private editor), then run:
    ```bash
-   install -m 600 /dev/null "${INPUTS_DIR}/new-password-emails.txt"
-   # Populate with one new reviewer email per line before running add-users
    (cd cloudbank && uv run --locked python scripts/deploy_gcip_iap.py add-users \
      --state-dir "${STATE_DIR}" \
      --password-emails-file "${INPUTS_DIR}/new-password-emails.txt")
+   ```
 
-   install -m 600 /dev/null "${INPUTS_DIR}/revoke-emails.txt"
-   # Populate with one revoked email per line before running revoke-users
+   To revoke reviewers, first create a new `0600` file `${INPUTS_DIR}/revoke-emails.txt` outside this checkout (one revoked email per line in a private editor), then run:
+   ```bash
    (cd cloudbank && uv run --locked python scripts/deploy_gcip_iap.py revoke-users \
      --state-dir "${STATE_DIR}" \
      --emails-file "${INPUTS_DIR}/revoke-emails.txt" \
      --disable-accounts)
    ```
 
-4. Teardown, IAM rollback, and hosting-only release (`teardown`, `release-hosting`):
-   Use `--delete-service` strictly for a script-created dedicated GCIP Cloud Run service, or `--restore-iam-member` to roll back a preexisting service to Cloud IAM mode using an unconditional principal verified against `${STATE_DIR}/iap-iam-backup.gcip-state.json`. When `google.com` was enabled on a script-created Hosting site, `teardown` retains the site until you remove `https://<isolated-hosting-site-id>.web.app/__/auth/handler` from your OAuth Web client and run `release-hosting` (which verifies both `<site>.web.app` and `<site>.firebaseapp.com` are absent from live `authorizedDomains` without touching Cloud Run, IAP, or tenants):
+4. **Tear down, roll back to IAM, and release Hosting (`teardown`, `release-hosting`):** Pick **one** teardown mode matching how the Cloud Run service was created. Note that `teardown` deletes all users and the tenant when script-created, and deletes an eligible script-created Hosting site directly; when `google.com` was enabled on a script-created Hosting site, `teardown` retains the site until you remove `https://<isolated-hosting-site-id>.web.app/__/auth/handler` from your OAuth Web client and run `release-hosting` separately (which verifies both `<site>.web.app` and `<site>.firebaseapp.com` are gone from live `authorizedDomains` without touching Cloud Run, IAP, or tenants).
+
+   **Teardown Option A** (only for a dedicated script-created Cloud Run service):
    ```bash
-   # Option A: Delete a script-created Cloud Run service and clean up tenant/domains
    (cd cloudbank && uv run --locked python scripts/deploy_gcip_iap.py teardown \
      --state-dir "${STATE_DIR}" \
      --delete-service)
+   ```
 
-   # Option B: Roll back a preexisting Cloud Run service to Cloud IAM mode
+   **Teardown Option B** (roll back a preexisting Cloud Run service to Cloud IAM mode using an unconditional principal verified against `${STATE_DIR}/iap-iam-backup.gcip-state.json`):
+   ```bash
    (cd cloudbank && uv run --locked python scripts/deploy_gcip_iap.py teardown \
      --state-dir "${STATE_DIR}" \
      --restore-iam-member "user:<existing-unconditional-principal>")
+   ```
 
-   # Final hosting-only release (after removing the OAuth redirect URI)
+   **Final Hosting-only release** (run **only** after `teardown` retained a script-created Hosting site and you have removed the Google Sign-In OAuth redirect URI from your OAuth Web client):
+   ```bash
    (cd cloudbank && uv run --locked python scripts/deploy_gcip_iap.py release-hosting \
      --state-dir "${STATE_DIR}" \
      --confirm-oauth-redirect-removed)
    ```
 
-### Option 2: Manual Step-by-Step Reference (`manage_gcip_users.py` & `deploy_cloud_run.py`)
+### Option 2: Manual Existing-Service Cutover Reference (`manage_gcip_users.py` and `deploy_cloud_run.py`)
 
-Set shared shell variables once so every preflight, cutover, and rollback step targets the exact same resource, keeping one owner-only `STATE_DIR` outside this checkout across retries and rollback:
+This manual path assumes you are cutting over an **already existing** Cloud Run service (Step 0 saves backups of the existing service and IAP policy). If you are creating a brand-new dedicated GCIP Cloud Run service, use Option 1 (`deploy_gcip_iap.py`) instead.
+
+Export shared shell variables once so every preflight, cutover, and rollback command targets the exact same resources and keeps one owner-only `STATE_DIR` outside this checkout:
 
 ```bash
 PROJECT="<your-gcp-project-id>"
+LOCATION="eu"
+APP_ID="<your-deployed-app-uuid>"
 REGION="europe-west1"
 SERVICE="cloudbank"
 SA_EMAIL="cloudbank-proxy@${PROJECT}.iam.gserviceaccount.com"
 ISOLATED_SITE="<isolated-hosting-site-id>"   # Must differ from $PROJECT
 
+PRIVATE_PARENT="${HOME}/cloudbank-private"
+mkdir -p -m 700 "${PRIVATE_PARENT}"
 PROJECT_NUMBER="$(gcloud projects describe "$PROJECT" --format='value(projectNumber)' --quiet)" && \
   [[ "$PROJECT_NUMBER" =~ ^[0-9]+$ ]] && \
-  STATE_DIR="$(umask 077 && mktemp -d /secure/dir/cloudbank-gcip-XXXXXX)" && \
+  STATE_DIR="$(umask 077 && mktemp -d "${PRIVATE_PARENT}/cloudbank-gcip-XXXXXX")" && \
   [ -d "$STATE_DIR" ] && \
   CLOUD_RUN_HOST="${SERVICE}-${PROJECT_NUMBER}.${REGION}.run.app" && \
-  export PROJECT PROJECT_NUMBER REGION SERVICE SA_EMAIL ISOLATED_SITE CLOUD_RUN_HOST STATE_DIR
+  export PROJECT LOCATION APP_ID PROJECT_NUMBER REGION SERVICE SA_EMAIL ISOLATED_SITE CLOUD_RUN_HOST STATE_DIR
 ```
 
-0. **Go/No-Go preflight & non-clobbering `0600` backups:**
-   Verify effective org ingress policy allows Direct IAP, inspect live `roles/run.invoker` bindings, and write non-clobbering JSON backups. Abort if `constraints/run.allowedIngress` blocks Direct IAP, any export fails, or `run-iam-backup.json` contains `allUsers` or `allAuthenticatedUsers` on `roles/run.invoker`:
+0. **Preflight checks and non-clobbering `0600` backups:** Confirm effective org ingress policy permits Direct IAP, inspect live `roles/run.invoker` bindings, and save pre-cutover JSON backups. Stop if `constraints/run.allowedIngress` blocks Direct IAP, any backup fails, or `run-iam-backup.json` grants `roles/run.invoker` to `allUsers` or `allAuthenticatedUsers`:
    ```bash
    (
      set -euo pipefail
@@ -221,14 +245,13 @@ PROJECT_NUMBER="$(gcloud projects describe "$PROJECT" --format='value(projectNum
    )
    ```
 
-1. **Reserve and verify the isolated secondary Firebase Hosting site first** (distinct from `$PROJECT`) before authorizing its hostname or OAuth redirect URI:
+1. **Reserve the isolated secondary Firebase Hosting site first** (distinct from `$PROJECT`) so you own the hostname before authorizing it in Identity Platform or OAuth:
    ```bash
    npx --yes firebase-tools hosting:sites:list --project "$PROJECT"
    npx --yes firebase-tools hosting:sites:create "$ISOLATED_SITE" --project "$PROJECT"
    ```
 
-2. **Create and harden the tenant (`ensure-tenant`):**
-   Snapshots project config, checks `allowDuplicateEmails: false`, enables multi-tenancy, journals only newly added `authorizedDomains` into `--manifest-file` (`${ISOLATED_SITE}.web.app`, `${CLOUD_RUN_HOST}`, `iap.googleapis.com`), and disables self-signup, self-deletion, email-link sign-in, and anonymous users. Script-generated backups written by `manage_gcip_users.py` (`gcip-config-backup.gcip-state.json` and optional `--backup-file` on `set-iap-gcip` / `clear-iap-gcip`) always record `_backup_resource_name` bound to the target resource and fail closed on name-only backups lacking `_backup_resource_name` (distinct from raw `gcloud` JSON exports such as `iap-iam-backup.gcip-state.json`, `run-service-backup.json`, `run-iam-backup.json`, and `iap-settings-backup.json`). Serialize project-level `authorizedDomains` updates across operators because Identity Platform `projects.updateConfig` has no optimistic concurrency check:
+2. **Create and harden the Identity Platform tenant (`ensure-tenant`):** Snapshots project config, verifies `allowDuplicateEmails: false`, enables multi-tenancy, journals only newly added `authorizedDomains` into `--manifest-file` (`${ISOLATED_SITE}.web.app`, `${CLOUD_RUN_HOST}`, `iap.googleapis.com`), and disables self-signup, self-deletion, email-link sign-in, and anonymous users. Note that backups written by `manage_gcip_users.py` record `_backup_resource_name` bound to the target resource and fail closed if reused without it (unlike raw `gcloud` JSON exports). Serialize project-level `authorizedDomains` updates across concurrent operators because `projects.updateConfig` has no optimistic concurrency check:
    ```bash
    (cd cloudbank && uv run --locked python scripts/manage_gcip_users.py ensure-tenant \
      --project "$PROJECT" \
@@ -238,7 +261,7 @@ PROJECT_NUMBER="$(gcloud projects describe "$PROJECT" --format='value(projectNum
    export TENANT_ID="<tenant-id-from-ensure-tenant-output>"
    ```
 
-3. **Choose providers (`password,google.com` or password-only)** and keep the same selection across Identity Platform, `cloudbank/auth_ui`, and `deploy_cloud_run.py`:
+3. **Choose sign-in providers (`password,google.com` or `password`)** and keep the exact same list across Identity Platform, `cloudbank/auth_ui`, and `deploy_cloud_run.py`:
    - For Email/Password plus Google Sign-In, set `export PROVIDERS="password,google.com"`, run `configure-google-idp`, and register `https://${ISOLATED_SITE}.web.app/__/auth/handler` on your OAuth 2.0 Web client:
      ```bash
      export PROVIDERS="password,google.com"
@@ -251,8 +274,13 @@ PROJECT_NUMBER="$(gcloud projects describe "$PROJECT" --format='value(projectNum
      ```
    - For password-only deployments, skip `configure-google-idp` and set `export PROVIDERS="password"`.
 
-4. **Pre-provision invited accounts and build `allowed-emails.txt` (`0600`):**
-   `provision-user` sends an Identity Platform `PASSWORD_RESET` email (`returnOobLink: false`) so choosing a password proves mailbox ownership (`email_verified: true`). `provision-google-user` (when `google.com` is enabled) pre-provisions unverified records for trusted Google accounts under `allowDuplicateEmails: false`; if a managed Google domain does not auto-link under `disabledUserSignup: true`, run `send-reset` for that user without relaxing `disabledUserSignup`:
+4. **Create `0600` email files, pre-provision invited accounts, and assemble `allowed-emails.txt`:** First create `${STATE_DIR}/external-reviewers.txt` (and `${STATE_DIR}/google-testers.txt` if `google.com` is enabled) with `0600` permissions and add one reviewer email address per line in a private editor:
+   ```bash
+   install -m 600 /dev/null "${STATE_DIR}/external-reviewers.txt"
+   # If PROVIDERS includes google.com, also create and populate google-testers.txt:
+   install -m 600 /dev/null "${STATE_DIR}/google-testers.txt"
+   ```
+   Then run `provision-user` (which sends an Identity Platform `PASSWORD_RESET` email with `returnOobLink: false` so choosing a password proves mailbox ownership and sets `email_verified: true`) and optional `provision-google-user` (pre-provisioning unverified records for trusted Google accounts under `allowDuplicateEmails: false`; if a managed Google domain does not auto-link under `disabledUserSignup: true`, run `send-reset` for that user rather than relaxing `disabledUserSignup`):
    ```bash
    (cd cloudbank && uv run --locked python scripts/manage_gcip_users.py provision-user \
      --project "$PROJECT" \
@@ -301,7 +329,7 @@ PROJECT_NUMBER="$(gcloud projects describe "$PROJECT" --format='value(projectNum
    )
    ```
 
-5. **Build and deploy `cloudbank/auth_ui` to the isolated secondary Hosting site** (see [`cloudbank/auth_ui/README.md`](../../cloudbank/auth_ui/README.md)):
+5. **Build and deploy `cloudbank/auth_ui` to the secondary Hosting site** (see [`cloudbank/auth_ui/README.md`](../../cloudbank/auth_ui/README.md)):
    ```bash
    export VITE_AUTH_API_KEY="<firebase-public-web-api-key>"
    export VITE_AUTH_DOMAIN="${ISOLATED_SITE}.web.app"
@@ -315,12 +343,13 @@ PROJECT_NUMBER="$(gcloud projects describe "$PROJECT" --format='value(projectNum
      npx --yes firebase-tools deploy --only "hosting:${ISOLATED_SITE}")
    ```
 
-6. **Deploy Cloud Run and enable scoped IAP `gcipSettings`:**
-   Expect a brief denial window during forward cutover while the new `gcip` revision serves before `set-iap-gcip` updates IAP. Every redeploy replaces the container's complete environment-variable policy, so unset inherited IAP environment variables (including `IAP_ALLOWED_DOMAINS`, which is OR-ed with `--iap-allowed-emails-file`), pin `--gcip-project-id "$PROJECT"`, and pass the full allowlist, provider list, and any active `--iap-denied-emails-file` (plus `--iap-allowed-domains` only if you deliberately want whole-domain grants) on every update. Share only the canonical URL `https://${CLOUD_RUN_HOST}` with reviewers (never Cloud Run's legacy hash alias):
+6. **Deploy Cloud Run and enable scoped IAP `gcipSettings`:** Expect a brief access denial window while the new `gcip` Cloud Run revision serves before `set-iap-gcip` switches IAP over. Because each redeploy replaces the container's complete environment-variable policy, unset inherited IAP shell variables (including `IAP_ALLOWED_DOMAINS`, which is OR-ed with `--iap-allowed-emails-file`), pin `--project`, `--location`, `--app-id`, and `--gcip-project-id` explicitly, and supply the full allowlist, provider list, and any active `--iap-denied-emails-file` on every update. Share only the canonical URL `https://${CLOUD_RUN_HOST}` with reviewers (never Cloud Run's legacy hash alias):
    ```bash
    (unset IAP_MEMBERS IAP_DOMAINS IAP_ALLOWED_DOMAINS IAP_ALLOWED_EMAILS_FILE IAP_DENIED_EMAILS_FILE && \
      cd cloudbank && uv run --locked python scripts/deploy_cloud_run.py \
      --project "$PROJECT" \
+     --location "$LOCATION" \
+     --app-id "$APP_ID" \
      --region "$REGION" \
      --service "$SERVICE" \
      --service-account "$SA_EMAIL" \
@@ -335,27 +364,32 @@ PROJECT_NUMBER="$(gcloud projects describe "$PROJECT" --format='value(projectNum
      --yes)
    ```
 
-### What `deploy_cloud_run.py` Enforces Across Both Modes
+### What `deploy_cloud_run.py` Enforces in Both Modes
 
-- Validates non-placeholder project/app IDs, explicit non-default `--service-account`, absence of `PROXY_AUTH_TOKEN`, and strict separation between `iam` and `gcip` flags (refusing raw email CLI flags and enforcing `0600`/`0400` regular non-symlink files outside `cloudbank/`).
-- Checks `gcloud run services get-iam-policy` before cutover and aborts if `allUsers` or `allAuthenticatedUsers` appears on `roles/run.invoker`.
-- Builds via Cloud Build into Artifact Registry, deploys with `--no-allow-unauthenticated`, `--iap`, `--session-affinity`, `--max-instances=1`, `--concurrency=80`, `--timeout=3600`, and `PROXY_MAX_SESSION_SECONDS=3300` via a `0600` `--env-vars-file` YAML, and verifies 100% traffic on `.status.latestReadyRevisionName` (zero stale revision tags) before mutating IAP settings.
-- In `gcip` mode, invokes `manage_gcip_users.py set-iap-gcip` with a scoped `updateMask` `PATCH` and verifies unrelated IAP fields (`oauthSettings`, `corsSettings`, `reauthSettings`, `applicationSettings`) stay intact.
-- In `iam` mode, reads live IAP settings first and refuses to roll out an `iam` revision while `gcipSettings` is still active on IAP.
+- Checks non-placeholder project and app IDs, an explicit non-default `--service-account`, absence of `PROXY_AUTH_TOKEN`, and strict isolation between `iam` and `gcip` flags (refusing raw email CLI arguments and enforcing `0600`/`0400` regular non-symlink files outside `cloudbank/`).
+- Audits `gcloud run services get-iam-policy` before rollout and aborts if `allUsers` or `allAuthenticatedUsers` holds `roles/run.invoker`.
+- Builds via Cloud Build into Artifact Registry, deploys with `--no-allow-unauthenticated`, `--iap`, `--session-affinity`, `--max-instances=1`, `--concurrency=80`, `--timeout=3600`, and `PROXY_MAX_SESSION_SECONDS=3300` via a `0600` `--env-vars-file` YAML, and verifies 100% traffic sits on `.status.latestReadyRevisionName` (with zero stale revision tags) before touching IAP settings.
+- In `gcip` mode, invokes `manage_gcip_users.py set-iap-gcip` via a scoped `updateMask` `PATCH` and verifies unrelated IAP fields (`oauthSettings`, `corsSettings`, `reauthSettings`, `applicationSettings`) remain untouched.
+- In `iam` mode, reads live IAP settings first and refuses to roll out an `iam` revision while `gcipSettings` is still enabled on IAP.
 
 ---
 
-## 4. Revocation, Rollback & Teardown (`gcip` Mode)
+## 4. Manual Revocation, Rollback, and Teardown (`gcip` Mode)
 
-### Revoking an Individual Reviewer
+> [!IMPORTANT]
+> **Manual deployments only:** The revocation and rollback commands in this section are for **manual** Mode B deployments (or partial-failure recovery before `deployment.gcip-state.json` exists). If you deployed with `deploy_gcip_iap.py` (Section 3, Option 1), always use `deploy_gcip_iap.py revoke-users` and `deploy_gcip_iap.py teardown` instead so `${STATE_DIR}/deployment.gcip-state.json` stays synchronized with Cloud Run.
 
-See [SECURITY.md](../../SECURITY.md) §1 for full three-layer revocation semantics. Because `PROXY_IAP_ALLOWED_EMAILS` and `PROXY_IAP_ALLOWED_DOMAINS` use OR semantics, remove all matching grants or add the exact email to `--iap-denied-emails-file` (`PROXY_IAP_DENIED_EMAILS` takes precedence) and verify 100% traffic on the updated revision. Run `manage_gcip_users.py disable-user` to block new sign-ins immediately and fail token refresh once the current ID token expires (up to roughly one hour), and drain or delete the previous Cloud Run revision to cut off an already-open `/ws/agent` socket immediately.
+### Revoking an Individual Reviewer (Manual Deployments)
 
-### Rolling Back to `iam` Mode & Tearing Down in Required Order
+See [SECURITY.md](../../SECURITY.md) §1 for complete revocation details. Because `PROXY_IAP_ALLOWED_EMAILS` and `PROXY_IAP_ALLOWED_DOMAINS` use OR logic, remove every matching grant or add the exact email to `--iap-denied-emails-file` (`PROXY_IAP_DENIED_EMAILS` always wins) and confirm 100% traffic serves from the new revision. Run `manage_gcip_users.py disable-user` to block new sign-ins and token refreshes immediately (already-issued ID tokens may remain valid until natural expiry, up to roughly one hour), and drain or delete the prior Cloud Run revision if you need to terminate an already-open `/ws/agent` socket immediately.
 
-Expect a brief access denial window between clearing IAP `gcipSettings` (step 1) and completing the `iam` Cloud Run rollout (step 2). Run all steps against the same `$PROJECT`, `$PROJECT_NUMBER`, `$REGION`, `$SERVICE`, `$SA_EMAIL`, `$TENANT_ID`, `$ISOLATED_SITE`, and `$STATE_DIR`:
+### Rolling Back to `iam` Mode and Tearing Down in Safe Order
 
-1. Clear IAP `gcipSettings` and restore the backed-up service-scoped Cloud IAM IAP policy (if the backup's concurrency tag is stale, re-read live policy with `gcloud iap web get-iam-policy` and update cleanly):
+Why does teardown order matter so much? Clearing IAP `gcipSettings` before redeploying Cloud Run in `iam` mode prevents a mode mismatch, and removing `authorizedDomains` and OAuth redirect URIs **before** deleting a newly created Firebase Hosting site prevents a subdomain-takeover window where someone else could reclaim `<site>.web.app` while your project still trusts it.
+
+Expect a brief access denial window between Step 1 and Step 2. Keep the exact same `$PROJECT`, `$LOCATION`, `$APP_ID`, `$PROJECT_NUMBER`, `$REGION`, `$SERVICE`, `$SA_EMAIL`, `$TENANT_ID`, `$ISOLATED_SITE`, and `$STATE_DIR`:
+
+1. **Clear IAP `gcipSettings` and restore the backed-up Cloud IAM IAP policy** (if the backup's concurrency `etag` is stale, fetch the live policy with `gcloud iap web get-iam-policy` and update cleanly):
    ```bash
    (cd cloudbank && uv run --locked python scripts/manage_gcip_users.py clear-iap-gcip \
      --project "$PROJECT" \
@@ -368,10 +402,12 @@ Expect a brief access denial window between clearing IAP `gcipSettings` (step 1)
      --project="$PROJECT" --resource-type=cloud-run --region="$REGION" --service="$SERVICE" --quiet
    ```
 
-2. Redeploy the same Cloud Run service in `iam` mode without widening its original grants. Inspect `${STATE_DIR}/iap-iam-backup.gcip-state.json` and pass **only** an already-authorized unconditional principal (`user:...` or `group:...` with no IAM condition). Explicitly `unset IAP_DOMAINS` and pass `--iap-domains ""` so an inherited shell variable cannot add a broad domain grant. If the backup contains only conditional bindings and no unconditional principal, restore the prior IAM revision and traffic via a reviewed Cloud Run rollback instead:
+2. **Redeploy Cloud Run in `iam` mode without widening its original grants:** Inspect `${STATE_DIR}/iap-iam-backup.gcip-state.json` and pass **only** an already-authorized unconditional principal (`user:...` or `group:...` with no IAM condition). Run `unset IAP_DOMAINS` with `--iap-domains ""` so an inherited shell variable cannot widen access, and pin `--location` and `--app-id` explicitly. If the backup contains only conditional bindings and no unconditional principal, restore the prior IAM revision and traffic via a reviewed Cloud Run rollback instead:
    ```bash
    (unset IAP_DOMAINS && cd cloudbank && uv run --locked python scripts/deploy_cloud_run.py \
      --project "$PROJECT" \
+     --location "$LOCATION" \
+     --app-id "$APP_ID" \
      --region "$REGION" \
      --service "$SERVICE" \
      --service-account "$SA_EMAIL" \
@@ -381,12 +417,12 @@ Expect a brief access denial window between clearing IAP `gcipSettings` (step 1)
      --route-all-traffic \
      --yes)
 
-   # Verify restored IAM bindings and confirm live IAM access before destructive teardown
+   # Confirm restored IAM bindings and live IAM sign-in before deleting GCIP resources
    gcloud iap web get-iam-policy \
      --project="$PROJECT" --resource-type=cloud-run --region="$REGION" --service="$SERVICE" --format=json --quiet
    ```
 
-3. Delete tenant users and delete the dedicated Identity Platform tenant (only if owned by this deployment):
+3. **Delete tenant users and the dedicated tenant** (only when owned by this deployment):
    ```bash
    (cd cloudbank && uv run --locked python scripts/manage_gcip_users.py list-users \
      --project "$PROJECT" --tenant-id "$TENANT_ID")
@@ -401,33 +437,33 @@ Expect a brief access denial window between clearing IAP `gcipSettings` (step 1)
      --yes)
    ```
 
-4. Remove deployment-added `authorizedDomains` and OAuth redirect URIs, then verify both removals (never disable project-wide `allowTenants` or remove preexisting domains):
+4. **Remove deployment-added `authorizedDomains` and OAuth redirect URIs, then verify both removals** (never disable project-wide `allowTenants` or delete preexisting domains):
    ```bash
    (cd cloudbank && uv run --locked python scripts/manage_gcip_users.py remove-authorized-domains \
      --project "$PROJECT" \
      --manifest-file "${STATE_DIR}/gcip-manifest.gcip-state.json" \
      --yes)
    ```
-   If Google Sign-In was enabled, remove `https://${ISOLATED_SITE}.web.app/__/auth/handler` from your OAuth 2.0 Web client in Google Cloud Console. Verify that neither `${ISOLATED_SITE}.web.app` nor `${ISOLATED_SITE}.firebaseapp.com` appears in live Identity Platform `authorizedDomains` and that the redirect URI no longer appears on any OAuth client before proceeding.
+   If Google Sign-In was enabled, delete `https://${ISOLATED_SITE}.web.app/__/auth/handler` from your OAuth 2.0 Web client in Google Cloud Console. Verify neither `${ISOLATED_SITE}.web.app` nor `${ISOLATED_SITE}.firebaseapp.com` appears in live `authorizedDomains` and that the redirect URI is gone from every OAuth client before moving to Step 5.
 
-5. Delete a newly created isolated Firebase Hosting site **only after** step 4 is verified complete. Retain any adopted Hosting site (`--adopt-existing-site`). If a preexisting dependency requires keeping either `${ISOLATED_SITE}.web.app` or `${ISOLATED_SITE}.firebaseapp.com` authorized or registered, or if either step 4 removal cannot be verified, retain the Hosting site and stop to avoid a subdomain-takeover window:
+5. **Delete a newly created secondary Firebase Hosting site only after Step 4 is verified complete.** Always retain any adopted Hosting site (`--adopt-existing-site`). If a preexisting dependency requires keeping either `${ISOLATED_SITE}.web.app` or `${ISOLATED_SITE}.firebaseapp.com` authorized or registered, or if Step 4 cannot be verified, keep the Hosting site and stop to prevent subdomain takeover:
    ```bash
    npx --yes firebase-tools hosting:sites:delete "$ISOLATED_SITE" --project "$PROJECT"
    ```
 
 ### Partial-Failure Recovery (Manual or Interrupted `deploy_gcip_iap.py deploy`)
 
-- **Identify coordinates and ownership first:** If `deploy_gcip_iap.py deploy` failed before writing `deployment.gcip-state.json`, take `$PROJECT`, `$REGION`, `$SERVICE`, `$SA_EMAIL`, and `$ISOLATED_SITE` from your original CLI flags and `cloudbank/gecx-config.json`, read `$TENANT_ID`, `tenant_ownership`, and `added_authorized_domains` from `${STATE_DIR}/gcip-manifest.gcip-state.json`, and check whether `${STATE_DIR}/iap-iam-backup.gcip-state.json` exists (present only for a preexisting Cloud Run service). Preserve original pre-mutation backups without overwriting them and verify resource ownership before retrying: `manage_gcip_users.py` rejects any pre-existing `--backup-file` missing `_backup_resource_name` (even if `name` matches, distinguishing script-generated backups from raw `gcloud` exports), and fails closed if `${STATE_DIR}/gcip-manifest.gcip-state.json` contains a non-empty legacy `pending_authorized_domains` list (inspect live domains via `manage_gcip_users.py list-authorized-domains`, reconcile deployment-added hosts into `added_authorized_domains`, and remove `pending_authorized_domains` before retrying).
-  - *Cloud Run service:* Restore `${STATE_DIR}/iap-iam-backup.gcip-state.json` and redeploy `iam` mode (steps 1 and 2, with `unset IAP_DOMAINS`) only for a verified preexisting service with a saved baseline; for a verified newly created dedicated service, clear IAP `gcipSettings` and delete only that service; if ownership is uncertain, stop and inspect live revisions and IAM bindings first.
-  - *Tenant, users & Hosting site:* Delete tenant users and the tenant (step 3) only when `tenant_ownership == "created"` (retain `"reused"` tenants and unrelated users). Always retain an adopted Hosting site, and verify both `.web.app` and `.firebaseapp.com` aliases plus OAuth redirects are cleared (steps 4 and 5) before deleting a newly created site.
-- **Failure before any Cloud Run or IAP write:** Run only ownership-verified cleanup starting at step 3 (`tenant_ownership == "created"`), step 4 (`remove-authorized-domains --manifest-file` plus OAuth redirect removal and dual-alias verification), and the gated step 5 Hosting check.
-- **Failure after any Cloud Run deployment or during `set-iap-gcip`:** Inspect live IAP settings (`gcloud iap settings get`) and live Cloud Run serving traffic (`gcloud run services describe`). If live state cannot be determined, stop and investigate first. If `gcipSettings` is active on IAP, clear it first; then restore the verified preexisting IAM baseline (steps 1 and 2) or delete the verified newly created dedicated service **before** running ownership-verified tenant, domain, or gated Hosting cleanup (steps 3–5).
+If a deployment stops partway before writing `deployment.gcip-state.json`, determine exact ownership before touching any live resource:
+
+- **Recover coordinates and ownership first:** Read `$PROJECT`, `$LOCATION`, `$APP_ID`, `$REGION`, `$SERVICE`, `$SA_EMAIL`, and `$ISOLATED_SITE` from your original CLI flags and `cloudbank/gecx-config.json` (and re-export them if you opened a new shell), read `$TENANT_ID`, `tenant_ownership`, and `added_authorized_domains` from `${STATE_DIR}/gcip-manifest.gcip-state.json`, and check whether `${STATE_DIR}/iap-iam-backup.gcip-state.json` exists (present only for preexisting Cloud Run services). Keep original pre-mutation backups untouched: `manage_gcip_users.py` refuses any preexisting `--backup-file` missing `_backup_resource_name`, and fails closed if `gcip-manifest.gcip-state.json` contains a non-empty legacy `pending_authorized_domains` list (inspect live domains via `manage_gcip_users.py list-authorized-domains`, reconcile deployment-added hosts into `added_authorized_domains`, and remove `pending_authorized_domains` before retrying).
+- **If failure occurred before any Cloud Run or IAP write:** Run only ownership-verified cleanup starting at Step 3 (`tenant_ownership == "created"` only; keep `"reused"` tenants and unrelated users), Step 4 (`remove-authorized-domains --manifest-file` plus OAuth redirect removal and dual-alias verification), and the gated Step 5 Hosting check (always retaining adopted sites).
+- **If failure occurred after Cloud Run deployment or during `set-iap-gcip`:** Inspect live IAP settings (`gcloud iap settings get`) and live Cloud Run traffic (`gcloud run services describe`). If live state cannot be confirmed, stop and investigate first. If `gcipSettings` is active on IAP, clear it first; then either restore the verified preexisting IAM baseline (Steps 1–2 with `unset IAP_DOMAINS`) or delete the verified newly created dedicated service (stopping if ownership is uncertain) **before** running ownership-verified tenant, domain, and gated Hosting cleanup (Steps 3–5).
 
 ---
 
-## 5. Verification Status & Deployment Coupling
+## 5. Verification Status and Container Coupling
 
-- **Offline automated CI verification:** All Python, proxy, web, and `auth_ui` credential-free gates (`make check` and `make e2e`) run offline against mocked REST responses, fake `gcloud` / `firebase-tools` harnesses, and localhost Playwright browsers. Specifically, `deploy_cloud_run.py` is tested in `cloudbank/tests/test_deploy_cloud_run.py`, and `deploy_gcip_iap.py` is tested in `cloudbank/tests/test_deploy_gcip_iap.py` executing real `manage_gcip_users` handlers and `deploy_cloud_run` planning/preflight logic against fake CLIs.
-- **Live component verification on Google Cloud:** `cloudbank/Dockerfile`, `cloudbank/auth_ui` (`auth_ui_cli.mjs` deploying to an isolated secondary Firebase Hosting site), `cloudbank/scripts/deploy_cloud_run.py --iap-auth-mode gcip`, and `cloudbank/scripts/manage_gcip_users.py` (`ensure-tenant`, `configure-google-idp`, `provision-user`, `provision-google-user`, `set-iap-gcip`, `clear-iap-gcip`, `delete-user`, `delete-tenant`, `remove-authorized-domains`) have been verified live on Google Cloud across real Identity Toolkit v2 multi-tenant sequencing, isolated Hosting login, Cloud Run revision cutover, and live Static Maps rendering.
-- **Not yet executed live on Google Cloud:** `deploy_cloud_run.py --iap-auth-mode iam` (Python rewrite of IAM mode) and end-to-end live execution of the sequential `deploy_gcip_iap.py` driver remain offline-verified only.
-- **Coupled SPA and proxy container:** `cloudbank/Dockerfile` builds and deploys the React SPA and FastAPI proxy as one image. Deploy and roll back the container image as a single unit; if the WebSocket wire contract changes between revisions, reload open browser tabs so they fetch the matching SPA bundle.
+- **Offline automated CI verification:** Every credential-free check (`make check` and `make e2e`) runs offline against mocked REST responses, fake `gcloud` and `firebase-tools` harnesses, and localhost Playwright browsers. `deploy_cloud_run.py` is tested in `cloudbank/tests/test_deploy_cloud_run.py`, and `deploy_gcip_iap.py` is tested in `cloudbank/tests/test_deploy_gcip_iap.py` exercising real `manage_gcip_users` handlers and `deploy_cloud_run` planning/preflight logic against fake CLIs.
+- **Verified live on Google Cloud:** `cloudbank/Dockerfile`, `cloudbank/auth_ui` (`auth_ui_cli.mjs` deployed to an isolated secondary Firebase Hosting site), `cloudbank/scripts/deploy_cloud_run.py --iap-auth-mode gcip`, and `cloudbank/scripts/manage_gcip_users.py` (`ensure-tenant`, `configure-google-idp`, `provision-user`, `provision-google-user`, `set-iap-gcip`, `clear-iap-gcip`, `delete-user`, `delete-tenant`, `remove-authorized-domains`) have been verified live on Google Cloud across Identity Toolkit v2 multi-tenancy, isolated Hosting sign-in, Cloud Run cutover, and live Static Maps rendering.
+- **Offline-verified only so far:** `deploy_cloud_run.py --iap-auth-mode iam` (Python rewrite of IAM mode) and end-to-end live execution of the sequential `deploy_gcip_iap.py` driver have not yet been executed live against Google Cloud.
+- **Coupled container updates:** Because `cloudbank/Dockerfile` packages the React SPA and FastAPI proxy together in one image, deploy and roll back the container as a single unit. If the WebSocket frame format changes between revisions, refresh open browser tabs so they pick up the matching web bundle.

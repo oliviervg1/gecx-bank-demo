@@ -2,6 +2,17 @@
 
 All notable changes to the Cloudbank Multi-Product Retail Banking Reference Application are documented in this file.
 
+## [Unreleased] - 2026-12-26
+
+### Plain-English Documentation Overhaul for External Newcomers
+
+- **Why:** Prior documentation accumulated dense, terse checklist prose across Waves 1–5C, making it difficult for external developers and stakeholders new to the project to understand how the web app, bridge proxy, CX Agent Studio agents, detached Google Search/Maps integrations, and optional sign-in UI fit together or why key engineering and security decisions were made.
+- **Fix:**
+  - **Onboarding, beginners, flows, and walkthroughs:** Added a plain-English "How Everything Fits Together" overview and updated system diagram in `README.md`, fixed local first-run configuration ordering and interactive empty-app `./push.sh` guidance, aligned spoken vs. on-screen walkthrough figures and UI labels (`Fixed Rates`, `First-Home Borrowing Readiness`) in `docs/architecture/end_to_end_walkthrough.md`, and rewrote `docs/README.md`, `docs/guides/gecx_for_beginners.md`, and `docs/architecture/banking_flows.md` around plain-English rationale.
+  - **Core architecture and Python controller specs:** Rewrote `cloudbank/README.md`, `docs/architecture/tool_first_architecture_guide.md`, `docs/architecture/bidi_ui_sync_and_session_runtime.md`, and all six `docs/tools/*.md` specifications to explain design rationale and trade-offs before mechanics, separate private helper symbols and module paths into structured linked tables, distinguish browser synthetic display fixtures from authoritative server-side snapshots, clarify location privacy and two-step map pin opt-in, and restore pre-overwrite inventory/backup/inherited-IAP safeguards in the private partner pilot runbook.
+  - **Security, component READMEs, operator/QA guides, and workspace rules:** Rewrote `SECURITY.md`, `cloudbank/proxy/README.md`, `cloudbank/auth_ui/README.md`, `cloudbank/scripts/VENDORED.md`, `docs/guides/developer_workflow_and_cicd_guide.md`, `docs/guides/cloud_run_iap_deployment_guide.md`, and `docs/guides/qa_tester_guide.md` into calm, structured plain English; aligned `AGENTS.md` and `GEMINI.md` terminology and corrected the stale golden-sync note in `GEMINI.md`.
+- **Test & Docs:** Verified `make check` (including `make hygiene` and `cloudbank/tests/test_docs_and_pipeline_integrity.py` across relative links, persona fixture parity, proxy port defaults, and QA guide hygiene) and confirmed HTTP `200` across all `docs.cloud.google.com` links.
+
 ## [Unreleased] - 2026-12-25
 
 ### Wave 5C: GCIP REST & Script Consolidation, `auth_ui` Parity, and Eval Runner Hygiene

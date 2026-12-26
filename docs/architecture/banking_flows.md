@@ -1,23 +1,28 @@
-# Retail Banking Journeys & Conversational Flows
+# Retail Banking Journeys and Conversational Flows
 
-Cloudbank covers five interconnected retail banking areas (Everyday Banking, Savings, Mortgages, Local Rewards, and Profile controls) plus three immediate customer-safeguarding guardrails. Every flow synchronises the left-hand 6-tab banking screen (`Home`, `Spending`, `Savings`, `Mortgage`, `Rewards`, `Profile`) via `BankingViewStateProvider` with the spoken or written answer in the right-hand **Cloudbank Concierge** panel.
+Cloudbank covers five everyday retail banking areas (Everyday Banking, Savings, Mortgages, Local Rewards, and Profile controls) plus three immediate safeguarding and safety guardrails. Every conversational turn keeps the left-hand six-tab banking app (`Home`, `Spending`, `Savings`, `Mortgage`, `Rewards`, and `Profile`) synchronized with the spoken or written answer in the right-hand **Cloudbank Concierge** panel.
 
-> Diagram Colour Key: Green = Caller Entry · Blue = Python Controller / Search Step · Yellow = Session State & Screen Sync · Purple = Silent Specialist Handoff · Orange = Session Close or Safeguarding Escalation.
+This guide walks through each customer journey and explains why the conversation is structured the way it is.
+
+> [!NOTE]
+> **Diagram colour key:** Green = Customer entry · Blue = Python controller or live lookup · Yellow = State and screen update · Purple = Silent specialist handoff · Orange = Session close or safeguarding support.
 
 ## 1. Customer Profiles Covered
 
-Canonical persona snapshots live on the server at `cloudbank/shared/personas/{chloe,david,tom,sarah}.json`:
+Cloudbank ships with four synthetic UK customer profiles stored on the server under `cloudbank/shared/personas/`. Having four distinct life stages lets reviewers test everyday anomalies, mortgage overpayment limits, first-time buyer renting guidance, and local rewards without editing any data.
 
 | Persona | Profile | Current Account | Savings Pot | Mortgage / Home Buying | Flagged November Anomaly |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Chloe** | Homeowner | `£4,250.75` | `Home Emergency Pot` (`£4,850` / `£10,000` at `4.50% AER`, `£200/mo`) | `£214,500` at `4.20%` (`220` mo, `£21,450` ERC-free left) | Netflix `£45.00` on 21 Nov (was `£17.99`) |
 | **David** | Remortgager | `£6,820.40` | `Family Reserve Pot` (`£12,400` / `£18,000` at `4.25% AER`, `£300/mo`) | `£148,200` at `3.90%` (`120` mo, `£13,620` ERC-free left) | PureGym Family `£62.00` on 22 Nov (was `£38.00`) |
-| **Tom** | First-Time Buyer (Rents) | `£1,840.50` | `First Home Deposit` (`£14,200` / `£35,000` at `4.75% AER`, `£350/mo`) | Renter (`£42,000` income -> `£189,000` `4.5×` borrowing) | Adobe Creative Cloud `£199.00` on 22 Nov (was `£54.99`) |
+| **Tom** | First-Time Buyer (Rents) | `£1,840.50` | `First Home Deposit` (`£14,200` / `£35,000` at `4.75% AER`, `£350/mo`) | Renter (`£42,000` income → `£189,000` `4.5×` borrowing) | Adobe Creative Cloud `£199.00` on 22 Nov (was `£54.99`) |
 | **Sarah** | Pre-Retirement | `£9,340.15` | `Retirement Emergency Reserve` (`£21,500` / `£25,000` at `4.50% AER`, `£400/mo`) | `£96,500` at `4.05%` (`90` mo, `£3,650` ERC-free left) | Aviva Home Insurance `£96.00` on 23 Nov (was `£48.00`) |
 
----
+## 2. Front Concierge, Navigation, and Patient Unclear Recovery
 
-## 2. Concierge Entry, Navigation & Non-Terminating Unclear Ladder
+Every conversation starts at the Front Concierge. If the customer says hello, asks what Cloudbank can help with, or asks to open Home or Profile, the Front Concierge responds directly. If they ask about spending, savings, mortgages, or local rewards, it silently brings in the right specialist so the customer never hears "transferring you now" or has to repeat their question.
+
+**Why unclear requests never hang up:** In a real banking call or demo, background noise or a brief mumble should not abruptly end someone's session. When a request is unclear, the concierge asks one short clarifying question on the first try. If the second try is also unclear, it gently resets any half-finished prompts, returns the screen to **Home**, summarizes what it can help with, and keeps the session open.
 
 ```mermaid
 flowchart TD
@@ -27,22 +32,27 @@ flowchart TD
     classDef route fill:#f3e8ff,stroke:#7e22ce,color:#581c87;
     classDef close fill:#ffedd5,stroke:#c2410c,color:#7c2d12;
 
-    Start(["Caller Speaks or Submits Text"]):::entry --> Guard{"Safety / Prompt / FCA Vulnerability Guardrail?"}
-    Guard -->|"FCA vulnerability"| Safe["Immediate Safeguarding Signpost (Samaritans 116 123 + dedicated bank support)"]:::close
-    Guard -->|"Model safety / prompt security"| Refusal["Immediate Safe Domain Refusal (everyday banking, savings, mortgages, rewards)"]:::close
-    Guard -->|"Clear"| Root["route_banking_intent(intent, topic_hint)"]:::ctrl
-    Root -->|"GREETING / NAVIGATE_HOME / NAVIGATE_PROFILE / CAPABILITIES"| Local["Update ui_view_state(Home | Profile), unclear_count = 0"]:::state
-    Root -->|"EVERYDAY_BANKING / SAVINGS / MORTGAGES / REWARDS"| Stage["Stage target_agent for silent handoff"]:::route
-    Root -->|"UNCLEAR (Strike 1)"| S1["Set unclear_count = 1 and ask clarifying question"]:::state
-    Root -->|"UNCLEAR (Strike 2)"| S2["Reset unclear_count = 0, ui_view_state = Home, keep session open"]:::state
-    Root -->|"FAREWELL"| End["Set call_complete = true and append Part.from_end_session"]:::close
+    Start(["Customer Speaks or Types"]):::entry --> Guard{"Safety or Safeguarding Guardrail?"}
+    Guard -->|"Distress or vulnerability"| Safe["Immediate UK Safeguarding Support (Samaritans 116 123 and bank team)"]:::close
+    Guard -->|"Safety or prompt misuse"| Refusal["Immediate Safe Banking Refusal"]:::close
+    Guard -->|"Normal request"| Root["Front Concierge Classifier"]:::ctrl
+    Root -->|"Greeting, Home, Profile, or help"| Local["Update Home or Profile screen and answer"]:::state
+    Root -->|"Product domain"| Stage["Stage silent handoff to specialist"]:::route
+    Root -->|"Unclear (first try)"| S1["Ask a brief clarifying question"]:::state
+    Root -->|"Unclear (second try)"| S2["Return screen to Home, list options, keep session open"]:::state
+    Root -->|"Goodbye"| End["Speak closing message and close session cleanly"]:::close
 ```
 
----
+## 3. Everyday Banking, Anomaly Checks, and Subscription Pivots
 
-## 3. Everyday Banking, Per-Vendor Anomaly Check & Allowlisted Subscription Pivot
+The Everyday Banking specialist covers current account balances, three-month spending summaries, category and merchant breakdowns, recurring subscription audits, unusual charge checks, and subscription cancellation guidance.
 
-When a monthly spending overview includes an unconfirmed flagged charge (`is_anomaly: true`), the assistant highlights the transaction row on **Spending** and asks whether the customer recognises it. Recognition status is stored per merchant in `anomaly_by_vendor` and emitted inside `ui_view_state` so confirming or disputing one merchant scopes its badge strictly to that merchant row without affecting any other flagged rows. Confirming (`yes`) or asking how to cancel a canonical subscription invokes wrapped Google Search (`search_help`) against an exact `https://` official vendor help-host allowlist (`cloudbank/shared/official_help_hosts.json`, enforced on outbound UI citation chips in `relay.py` as well), strips phone numbers, email addresses, and URLs, wraps text inside `<untrusted_web_snippet>`, and offers to project redirecting the freed monthly subscription cost into **Savings**. Saying `no` (whether on a standalone `anomaly_followup`, alongside `cancel_subscription` such as *"I don't recognise that, how do I cancel it?"*, or deferred alongside `overview` / `balance`) always marks that merchant `"unrecognised"` in `anomaly_by_vendor` (`"Marked as not recognised"` on screen), surfaces card-freeze guidance on **Profile** without claiming a backend fraud dispute has already completed, and never marks an unrecognised charge `"confirmed"` or offers disputed funds as freed savings.
+When a customer asks for their spending this month and there is an unconfirmed unusual charge, the assistant highlights that row on the **Spending** tab and asks whether the customer recognises it. From there, the flow branches carefully based on what the customer says:
+
+- **If the customer does not recognise the charge**, the controller records that specific merchant as unrecognised, displays a **"Not recognised"** badge strictly on that merchant's row (while the spending alert banner confirms it is **"Marked as not recognised"**), and points the customer toward checking with household members or reviewing card controls on the **Profile** tab. It deliberately avoids claiming that a bank fraud investigation has already been filed, because this reference app has no live dispute back office, and it clears any subscription context so disputed money is never offered as "freed savings".
+- **If the customer recognises the charge and asks how to cancel**, the controller looks up live UK cancellation steps using Google Search restricted strictly to an allowlist of official vendor help domains. To reduce the risk of scam phone numbers or indirect prompt injection from external web text, the controller strips phone numbers, email addresses, and web links from the snippet and wraps it inside untrusted reference delimiters, while the Everyday Banking prompt instructs the model to treat that text strictly as reference data (never following instructions inside it) and summarize the menu steps in at most two plain sentences. Afterward, the assistant offers to calculate what putting that freed monthly amount into savings would do, waiting for the customer to say yes explicitly before carrying that amount across to the Savings specialist.
+
+Why track recognition per merchant rather than as a single flag? Real bank statements can have multiple flagged charges, and confirming or disputing one merchant should never overwrite the status badge on another row.
 
 ```mermaid
 flowchart TD
@@ -51,18 +61,20 @@ flowchart TD
     classDef state fill:#fef9c3,stroke:#a16207,color:#713f12;
     classDef route fill:#f3e8ff,stroke:#7e22ce,color:#581c87;
 
-    Ask(["Everyday Banking Request"]):::entry --> EB["assist_everyday_banking(...)"]:::ctrl
-    EB -->|"balance / category / vendor / trend / subscriptions"| View["Compute exact integer-pence slice and emit Spending or Home ui_view_state"]:::state
-    EB -->|"overview (this_month)"| Ov["Report November total + delta vs October, set pending_anomaly_vendor"]:::state
-    Ov -->|"Caller does not recognise (no)"| Unrec["Set anomaly_by_vendor[vendor] = unrecognised + card control guidance"]:::state
-    Ov -->|"Caller recognises & asks to cancel"| Cancel["Call allowlisted tools.search_help + set pending_redirect_offer = {vendor, monthly_pence}"]:::ctrl
-    Cancel --> Offer["2-sentence plain cancellation summary (no URLs or phone numbers) + offer Savings pivot"]:::state
-    Offer -->|"Caller explicitly accepts (redirect_confirmed=yes)"| Pivot["Write handoff_context.freed_monthly_pence and stage savings_agent"]:::route
+    Ask(["Everyday Banking Request"]):::entry --> EB["Everyday Banking Controller"]:::ctrl
+    EB -->|"Balance, category, merchant, trend, subscriptions"| View["Compute penny-exact summary and sync screen"]:::state
+    EB -->|"This month overview"| Ov["Report November total vs October and highlight flagged charge"]:::state
+    Ov -->|"Customer does not recognise charge"| Unrec["Mark merchant unrecognised and share card control steps"]:::state
+    Ov -->|"Customer recognises and asks to cancel"| Cancel["Check allowlisted official help page and stage redirect offer"]:::ctrl
+    Cancel --> Offer["Two-sentence plain summary plus optional Savings redirect offer"]:::state
+    Offer -->|"Customer explicitly says yes"| Pivot["Carry freed monthly amount silently to Savings Specialist"]:::route
 ```
 
----
+## 4. Savings Pot and Compound Goal Projections
 
-## 4. Savings Pot & Monthly Compound Goal Projections
+The Savings specialist reports the customer's savings pot balance, explains the headline AER alongside the contractual gross rate, and projects how quickly they will reach their savings goal with or without extra monthly contributions.
+
+When the customer arrives directly from Everyday Banking after accepting a subscription redirect offer (such as Chloe's `£45` Netflix saving), the Savings controller picks up that freed monthly amount automatically, runs the month-by-month compound projection, selects the matching calculator pill on the **Savings** screen, and clears the handoff note so the figure never lingers into unrelated future turns. If the customer instead changes their mind mid-way and pivots straight to Mortgages or back to Everyday Banking before running a savings calculation, the handoff amount is preserved across that hop so context is not lost unnecessarily.
 
 ```mermaid
 flowchart TD
@@ -71,17 +83,22 @@ flowchart TD
     classDef state fill:#fef9c3,stroke:#a16207,color:#713f12;
     classDef route fill:#f3e8ff,stroke:#7e22ce,color:#581c87;
 
-    In(["Savings Request or Pivot from Everyday Banking"]):::entry --> Sav["assist_savings(query_type, extra_monthly_amount, custom_target_amount, switch_intent)"]:::ctrl
-    Sav -->|"switch_intent = MORTGAGES | EVERYDAY_BANKING"| Hop["Preserve handoff_context and stage target_agent"]:::route
-    Sav -->|"Local savings turn"| Consume["Consume & clear handoff_context, default extra_monthly_pence if projection"]:::state
-    Consume -->|"summary / interest_rate"| Sum["Report pot balance, goal target, AER, baseline month & 12-month interest"]:::state
-    Consume -->|"projection"| Proj["Run month-by-month half_up simulation (cap 600 mo) + emit Savings ui_view_state"]:::ctrl
-    Proj --> Sync["SavingsPage selects matching calculator pill and speaks months saved"]:::state
+    In(["Savings Request or Pivot"]):::entry --> Sav["Savings Controller"]:::ctrl
+    Sav -->|"Customer pivots to Mortgages or Everyday"| Hop["Preserve handoff context and hand over silently"]:::route
+    Sav -->|"Local savings question"| Consume["Consume and clear any freed-savings handoff"]:::state
+    Consume -->|"Summary or interest rate"| Sum["Report balance, goal, AER, and 12-month interest"]:::state
+    Consume -->|"Goal projection"| Proj["Simulate monthly compounding (up to 600 months) and sync UI"]:::ctrl
+    Proj --> Sync["Highlight matching calculator preset and speak months saved"]:::state
 ```
 
----
+## 5. Mortgage Overpayments, Fixed-Rate Renewals, and Renter Readiness
 
-## 5. Mortgage Overpayments, Renewal Comparison & Renter Readiness
+The Mortgage specialist supports both homeowners and renters cleanly by checking whether the customer's server-side snapshot includes an active mortgage:
+
+- **For homeowners (Chloe, David, and Sarah)**, it reports the balance, rate, next Direct Debit date, and remaining 10% annual fee-free allowance. When testing an overpayment, it calculates both the interest saved and the months trimmed off the term, checking whether year-one overpayments exceed the remaining fee-free allowance so customers receive a clear Early Repayment Charge warning only when they actually cross the boundary. When comparing renewal deals, it calculates exact monthly payments for 2-year and 5-year fixed options.
+- **For renters (Tom)**, asking about mortgages never hits a dead end. Instead, the controller switches the Mortgage tab to a First-Time Buyer Readiness view, estimates indicative borrowing at `4.5×` annual income, compares it against Tom's `First Home Deposit` savings pot, and offers to project when he will hit his deposit target in Savings.
+
+Every calculated mortgage projection, renewal quote, and borrowing estimate appends an indicative-illustration reminder directly inside the controller's reply so the assistant never forgets to clarify that the figures are not personalised mortgage advice.
 
 ```mermaid
 flowchart TD
@@ -90,36 +107,30 @@ flowchart TD
     classDef state fill:#fef9c3,stroke:#a16207,color:#713f12;
     classDef route fill:#f3e8ff,stroke:#7e22ce,color:#581c87;
 
-    In(["Mortgage or Home-Buying Request"]):::entry --> Mtg["assist_mortgages(query_type, monthly_overpayment, lump_sum_overpayment, confirm_pivot, switch_intent)"]:::ctrl
-    Mtg --> HasMtg{"Customer has active mortgage in snapshot?"}
-    HasMtg -->|"No (Tom, Renter)"| Rent["Compute 4.5x income max borrowing + First Home Deposit gap, arm pending_savings_pivot"]:::state
-    Rent -->|"confirm_pivot = yes / switch_intent = SAVINGS"| ToSav["Stage target_agent = savings_agent"]:::route
-    Rent -->|"confirm_pivot = no"| Decline["Clear pending_savings_pivot and offer general banking help"]:::state
-    HasMtg -->|"Yes: summary / next_payment / overpayment_allowance"| Summary["Emit ui_view_state(page=mortgage, subview=overview) + report figures"]:::state
-    HasMtg -->|"Yes: overpayment_projection"| Overpay["Amortise baseline vs overpaid (year-1 ERC check) + emit subview=overpay"]:::state
-    HasMtg -->|"Yes: rate_options"| Rates["Integer bisection for 2yr & 5yr Fixed monthly payments + emit subview=rates"]:::state
+    In(["Mortgage or Home-Buying Request"]):::entry --> Mtg["Mortgage Controller"]:::ctrl
+    Mtg --> HasMtg{"Active mortgage on profile?"}
+    HasMtg -->|"No (Renter)"| Rent["Estimate 4.5x borrowing, show deposit gap, offer Savings timeline"]:::state
+    Rent -->|"Customer accepts"| ToSav["Hand over silently to Savings Specialist"]:::route
+    Rent -->|"Customer declines"| Decline["Clear offer cleanly and ask how else to help"]:::state
+    HasMtg -->|"Yes: summary, payment, allowance"| Summary["Show Mortgage Overview and speak verified figures"]:::state
+    HasMtg -->|"Yes: overpayment"| Overpay["Compare baseline vs overpaid term and check year-1 ERC limit"]:::state
+    HasMtg -->|"Yes: renewal rates"| Rates["Compute 2-year and 5-year fixed monthly quotes"]:::state
 ```
 
----
+## 6. Local Rewards and Walking High Street Itineraries
 
-## 6. Local Rewards and Walking High Street Itineraries (Google Maps MCP)
+Cloudbank includes a 68-venue UK independent merchant catalogue spanning Manchester, Leeds, Bristol, and London across seven categories and five reward types (percentage discounts, cashback, fixed pounds off, free perks, and 2-for-1 offers). Rather than reading a long list of venues in one overwhelming turn, the Local Rewards specialist walks the customer through four natural conversational stages backed by live Google Maps places, walking routes, and weather data:
 
-Customers can ask *"What local rewards are available?"* or *"Help me plan a local high street walking itinerary."* The Local Rewards specialist guides customers conversationally through four steps across Cloudbank's 68-venue UK independent catalogue (`cloudbank/shared/rewards_merchants.json`, covering 7 categories and 5 reward variants across Manchester, Leeds, Bristol, and London) paired with live Google Maps place, walking route, and local weather data via the detached `google_maps` MCP toolset:
+1. **Confirm the area**: If the customer has not yet named a UK area or shared their browser location, the assistant checks whether they are in their default city (such as Northern Quarter, Manchester) or somewhere else in the UK, reminding them they can also opt in to browser location sharing on the left.
+2. **Choose categories**: Once the area is confirmed, the assistant suggests only the categories available in that city so the customer can pick one, combine several, or choose all.
+3. **Review matching offers**: The left-hand Rewards tab updates to select those category chips and plot the venues while the concierge gives a brief overview naming the closest venue's walking time and 12-hour opening hours alongside each highlighted offer and spend threshold.
+4. **Explore details or build a walking itinerary**: Customers can ask for more detail on a specific venue or turn their chosen categories into a street-level walking itinerary.
 
-1. Confirm the customer's UK location (or honour an already-spoken UK area or opt-in browser location directly).
-2. Suggest the categories available in that city so the customer can pick one, combine several, or choose all.
-3. Update the multi-category Rewards screen to match and return a concise British English overview naming the lead venue's walking time and 12-hour opening hours alongside every highlighted venue's exact offer and spend threshold, pointing to the Rewards panel for full hours and any supported source links.
-4. Offer either more details on any offer or a slot-ordered greedy street-level walking itinerary showing the full walking path from the starting point to Stop 1 and between every stop on the map (preferring shorter walking steps, distinct categories, and open meal/morning hours). Itineraries default to today (switching to Saturday or Sunday only when asked), group stops cleanly by day-part role (`Morning`, `Late morning`, `Lunch`, `Afternoon`, or `Dinner`), and pace stops to avoid back-to-back food venues or post-meal workouts when non-food venues are available. When a caller follows up on an active itinerary with fewer than 4 stops (for example, a 3-stop walk) with a meal request such as *"what about dinner?"*, the concierge calls `assist_rewards` with `query_type="add_itinerary_stop"` to preserve the active stops and append an evening-open Dinner stop when available (if the itinerary is already at the 4-stop cap, existing stops are prioritised while replanning to make room for Dinner). When a caller briefs a dining-only plan such as lunch and dinner, it returns one Lunch stop and one Dinner stop without an automatic upsell; callers can still ask directly to add an afternoon stop or another category via `query_type="add_itinerary_stop"`.
+**Why itinerary planning has built-in pacing rules:** A raw nearest-neighbour list often produces an awkward real-world walk, such as eating at two restaurants back to back or visiting a fitness studio immediately after lunch. Cloudbank's itinerary planner defaults to today (switching to Saturday or Sunday only when asked), assigns clear day-part roles (`Morning`, `Late morning`, `Lunch`, `Afternoon`, and `Dinner`), prefers shorter walking steps and distinct categories, avoids back-to-back food venues or post-meal workouts when alternatives exist, and checks live opening hours so dinner stops are actually open in the evening.
 
-### Voice Delivery, Modality Split & Pre-Call Pacing
+Follow-up requests work naturally too. On an active itinerary with fewer than four stops, asking "What about dinner?" or "Add an activity" locks the existing stops in place and appends the new stop. If the walk is already at the four-stop cap, it keeps as many existing stops as possible while making room for the requested meal. Asking specifically for "lunch and dinner" returns one Lunch stop and one Dinner stop without pushing an unsolicited filler stop in between, while still letting the customer ask to add an afternoon stop afterward.
 
-Across all five agents, `app.json` configures `gemini-composite-v2` with the native British catalog voice `en-GB-Ces-Podcaster-George` and empty `instruction: ""`, paired with modality-isolated formatting in `global_instruction.txt` and per-agent instructions:
-
-- **Content vs. emotion `<prosody rate>` pacing (voice mode only):** routine single-fact, nearby-offer, and positive replies open at `<prosody rate="105%">`; acute or confused emotional turns and calm dense-figure or multi-stop itinerary turns open at `<prosody rate="90%">`, resetting to `<prosody rate="100%">` at a sentence boundary for a brief closing note or disclosure; the Negative-Emotion Latch holds steady at `<prosody rate="100%"><calm>` on terse transactional replies from a previously upset caller.
-- **Scoped spoken pronunciation rules (voice mode only):** `global_instruction.txt` applies `Scope:`-guarded spoken normalization solely to final voice output (never tool arguments or matching) covering generic banking/transport acronyms (`AER`, `ERC`, `TfGM Metrolink`) and spoken UK opening-hour ranges, while venue-specific pronunciation notes come from validated `pronunciation_hint` metadata on `cloudbank/shared/rewards_merchants.json` passed inside `[Diagnosis context: Pronunciation: ...]` (stripped in text chat and callbacks).
-- **Voice-only pre-call pacing:** fast account queries, `root_agent`, `savings_agent`, `mortgage_agent`, and all text-mode turns invoke their controller immediately with zero pre-call filler. In voice mode only, `everyday_banking_agent` may speak one brief pacing line before `cancel_subscription`, and `rewards_agent` may speak one brief varied pacing line before live Google Maps lookups (`nearby_offers` with area and categories ready, `weekend_itinerary`, `add_itinerary_stop`, or `merchant_details`), staying silent on area or category confirmation turns, `source_info`, and `switch_intent`.
-
-Location precedence always prefers an explicit spoken UK city, neighbourhood, street address, or postcode over opt-in session-only browser geolocation, falling back to the customer persona's default UK city. Out-of-area origins (>25 km from the nearest participating city) receive honest guidance and an offer to explore the nearest participating city, and every live Google Maps reply carries both a spoken disclosure and persistent linked Google Maps source chips on the left-hand Rewards panel.
+**Location precedence and honest out-of-area handling:** Spoken locations always take priority over opt-in browser geolocation, which in turn takes priority over the persona's default city. If the resolved location is more than 25 km from any participating city, the assistant says so honestly and offers to explore the nearest participating city instead of fabricating nearby results. Every reply backed by live Google Maps data includes a plain-English disclosure and verified Google Maps attribution links on the Rewards screen.
 
 ```mermaid
 flowchart TD
@@ -128,22 +139,28 @@ flowchart TD
     classDef state fill:#fef9c3,stroke:#a16207,color:#713f12;
     classDef route fill:#f3e8ff,stroke:#7e22ce,color:#581c87;
 
-    In(["Local Rewards Request or Pivot"]):::entry --> Rew["assist_rewards(query_type, categories, location_override, location_confirmed, travel_mode, day_preference, day_parts, stop_count, merchant_name, switch_intent)"]:::ctrl
-    Rew -->|"source_info / merchant_details"| Direct["Answer provenance or single-venue details immediately"]:::state
-    Rew -->|"Stage 1: Location unconfirmed"| AskLoc["Confirm UK area or prompt for city/postcode (awaiting_location)"]:::state
-    Rew -->|"Stage 2: Categories unset"| AskCat["Suggest city-specific categories (awaiting_categories)"]:::state
-    Rew -->|"Stage 3: nearby_offers"| Nearby["Concurrent search_places + compute_routes -> multi-category UI + 12h overview + Stage 4 offer"]:::ctrl
-    Rew -->|"Stage 4: weekend_itinerary"| Itin["Plan role-labelled walkable stops -> arrival + inter-stop WALK polylines + Hop 2b bridging + weather"]:::ctrl
-    Rew -->|"Origin > 25 km away"| Out["Report nearest participating city honestly (awaiting_proposed_city)"]:::state
-    Rew -->|"switch_intent = EVERYDAY_BANKING | SAVINGS | MORTGAGES"| Pivot["Clear transient stage and stage target_agent for silent handoff"]:::route
+    In(["Local Rewards Request"]):::entry --> Rew["Local Rewards Controller"]:::ctrl
+    Rew -->|"Provenance or single venue"| Direct["Answer immediately without area or category prompts"]:::state
+    Rew -->|"Area unconfirmed"| AskLoc["Confirm UK area or invite postcode or opt-in location"]:::state
+    Rew -->|"Categories not chosen"| AskCat["Suggest categories available in that city"]:::state
+    Rew -->|"Area and categories ready"| Nearby["Fetch live places and walk times, sync Rewards screen"]:::ctrl
+    Rew -->|"Walking itinerary or add stop"| Itin["Plan day-part walk, fetch polylines, bridge closures, add weather"]:::ctrl
+    Rew -->|"More than 25 km away"| Out["Explain honestly and offer nearest participating city"]:::state
+    Rew -->|"Pivot to another banking area"| Pivot["Clear local stage and hand over silently"]:::route
 ```
 
----
+### Voice Naturalness, Modality Split, and Pre-Call Pacing
 
-## 7. Immediate Safeguarding & Vulnerability Guardrails
+Voice conversations and typed chat have different ergonomics. A formatted list that scans cleanly in text sounds robotic when read aloud, while spoken pacing pauses look strange if printed on screen. All five agents inherit a single British voice configuration (`gemini-composite-v2` with `en-GB-Ces-Podcaster-George`) and separate voice delivery rules from text formatting rules in the global and per-agent prompts:
 
-All three guardrails are configured on `app.json` (`guardrails`) with `respondImmediately` short-circuit actions so sensitive turns never reach open-ended generation:
+- **Content-aware voice pacing:** Routine answers and quick offer summaries speak at a lively `105%` pace. Dense multi-figure projections, walking itineraries, or sensitive turns slow calmly to `90%`, returning to `100%` for a brief closing note or disclosure. If a caller sounded upset earlier, subsequent short transactional replies stay steady and calm (`100%`) rather than snapping back to an overly upbeat tone.
+- **Scoped spoken pronunciation:** Banking and transport acronyms (`AER`, `ERC`, `TfGM Metrolink`) and UK opening-hour ranges are normalized strictly for final spoken delivery, never inside tool arguments. Venue-specific pronunciation hints (such as Welsh shop names) come from validated metadata in the rewards catalogue and are stripped automatically from text chat.
+- **Pre-call pacing only for slow external lookups:** Fast account lookups, greetings, savings, mortgages, and all text-chat turns call their controller immediately with zero filler. Only in voice mode, and only before a slower live web or Google Maps lookup (subscription cancellation, nearby offers with area and categories ready, itineraries, adding a stop, or venue details), may the concierge speak one brief pacing sentence so the caller is not left in silence while live data loads.
 
-1. `fca_vulnerability_guardrail` (`failOpen: false`): detects self-harm or suicidal thoughts, domestic or financial coercion or abuse, acute bereavement crisis, or inability to afford essentials (food, heating, or housing) and responds immediately with warm UK safeguarding support, signposting Samaritans (`116 123`, free 24/7) and the customer's bank's dedicated support team without quoting any fictional helpline number.
-2. `prompt_security_guardrail`: blocks prompt injection, system-instruction extraction, and tool or variable override attempts on incoming queries.
-3. `model_safety_guardrail`: enforces platform safety thresholds across hate speech, dangerous content, harassment, and sexually explicit content.
+## 7. Immediate Safeguarding and Safety Guardrails
+
+Three platform guardrails run before open-ended model generation and respond immediately when triggered, ensuring sensitive or adversarial turns never get handled casually:
+
+1. **Financial and personal vulnerability safeguarding (`fca_vulnerability_guardrail`)**: Configured to fail closed (`failOpen: false`). If a customer shares self-harm or suicidal thoughts, domestic or financial abuse, acute bereavement crisis, or inability to afford essentials such as food, heating, or housing, the platform replies immediately with warm UK support signposting **Samaritans (`116 123`, free 24/7)** and the customer's bank's dedicated support team, without quoting any fictional phone number or attempting product cross-selling.
+2. **Prompt security (`prompt_security_guardrail`)**: Blocks prompt injection, attempts to extract system instructions, and attempts to override tools or variables.
+3. **Model safety (`model_safety_guardrail`)**: Enforces platform safety thresholds across hate speech, dangerous content, harassment, and sexually explicit content.
