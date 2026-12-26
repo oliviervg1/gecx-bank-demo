@@ -4,6 +4,12 @@ All notable changes to the Cloudbank Multi-Product Retail Banking Reference Appl
 
 ## [Unreleased] - 2026-12-26
 
+### Canonical Multi-Category Ordering for `rewards_agent`
+
+- **Why:** Eliminate exact-string tool-argument ordering flakiness in `rewards_nearby_filter_and_source_journey` Turn 3 when the caller mentions multiple categories in non-canonical order (`"Independent shops and cafes"`).
+- **Fix:** Updated `rewards_agent` instructions (`cloudbank/cxas_app/Cloudbank/agents/rewards_agent/instruction.txt`), `assist_rewards` parameter documentation (`cloudbank/cxas_shared/rewards/entrypoint.py` synced to `cloudbank/cxas_app/Cloudbank/tools/assist_rewards/python_function/python_code.py`), and `docs/tools/assist_rewards.md` to require comma-separated `categories` slugs in exact listed order (`coffee_and_bakery`, `dining`, `food_markets`, `shops`, `florists`, `wellness`, `activities`), and aligned Turn 3 in `cloudbank/evals/goldens/rewards_journeys.yaml` to assert `"coffee_and_bakery,shops"`.
+- **Test & Docs:** Verified offline lint, sync, typechecks, and integrity tests plus two consecutive live `11/11` first-attempt passes of `run_golden_evals.py run prod FAKE`.
+
 ### Plain-English Documentation Overhaul for External Newcomers
 
 - **Why:** Prior documentation accumulated dense, terse checklist prose across Waves 1–5C, making it difficult for external developers and stakeholders new to the project to understand how the web app, bridge proxy, CX Agent Studio agents, detached Google Search/Maps integrations, and optional sign-in UI fit together or why key engineering and security decisions were made.
