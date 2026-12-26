@@ -49,6 +49,7 @@ export interface AgentContextValue {
   beginTalking: () => Promise<void>
   endTalking: () => void
   stopMic: () => void
+  stopSpeaking: () => void
   submitText: (text: string) => void
   reconnect: () => void
   reloadPage: () => void
@@ -116,6 +117,10 @@ export function AgentProvider({
     runtime.dispatch({ type: 'STOP_MIC_ONLY' })
   }, [runtime])
 
+  const stopSpeaking = useCallback(() => {
+    runtime.dispatch({ type: 'STOP_AGENT_SPEAKING' })
+  }, [runtime])
+
   const submitText = useCallback(
     (text: string) => {
       const clamped = text.slice(0, MAX_CLIENT_TEXT_CHARS)
@@ -181,6 +186,7 @@ export function AgentProvider({
       beginTalking,
       endTalking,
       stopMic,
+      stopSpeaking,
       submitText,
       reconnect,
       reloadPage,
@@ -195,6 +201,7 @@ export function AgentProvider({
     beginTalking,
     endTalking,
     stopMic,
+    stopSpeaking,
     submitText,
     reconnect,
     reloadPage,

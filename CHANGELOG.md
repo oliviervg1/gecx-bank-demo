@@ -4,6 +4,14 @@ All notable changes to the Cloudbank Multi-Product Retail Banking Reference Appl
 
 ## [Unreleased] - 2026-12-26
 
+### Header Stop Button for Lengthy Spoken Concierge Turns
+
+- **Why:** In default Push-to-Talk mode, customers had no dedicated button to silence a lengthy spoken reply without starting the microphone or submitting a new message, and stopping mid-stream before upstream `turn_complete` could allow late audio chunks to resume playback.
+- **Fix:**
+  - **Session state machine & turn suppression:** Added `STOP_AGENT_SPEAKING` (`stopSpeaking` on `AgentProvider`), a shared `stopActivePlayback` helper, and three-state `stoppedTurnSuppression` (`none | suppressing | awaitingTurnComplete`) across `sessionTypes.ts`, `sessionTurns.ts`, `sessionMachine.ts`, and `sessionServerReducer.ts`. Stopping flushes WebAudio immediately over the live connection, seals open partial turns (including unfinalized user transcripts) while respecting user turn boundaries, suppresses remaining audio, text, and search suggestion chunks for an unfinished upstream turn across both immediate follow-ups (`interrupt` alone or `interrupt` + `turn_complete`) and verified same-session `GoAway` resumes while keeping `ui_state` and `turn_diagnostics` synchronized, ends `drainingFarewell` cleanly, and restores armed `capturing` in continuous mode (`?ptt=0`).
+  - **Accessible header Stop control:** Added `ConciergeVoiceControls` in `ConciergePill.tsx` and wired it into `WorkbenchLayout.tsx` (with wrapping header actions for `320px` / 400% zoom reflow) and `HeaderBar.tsx` so a high-contrast **Stop** button (`aria-label="Stop speaking"`) appears beside the **Speaking** pill across desktop and mobile views while speaking. Restores keyboard focus cleanly to the adjacent voice pill when **Stop** disappears, and prevents auto-repeated **Enter** or **Space** keydowns on the pill from accidentally activating the microphone.
+- **Test & Docs:** Added unit, integration, and live Playwright + `axe-core` WCAG 2.1 AA tests across `sessionMachine.test.ts`, `AgentProvider.test.tsx`, `ConciergePill.test.tsx`, `HeaderBar.test.tsx`, `pushToTalkIntegration.test.tsx`, `fake_bidi_server.py`, and `cloudbank.spec.ts` (including desktop, mid-stream suppression, held-Enter guard, `320px` hosted header reflow, and `390px` mobile view); updated `README.md`, `docs/architecture/bidi_ui_sync_and_session_runtime.md`, `docs/guides/qa_tester_guide.md`, and `CHANGELOG.md`.
+
 ### Canonical Multi-Category Ordering for `rewards_agent`
 
 - **Why:** Eliminate exact-string tool-argument ordering flakiness in `rewards_nearby_filter_and_source_journey` Turn 3 when the caller mentions multiple categories in non-canonical order (`"Independent shops and cafes"`).

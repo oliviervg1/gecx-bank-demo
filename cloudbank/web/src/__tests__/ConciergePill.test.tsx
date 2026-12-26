@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
-import { ConciergePill } from '../components/ConciergePill'
+import { ConciergePill, ConciergeVoiceControls } from '../components/ConciergePill'
 import { AgentContext, type AgentContextValue } from '../agent/AgentProvider'
 import { makeStubAgent } from './testHelpers'
 
@@ -65,6 +65,44 @@ describe('ConciergePill', () => {
     // Second synthetic click ends capture cleanly.
     fireEvent.click(activePill, { detail: 0 })
     expect(vCapturing.endTalking).toHaveBeenCalledTimes(1)
+  })
+
+  it('prevents auto-repeated Enter and Space keydowns from accidentally activating the mic pill while preserving fresh presses', () => {
+    for (const pushToTalk of [true, false]) {
+      const beginTalking = vi.fn().mockResolvedValue(undefined)
+      const { unmount } = render(
+        withAgent(makeAgent({ pushToTalk, phase: 'ready', beginTalking })),
+      )
+      const pill = screen.getByRole('button')
+
+      const repeatEnter = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        repeat: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      pill.dispatchEvent(repeatEnter)
+      expect(repeatEnter.defaultPrevented).toBe(true)
+
+      const repeatSpace = new KeyboardEvent('keydown', {
+        key: ' ',
+        repeat: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      pill.dispatchEvent(repeatSpace)
+      expect(repeatSpace.defaultPrevented).toBe(true)
+
+      const freshEnter = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        repeat: false,
+        bubbles: true,
+        cancelable: true,
+      })
+      pill.dispatchEvent(freshEnter)
+      expect(freshEnter.defaultPrevented).toBe(false)
+      unmount()
+    }
   })
 
   it('allows holding during agentSpeaking for deliberate barge-in while ignoring pointer clicks', () => {
@@ -218,5 +256,100 @@ describe('ConciergePill', () => {
     expect(deniedFarewell).toHaveAttribute('title', 'Ending concierge session…')
     fireEvent.click(deniedFarewell)
     expect(beginTalking).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ConciergeVoiceControls (Stop speaking button)', () => {
+  function withVoiceControls(value: AgentContextValue) {
+    return (
+      <AgentContext value={value}>
+        <ConciergeVoiceControls />
+      </AgentContext>
+    )
+  }
+
+  it.each([
+    'disconnected',
+    'connecting',
+    'ready',
+    'capturing',
+    'thinking',
+    'paused',
+    'ended',
+    'error',
+  ] as const)('hides the Stop button when phase=%s', (phase) => {
+    render(withVoiceControls(makeAgent({ pushToTalk: true, phase })))
+    expect(screen.queryByTestId('stop-speaking-button')).toBeNull()
+  })
+
+  it.each([
+    { pushToTalk: true, phase: 'agentSpeaking' as const },
+    { pushToTalk: false, phase: 'agentSpeaking' as const },
+    { pushToTalk: true, phase: 'drainingFarewell' as const },
+    { pushToTalk: false, phase: 'drainingFarewell' as const },
+  ])(
+    'shows an accessible Stop button in pushToTalk=$pushToTalk when phase=$phase and calls stopSpeaking on click',
+    ({ pushToTalk, phase }) => {
+      const stopSpeaking = vi.fn()
+      const stopMic = vi.fn()
+      const beginTalking = vi.fn().mockResolvedValue(undefined)
+      render(
+        withVoiceControls(
+          makeAgent({ pushToTalk, phase, stopSpeaking, stopMic, beginTalking }),
+        ),
+      )
+
+      const stopBtn = screen.getByRole('button', { name: 'Stop speaking' })
+      expect(stopBtn).toHaveAttribute('data-testid', 'stop-speaking-button')
+      expect(stopBtn).toHaveTextContent('Stop')
+      expect(stopBtn).toHaveAttribute('title', 'Stop the concierge from speaking')
+      expect(stopBtn.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+
+      fireEvent.click(stopBtn)
+      expect(stopSpeaking).toHaveBeenCalledTimes(1)
+      expect(stopMic).not.toHaveBeenCalled()
+      expect(beginTalking).not.toHaveBeenCalled()
+    },
+  )
+
+  it('restores keyboard focus to the adjacent concierge pill when Stop disappears after activation, without stealing focus when unfocused', () => {
+    const stopSpeaking = vi.fn()
+    const { rerender } = render(
+      withVoiceControls(makeAgent({ pushToTalk: true, phase: 'agentSpeaking', stopSpeaking })),
+    )
+
+    const stopBtn = screen.getByTestId('stop-speaking-button')
+    stopBtn.focus()
+    expect(stopBtn).toHaveFocus()
+    fireEvent.click(stopBtn)
+    expect(stopSpeaking).toHaveBeenCalledTimes(1)
+
+    rerender(withVoiceControls(makeAgent({ pushToTalk: true, phase: 'ready', stopSpeaking })))
+    expect(screen.queryByTestId('stop-speaking-button')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Hold to talk' })).toHaveFocus()
+
+    // Also restores focus if speech ends naturally while Stop holds keyboard focus.
+    rerender(withVoiceControls(makeAgent({ pushToTalk: true, phase: 'agentSpeaking', stopSpeaking })))
+    const focusedStop = screen.getByTestId('stop-speaking-button')
+    focusedStop.focus()
+    expect(focusedStop).toHaveFocus()
+    rerender(withVoiceControls(makeAgent({ pushToTalk: true, phase: 'ready', stopSpeaking })))
+    expect(screen.getByRole('button', { name: 'Hold to talk' })).toHaveFocus()
+
+    // When Stop is clicked without holding focus (e.g. Safari pointer click), do not steal focus from another element.
+    const externalInput = document.createElement('input')
+    document.body.appendChild(externalInput)
+    try {
+      rerender(
+        withVoiceControls(makeAgent({ pushToTalk: true, phase: 'agentSpeaking', stopSpeaking })),
+      )
+      externalInput.focus()
+      expect(externalInput).toHaveFocus()
+      fireEvent.click(screen.getByTestId('stop-speaking-button'))
+      rerender(withVoiceControls(makeAgent({ pushToTalk: true, phase: 'ready', stopSpeaking })))
+      expect(externalInput).toHaveFocus()
+    } finally {
+      externalInput.remove()
+    }
   })
 })

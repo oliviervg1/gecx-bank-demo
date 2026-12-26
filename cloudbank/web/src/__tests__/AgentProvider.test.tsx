@@ -24,6 +24,7 @@ function Probe() {
     reloadPage,
     disconnect,
     beginTalking,
+    stopSpeaking,
     submitText,
   } = useAgent()
   const { setPersona } = usePersona()
@@ -44,6 +45,7 @@ function Probe() {
       <button onClick={requestBrowserLocation}>use-location</button>
       <button onClick={clearBrowserLocation}>clear-location</button>
       <button onClick={() => void beginTalking()}>begin-talking</button>
+      <button onClick={stopSpeaking}>stop-speaking</button>
       <button onClick={reconnect}>reconnect</button>
       <button onClick={() => reloadPage?.()}>reload-page</button>
       <button onClick={() => disconnect()}>disconnect</button>
@@ -1611,6 +1613,70 @@ describe('AgentProvider (sessionMachine integration)', () => {
       expect(screen.getByTestId('auth-mode').textContent).toBe('gcip')
     } finally {
       globalThis.fetch = origFetch
+      spy.restore()
+    }
+  })
+
+  it('stopSpeaking transitions out of agentSpeaking immediately and drops remaining audio chunks until turn_complete', () => {
+    const spy = installWebSocketSpy()
+    const stopMock = vi.fn()
+    const origAudioContext = globalThis.AudioContext
+
+    class FakeAudioContext {
+      state = 'running'
+      currentTime = 0
+      destination = {}
+      resume = vi.fn().mockResolvedValue(undefined)
+      close = vi.fn().mockResolvedValue(undefined)
+      createBuffer = vi.fn(() => ({
+        duration: 5.0,
+        copyToChannel: vi.fn(),
+      }))
+      createBufferSource = vi.fn(() => ({
+        buffer: null,
+        connect: vi.fn(),
+        start: vi.fn(),
+        stop: stopMock,
+        onended: null as (() => void) | null,
+      }))
+    }
+    ;(globalThis as unknown as { AudioContext: typeof FakeAudioContext }).AudioContext =
+      FakeAudioContext
+
+    try {
+      renderWithProviders()
+      act(() => {
+        spy.instances[0]!.open()
+        spy.instances[0]!.deliver({ type: 'ready', sessionId: 'sess-stop-live' })
+        spy.instances[0]!.deliver({
+          type: 'text',
+          text: 'Here is a very long spoken response.',
+          partial: true,
+        })
+        spy.instances[0]!.deliver({ type: 'audio', data: 'AAAAAA==' })
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('agentSpeaking')
+
+      act(() => {
+        fireEvent.click(screen.getByText('stop-speaking'))
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('ready')
+      expect(stopMock).toHaveBeenCalledTimes(1)
+
+      // Late audio from the same stopped turn stays silent until turn_complete arrives.
+      act(() => {
+        spy.instances[0]!.deliver({ type: 'audio', data: 'BBBBBB==' })
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('ready')
+
+      act(() => {
+        spy.instances[0]!.deliver({ type: 'turn_complete', turnIndex: 1 })
+        spy.instances[0]!.deliver({ type: 'audio', data: 'CCCCCC==' })
+      })
+      expect(screen.getByTestId('phase').textContent).toBe('agentSpeaking')
+    } finally {
+      ;(globalThis as unknown as { AudioContext: typeof origAudioContext }).AudioContext =
+        origAudioContext
       spy.restore()
     }
   })

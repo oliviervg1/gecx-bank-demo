@@ -1670,3 +1670,495 @@ describe('Assistant text turn accumulation and whitespace normalization', () => 
     expect(reconnected.state.turnCompletedWhileSpeaking).toBe(false)
   })
 })
+
+describe('STOP_AGENT_SPEAKING and mid-stream turn suppression', () => {
+  it('flushes queued audio after turn_complete in PTT mode, ignores stale PLAYER_DRAINED, and plays the next turn', () => {
+    const ready = connectedReadyState('sess-stop-post-tc')
+    const speakingDoneStreaming = step(
+      ready,
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'Give me a long breakdown' },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Here is a lengthy breakdown.', partial: false },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'AAAA' } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 1 } },
+    ).state
+
+    expect(speakingDoneStreaming.phase).toBe('agentSpeaking')
+    expect(speakingDoneStreaming.turnCompletedWhileSpeaking).toBe(true)
+    const oldPlaybackEpoch = speakingDoneStreaming.playbackEpoch
+
+    const stopped = reduceSessionMachine(speakingDoneStreaming, { type: 'STOP_AGENT_SPEAKING' })
+    expect(stopped.state.phase).toBe('ready')
+    expect(stopped.state.playerActive).toBe(false)
+    expect(stopped.state.playbackEpoch).toBe(oldPlaybackEpoch + 1)
+    expect(stopped.state.stoppedTurnSuppression).toBe('none')
+    expect(stopped.state.turns[1]?.interrupted).toBe(true)
+    expect(stopped.state.turns[1]?.partial).toBe(false)
+    expect(stopped.effects).toContainEqual({ type: 'FLUSH_PLAYER' })
+
+    // Stale PLAYER_DRAINED from the flushed audio epoch is ignored cleanly.
+    const staleDrain = reduceSessionMachine(stopped.state, {
+      type: 'PLAYER_DRAINED',
+      playbackEpoch: oldPlaybackEpoch,
+    })
+    expect(staleDrain.state).toBe(stopped.state)
+    expect(staleDrain.effects).toEqual([])
+
+    // Subsequent turns play normally without suppression.
+    const nextReply = step(
+      stopped.state,
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'Short reply please' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'text', text: 'Sure.', partial: false } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'BBBB' } },
+    )
+    expect(nextReply.state.phase).toBe('agentSpeaking')
+    expect(nextReply.effects).toContainEqual({
+      type: 'ENQUEUE_AUDIO',
+      data: 'BBBB',
+      playbackEpoch: stopped.state.playbackEpoch,
+    })
+  })
+
+  it('suppresses late audio, text, and search suggestions mid-stream while syncing ui_state and turn_diagnostics until turn_complete', () => {
+    const ready = connectedReadyState('sess-stop-mid-stream')
+    const streaming = step(
+      ready,
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'Tell me everything about London rewards' },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'First sentence of a very long reply.', partial: true },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'AAAA' } },
+    ).state
+
+    expect(streaming.phase).toBe('agentSpeaking')
+    expect(streaming.turnCompletedWhileSpeaking).toBe(false)
+
+    const stopped = reduceSessionMachine(streaming, { type: 'STOP_AGENT_SPEAKING' })
+    expect(stopped.state.phase).toBe('ready')
+    expect(stopped.state.stoppedTurnSuppression).toBe('suppressing')
+    expect(stopped.state.turns[1]?.interrupted).toBe(true)
+    expect(stopped.effects).toContainEqual({ type: 'FLUSH_PLAYER' })
+
+    const suppressedBurst = step(
+      stopped.state,
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'LATE_AUDIO' } },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Second sentence that should not appear.', partial: true },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: {
+          type: 'search_suggestions',
+          htmls: ['<div>late</div>'],
+          webSearchQueries: ['late'],
+          citations: [],
+        },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'ui_state', state: { seq: 1, page: 'rewards' } },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: {
+          type: 'turn_diagnostics',
+          turnIndex: 1,
+          agentTransfers: [{ targetAgent: 'rewards_agent' }],
+        },
+      },
+    )
+    expect(suppressedBurst.state.phase).toBe('ready')
+    expect(suppressedBurst.state.stoppedTurnSuppression).toBe('suppressing')
+    expect(suppressedBurst.state.turns[1]?.text).toBe('First sentence of a very long reply.')
+    expect(suppressedBurst.state.turns[1]?.searchSuggestions).toBeUndefined()
+    expect(suppressedBurst.state.seenUiSeqKey.maxSeq).toBe(1)
+    expect(suppressedBurst.state.activeAgentName).toBe('rewards_agent')
+    expect(suppressedBurst.effects.some((e) => e.type === 'ENQUEUE_AUDIO')).toBe(false)
+    expect(suppressedBurst.effects).toContainEqual({
+      type: 'APPLY_UI_STATE',
+      state: { seq: 1, page: 'rewards' },
+    })
+
+    const completed = reduceSessionMachine(suppressedBurst.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'turn_complete', turnIndex: 1 },
+    })
+    expect(completed.state.phase).toBe('ready')
+    expect(completed.state.stoppedTurnSuppression).toBe('none')
+    expect(completed.effects).toEqual([])
+  })
+
+  it('delivers an immediate text follow-up after Stop whether upstream sends interrupt alone or interrupt plus old turn_complete', () => {
+    const startStopped = () => {
+      const streaming = step(
+        connectedReadyState('sess-stop-followup'),
+        { type: 'CLIENT_TEXT_SUBMIT', text: 'Long explanation please' },
+        { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'text', text: 'Part 1.', partial: true } },
+        { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'T1_A' } },
+      ).state
+      return step(
+        streaming,
+        { type: 'STOP_AGENT_SPEAKING' },
+        { type: 'CLIENT_TEXT_SUBMIT', text: 'Just check my balance' },
+      ).state
+    }
+
+    // 1. Interrupt alone (no intervening old turn_complete): Turn 2 text and audio play immediately.
+    const submittedA = startStopped()
+    expect(submittedA.phase).toBe('thinking')
+    expect(submittedA.stoppedTurnSuppression).toBe('suppressing')
+
+    const afterInterruptOnly = reduceSessionMachine(submittedA, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'interrupt' },
+    })
+    expect(afterInterruptOnly.state.phase).toBe('thinking')
+    expect(afterInterruptOnly.state.stoppedTurnSuppression).toBe('awaitingTurnComplete')
+    expect(afterInterruptOnly.effects).toEqual([])
+
+    const turn2A = step(
+      afterInterruptOnly.state,
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Your balance is £4,250.75.', partial: false },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'T2_A' } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 2 } },
+    )
+    expect(turn2A.state.phase).toBe('agentSpeaking')
+    expect(turn2A.state.stoppedTurnSuppression).toBe('none')
+    expect(turn2A.state.turnCompletedWhileSpeaking).toBe(true)
+    expect(turn2A.state.turns[3]?.text).toBe('Your balance is £4,250.75.')
+    expect(turn2A.effects).toContainEqual({
+      type: 'ENQUEUE_AUDIO',
+      data: 'T2_A',
+      playbackEpoch: afterInterruptOnly.state.playbackEpoch,
+    })
+
+    // 2. Interrupt followed by old turn_complete: keeps Turn 2 thinking and watchdog intact, then plays Turn 2.
+    const submittedB = startStopped()
+    const afterInterruptAndOldComplete = step(
+      submittedB,
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'LATE_T1' } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'interrupt' } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 1 } },
+    )
+    expect(afterInterruptAndOldComplete.state.phase).toBe('thinking')
+    expect(afterInterruptAndOldComplete.state.stoppedTurnSuppression).toBe('none')
+    expect(afterInterruptAndOldComplete.effects.some((e) => e.type === 'ENQUEUE_AUDIO')).toBe(false)
+    expect(
+      afterInterruptAndOldComplete.effects.some((e) => e.type === 'CLEAR_THINKING_WATCHDOG'),
+    ).toBe(false)
+
+    const turn2B = step(
+      afterInterruptAndOldComplete.state,
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Your balance is £4,250.75.', partial: false },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'T2_B' } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 2 } },
+    )
+    expect(turn2B.state.phase).toBe('agentSpeaking')
+    expect(turn2B.state.turns[3]?.text).toBe('Your balance is £4,250.75.')
+    expect(turn2B.effects).toContainEqual({
+      type: 'ENQUEUE_AUDIO',
+      data: 'T2_B',
+      playbackEpoch: afterInterruptAndOldComplete.state.playbackEpoch,
+    })
+  })
+
+  it('delivers an immediate voice follow-up after Stop across interrupt alone and interrupt plus old turn_complete', () => {
+    const startVoiceFollowUp = () => {
+      const streaming = step(
+        connectedReadyState('sess-stop-voice-followup'),
+        { type: 'CLIENT_TEXT_SUBMIT', text: 'Long explanation please' },
+        { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'text', text: 'Part 1.', partial: true } },
+        { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'T1_A' } },
+      ).state
+      return step(
+        streaming,
+        { type: 'STOP_AGENT_SPEAKING' },
+        { type: 'PTT_PRESS' },
+        { type: 'MIC_CAPTURE_ACTIVE' },
+      ).state
+    }
+
+    // 1. Voice follow-up where interrupt arrives alone during capturing, then PTT_RELEASE -> Turn 2 reply.
+    const capturingA = startVoiceFollowUp()
+    expect(capturingA.phase).toBe('capturing')
+    expect(capturingA.stoppedTurnSuppression).toBe('suppressing')
+
+    const afterVoiceReplyA = step(
+      capturingA,
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'LATE_T1' } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'interrupt' } },
+      { type: 'PTT_RELEASE' },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'transcript', text: 'Check savings', isFinal: true },
+      },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Home Emergency Pot holds £4,850.', partial: false },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'T2_VOICE_A' } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 2 } },
+    )
+    expect(afterVoiceReplyA.state.phase).toBe('agentSpeaking')
+    expect(afterVoiceReplyA.state.stoppedTurnSuppression).toBe('none')
+    expect(afterVoiceReplyA.state.turns[2]?.text).toBe('Check savings')
+    expect(afterVoiceReplyA.state.turns[3]?.text).toBe('Home Emergency Pot holds £4,850.')
+    expect(afterVoiceReplyA.effects).toContainEqual({
+      type: 'ENQUEUE_AUDIO',
+      data: 'T2_VOICE_A',
+      playbackEpoch: capturingA.playbackEpoch,
+    })
+
+    // 2. Voice follow-up where interrupt arrives during capturing and old turn_complete arrives after PTT_RELEASE.
+    const capturingB = startVoiceFollowUp()
+    const thinkingAfterOldComplete = step(
+      capturingB,
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'interrupt' } },
+      { type: 'PTT_RELEASE' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 1 } },
+    )
+    expect(thinkingAfterOldComplete.state.phase).toBe('thinking')
+    expect(thinkingAfterOldComplete.state.stoppedTurnSuppression).toBe('none')
+
+    const afterVoiceReplyB = step(
+      thinkingAfterOldComplete.state,
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Done.', partial: false },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'T2_VOICE_B' } },
+    )
+    expect(afterVoiceReplyB.state.phase).toBe('agentSpeaking')
+    expect(afterVoiceReplyB.state.turns[2]?.text).toBe('Done.')
+  })
+
+  it('preserves ordinary no-Stop interruption recovery when interrupt arrives after partial assistant text during thinking', () => {
+    const partialDuringThinking = step(
+      connectedReadyState('sess-ordinary-interrupt'),
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'Tell me about mortgages' },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'text', text: 'Your current rate is', partial: true },
+      },
+    ).state
+
+    expect(partialDuringThinking.phase).toBe('thinking')
+    expect(partialDuringThinking.stoppedTurnSuppression).toBe('none')
+    expect(partialDuringThinking.turns[1]?.partial).toBe(true)
+
+    const interrupted = reduceSessionMachine(partialDuringThinking, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'interrupt' },
+    })
+    expect(interrupted.state.phase).toBe('ready')
+    expect(interrupted.state.turns[1]?.partial).toBe(false)
+    expect(interrupted.state.turns[1]?.interrupted).toBe(true)
+    expect(interrupted.effects).toContainEqual({ type: 'FLUSH_PLAYER' })
+
+    // A fresh reply starts a separate bubble instead of merging into the interrupted partial bubble.
+    const freshReply = reduceSessionMachine(interrupted.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'text', text: 'Fresh reply.', partial: false },
+    })
+    expect(freshReply.state.turns[1]?.text).toBe('Your current rate is')
+    expect(freshReply.state.turns[2]?.text).toBe('Fresh reply.')
+  })
+
+  it('retains mid-stream suppression across verified same-session GoAway resumes (both orderings) and clears on replacement session', () => {
+    // 1. GoAway arrives while speaking -> Stop flushes and resumes same ID -> resumed Turn 1 output stays suppressed until turn_complete.
+    const speakingWithGoAway = step(
+      connectedReadyState('sess-stop-goaway-1'),
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'text', text: 'Start of reply.', partial: true } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'GA_1' } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'go_away', sessionId: 'sess-stop-goaway-1' } },
+    ).state
+    expect(speakingWithGoAway.pendingGoAwaySessionId).toBe('sess-stop-goaway-1')
+
+    const resumedAfterStop = reduceSessionMachine(speakingWithGoAway, { type: 'STOP_AGENT_SPEAKING' })
+    expect(resumedAfterStop.state.phase).toBe('connecting')
+    expect(resumedAfterStop.state.pendingGoAwaySessionId).toBeNull()
+    expect(resumedAfterStop.state.resumeSessionId).toBe('sess-stop-goaway-1')
+    expect(resumedAfterStop.state.stoppedTurnSuppression).toBe('suppressing')
+    expect(resumedAfterStop.effects).toContainEqual({ type: 'FLUSH_PLAYER' })
+    expect(resumedAfterStop.effects).toContainEqual({ type: 'CLOSE_WS' })
+    expect(resumedAfterStop.effects).toContainEqual({
+      type: 'OPEN_WS',
+      epoch: 2,
+      persona: 'chloe',
+      sessionId: 'sess-stop-goaway-1',
+    })
+
+    const resumedSameId = step(
+      resumedAfterStop.state,
+      { type: 'SERVER_MESSAGE', epoch: 2, msg: { type: 'ready', sessionId: 'sess-stop-goaway-1' } },
+      { type: 'SERVER_MESSAGE', epoch: 2, msg: { type: 'audio', data: 'RESUMED_OLD_AUDIO' } },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 2,
+        msg: { type: 'text', text: ' Continued old reply.', partial: true },
+      },
+    )
+    expect(resumedSameId.state.phase).toBe('ready')
+    expect(resumedSameId.state.stoppedTurnSuppression).toBe('suppressing')
+    expect(resumedSameId.state.turns[0]?.text).toBe('Start of reply.')
+    expect(resumedSameId.effects.some((e) => e.type === 'ENQUEUE_AUDIO')).toBe(false)
+
+    // Turn 1 completion lifts suppression and allows the next turn on the resumed socket.
+    const nextTurnAfterResume = step(
+      resumedSameId.state,
+      { type: 'SERVER_MESSAGE', epoch: 2, msg: { type: 'turn_complete', turnIndex: 1 } },
+      { type: 'SERVER_MESSAGE', epoch: 2, msg: { type: 'audio', data: 'NEW_TURN_AUDIO' } },
+    )
+    expect(nextTurnAfterResume.state.phase).toBe('agentSpeaking')
+    expect(nextTurnAfterResume.state.stoppedTurnSuppression).toBe('none')
+
+    // 2. Stop arrives mid-stream FIRST -> GoAway arrives before turn_complete -> same-ID ready still suppresses resumed Turn 1 audio.
+    const resumedBeforeOldAudio = step(
+      connectedReadyState('sess-stop-goaway-2'),
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'A1' } },
+      { type: 'STOP_AGENT_SPEAKING' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'go_away', sessionId: 'sess-stop-goaway-2' } },
+      { type: 'SERVER_MESSAGE', epoch: 2, msg: { type: 'ready', sessionId: 'sess-stop-goaway-2' } },
+    ).state
+    const stoppedBeforeGoAway = reduceSessionMachine(resumedBeforeOldAudio, {
+      type: 'SERVER_MESSAGE',
+      epoch: 2,
+      msg: { type: 'audio', data: 'A2_OLD' },
+    })
+    expect(stoppedBeforeGoAway.state.phase).toBe('ready')
+    expect(stoppedBeforeGoAway.state.stoppedTurnSuppression).toBe('suppressing')
+    expect(stoppedBeforeGoAway.effects).toEqual([])
+
+    // 3. Replacement session ID clears suppression immediately so fresh audio plays.
+    const replacementSession = step(
+      resumedAfterStop.state,
+      { type: 'SERVER_MESSAGE', epoch: 2, msg: { type: 'ready', sessionId: 'sess-brand-new' } },
+      { type: 'SERVER_MESSAGE', epoch: 2, msg: { type: 'audio', data: 'FRESH_AUDIO' } },
+    )
+    expect(replacementSession.state.stoppedTurnSuppression).toBe('none')
+    expect(replacementSession.state.phase).toBe('agentSpeaking')
+  })
+
+  it('seals partial user transcripts at Stop and respects user turn boundaries when audio arrives before assistant text', () => {
+    // 1. Partial user transcript + audio before assistant text -> Stop -> turn_complete -> next transcript keeps both turns.
+    const partialUserSpeaking = step(
+      connectedReadyState('sess-stop-partial-user'),
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'transcript', text: 'Tell me about my spending', isFinal: false },
+      },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'EARLY_AUDIO' } },
+    ).state
+
+    const afterStopAndNextSpeech = step(
+      partialUserSpeaking,
+      { type: 'STOP_AGENT_SPEAKING' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 1 } },
+      {
+        type: 'SERVER_MESSAGE',
+        epoch: 1,
+        msg: { type: 'transcript', text: 'Actually check my savings', isFinal: true },
+      },
+    ).state
+    expect(afterStopAndNextSpeech.turns).toHaveLength(2)
+    expect(afterStopAndNextSpeech.turns[0]?.text).toBe('Tell me about my spending')
+    expect(afterStopAndNextSpeech.turns[0]?.partial).toBe(false)
+    expect(afterStopAndNextSpeech.turns[1]?.text).toBe('Actually check my savings')
+
+    // 2. Stopping audio-before-text on Turn 2 never mutates Turn 1's completed assistant turn.
+    const turn2AudioFirst = step(
+      connectedReadyState('sess-stop-boundary'),
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'First question' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'text', text: 'First answer.', partial: false } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 1 } },
+      { type: 'CLIENT_TEXT_SUBMIT', text: 'Second question' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'T2_EARLY_AUDIO' } },
+    ).state
+    const stoppedTurn2 = reduceSessionMachine(turn2AudioFirst, { type: 'STOP_AGENT_SPEAKING' }).state
+    expect(stoppedTurn2.turns[1]?.text).toBe('First answer.')
+    expect(stoppedTurn2.turns[1]?.interrupted).toBe(false)
+    expect(stoppedTurn2.stoppedTurnSuppression).toBe('suppressing')
+  })
+
+  it('returns to capturing + UNMUTE_MIC on Stop in continuous mode (?ptt=0) when micActive is true', () => {
+    const contSpeaking = step(
+      connectedReadyState('sess-stop-cont', 'continuous'),
+      { type: 'PTT_PRESS' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'CONT_A' } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'turn_complete', turnIndex: 1 } },
+    ).state
+    const contStopped = reduceSessionMachine(contSpeaking, { type: 'STOP_AGENT_SPEAKING' })
+    expect(contStopped.state.phase).toBe('capturing')
+    expect(contStopped.state.micActive).toBe(true)
+    expect(contStopped.effects).toContainEqual({ type: 'FLUSH_PLAYER' })
+    expect(contStopped.effects).toContainEqual({ type: 'UNMUTE_MIC' })
+  })
+
+  it('suppresses late audio until turn_complete after STOP_MIC_ONLY mid-stream in continuous mode', () => {
+    const contStreaming = step(
+      connectedReadyState('sess-stop-mic-mid', 'continuous'),
+      { type: 'PTT_PRESS' },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'MID1' } },
+    ).state
+    const afterStopMic = reduceSessionMachine(contStreaming, { type: 'STOP_MIC_ONLY' })
+    expect(afterStopMic.state.phase).toBe('ready')
+    expect(afterStopMic.state.stoppedTurnSuppression).toBe('suppressing')
+    const lateAudioAfterStopMic = reduceSessionMachine(afterStopMic.state, {
+      type: 'SERVER_MESSAGE',
+      epoch: 1,
+      msg: { type: 'audio', data: 'MID2' },
+    })
+    expect(lateAudioAfterStopMic.state.phase).toBe('ready')
+    expect(lateAudioAfterStopMic.effects).toEqual([])
+  })
+
+  it('flushes farewell audio, closes the socket, and enters ended immediately on Stop during drainingFarewell', () => {
+    const draining = step(
+      connectedReadyState('sess-stop-farewell'),
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'text', text: 'Goodbye!', partial: false } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'audio', data: 'BYE' } },
+      { type: 'SERVER_MESSAGE', epoch: 1, msg: { type: 'end' } },
+    ).state
+    expect(draining.phase).toBe('drainingFarewell')
+    const farewellStopped = reduceSessionMachine(draining, { type: 'STOP_AGENT_SPEAKING' })
+    expect(farewellStopped.state.phase).toBe('ended')
+    expect(farewellStopped.state.sessionId).toBeNull()
+    expect(farewellStopped.effects).toContainEqual({ type: 'FLUSH_PLAYER' })
+    expect(farewellStopped.effects).toContainEqual({ type: 'CLOSE_WS' })
+  })
+
+  it('treats STOP_AGENT_SPEAKING as a strict no-op in non-speaking phases', () => {
+    const ready = connectedReadyState('sess-stop-noop')
+    expect(reduceSessionMachine(ready, { type: 'STOP_AGENT_SPEAKING' })).toEqual({
+      state: ready,
+      effects: [],
+    })
+  })
+})

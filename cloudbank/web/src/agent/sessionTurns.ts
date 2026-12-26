@@ -202,15 +202,19 @@ export function finalizeOpenTurns(
 
 export function markActiveAssistantInterrupted(turns: ConversationTurn[]): ConversationTurn[] {
   if (turns.length === 0) return turns
-  const next = [...turns]
-  for (let i = next.length - 1; i >= 0; i--) {
-    const item = next[i]
-    if (item && item.role === 'assistant') {
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const item = turns[i]
+    if (!item) continue
+    // Stop at the latest user turn so interrupting audio before text arrives never
+    // mutates an earlier completed assistant reply.
+    if (item.role === 'user') break
+    if (item.role === 'assistant') {
+      const next = [...turns]
       next[i] = { ...item, text: item.text.replace(/\n+$/, ''), interrupted: true, partial: false }
-      break
+      return next
     }
   }
-  return next
+  return turns
 }
 
 export function markQueuedTextNotSent(

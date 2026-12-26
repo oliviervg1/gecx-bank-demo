@@ -1,7 +1,11 @@
 // Pure deterministic reducer and public barrel for BidiRunSession voice and text lifecycle.
 
 import { reduceServerMessage } from './sessionServerReducer'
-import { markActiveAssistantInterrupted, markQueuedTextNotSent } from './sessionTurns'
+import {
+  finalizeOpenTurns,
+  markActiveAssistantInterrupted,
+  markQueuedTextNotSent,
+} from './sessionTurns'
 import {
   MAX_RESUME_ATTEMPTS,
   NO_SESSION,
@@ -22,6 +26,7 @@ import {
   type SessionEvent,
   type SessionMachineState,
   type SessionPhase,
+  type StoppedTurnSuppression,
   type TransitionResult,
 } from './sessionTypes'
 
@@ -78,6 +83,7 @@ function startFreshConnection(
       resumeAttempts: 0,
       playerActive: false,
       turnCompletedWhileSpeaking: false,
+      stoppedTurnSuppression: 'none',
       pendingGoAwaySessionId: null,
       pendingPostConnect,
       userHasFloor: false,
@@ -126,9 +132,10 @@ function revokeLocation(
 function resumeDeferredGoAwayWithAction(
   state: SessionMachineState,
   resumeId: string,
-  pendingPostConnect: NonNullable<PendingPostConnectAction>,
+  pendingPostConnect: PendingPostConnectAction,
   turns: ConversationTurn[],
   micActive: boolean,
+  stoppedTurnSuppression: StoppedTurnSuppression = 'none',
 ): TransitionResult {
   const nextEpoch = state.connectionEpoch + 1
   return {
@@ -145,6 +152,7 @@ function resumeDeferredGoAwayWithAction(
       resumeAttempts: 0,
       playerActive: false,
       turnCompletedWhileSpeaking: false,
+      stoppedTurnSuppression,
       pendingGoAwaySessionId: null,
       pendingPostConnect,
       userHasFloor: false,
@@ -160,6 +168,64 @@ function resumeDeferredGoAwayWithAction(
       { type: 'FLUSH_PLAYER' },
       { type: 'CLOSE_WS' },
       buildOpenWsEffect(nextEpoch, state.persona, resumeId, state.seenUiSeqKey),
+    ],
+  }
+}
+
+function stopActivePlayback(
+  state: SessionMachineState,
+  opts: { stopMic: boolean },
+): TransitionResult {
+  const interruptedTurns = finalizeOpenTurns(markActiveAssistantInterrupted(state.turns))
+  const nextSuppression: StoppedTurnSuppression = state.turnCompletedWhileSpeaking
+    ? 'none'
+    : 'suppressing'
+  if (state.pendingGoAwaySessionId) {
+    return resumeDeferredGoAwayWithAction(
+      state,
+      state.pendingGoAwaySessionId,
+      state.pendingPostConnect,
+      interruptedTurns,
+      opts.stopMic ? false : state.micActive,
+      nextSuppression,
+    )
+  }
+  if (opts.stopMic) {
+    return {
+      state: {
+        ...state,
+        phase: 'ready',
+        micActive: false,
+        hasCapturedAudioInTurn: false,
+        currentTurnHadAudio: false,
+        userHasFloor: false,
+        playbackEpoch: state.playbackEpoch + 1,
+        playerActive: false,
+        turnCompletedWhileSpeaking: false,
+        stoppedTurnSuppression: nextSuppression,
+        turns: interruptedTurns,
+      },
+      effects: [{ type: 'FLUSH_PLAYER' }, { type: 'STOP_MIC_CAPTURE' }],
+    }
+  }
+  const { nextPhase, extraEffects } = finishAgentTurnPhase(state)
+  return {
+    state: {
+      ...state,
+      phase: nextPhase,
+      playbackEpoch: state.playbackEpoch + 1,
+      playerActive: false,
+      currentTurnHadAudio: false,
+      turnCompletedWhileSpeaking: false,
+      stoppedTurnSuppression: nextSuppression,
+      userHasFloor: false,
+      turns: interruptedTurns,
+    },
+    effects: [
+      { type: 'CLEAR_THINKING_WATCHDOG' },
+      { type: 'STOP_TRAILING_SILENCE' },
+      { type: 'FLUSH_PLAYER' },
+      ...extraEffects,
     ],
   }
 }
@@ -480,6 +546,7 @@ export function reduceSessionMachine(
           locationRequestPending: false,
           resumeAttempts: 0,
           turnCompletedWhileSpeaking: false,
+          stoppedTurnSuppression: 'none',
           pendingGoAwaySessionId: null,
           pendingPostConnect: null,
           userHasFloor: false,
@@ -638,25 +705,31 @@ export function reduceSessionMachine(
         }
       }
       if (state.phase === 'agentSpeaking' && state.inputMode === 'continuous') {
-        return {
-          state: {
-            ...state,
-            phase: 'ready',
-            micActive: false,
-            hasCapturedAudioInTurn: false,
-            userHasFloor: false,
-            playbackEpoch: state.playbackEpoch + 1,
-            playerActive: false,
-            turnCompletedWhileSpeaking: false,
-            turns: markActiveAssistantInterrupted(state.turns),
-          },
-          effects: [{ type: 'FLUSH_PLAYER' }, { type: 'STOP_MIC_CAPTURE' }],
-        }
+        return stopActivePlayback(state, { stopMic: true })
       }
       return {
         state: { ...state, micActive: false, hasCapturedAudioInTurn: false, userHasFloor: false },
         effects: [{ type: 'STOP_MIC_CAPTURE' }],
       }
+    }
+
+    case 'STOP_AGENT_SPEAKING': {
+      if (state.phase === 'drainingFarewell') {
+        return {
+          state: {
+            ...state,
+            ...NO_SESSION,
+            phase: 'ended',
+            playbackEpoch: state.playbackEpoch + 1,
+            turns: finalizeOpenTurns(markActiveAssistantInterrupted(state.turns)),
+          },
+          effects: [{ type: 'FLUSH_PLAYER' }, { type: 'CLOSE_WS' }],
+        }
+      }
+      if (state.phase !== 'agentSpeaking') {
+        return { state, effects: [] }
+      }
+      return stopActivePlayback(state, { stopMic: false })
     }
 
     case 'MIC_DENIED':
@@ -748,7 +821,7 @@ export function reduceSessionMachine(
       }
       const { nextPhase, extraEffects } = finishAgentTurnPhase(state)
       return {
-        state: { ...state, phase: nextPhase },
+        state: { ...state, phase: nextPhase, stoppedTurnSuppression: 'none' },
         effects: [{ type: 'STOP_TRAILING_SILENCE' }, ...extraEffects],
       }
     }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Columns2, Landmark, Lock, MessageSquare, Smartphone } from 'lucide-react'
 import { useBankingViewState } from '../agent/BankingViewStateProvider'
 import { useAuthSessionOptional } from '../auth/AuthProvider'
-import { ConciergePill } from '../components/ConciergePill'
+import { ConciergeVoiceControls } from '../components/ConciergePill'
 import { HeaderBar } from '../components/HeaderBar'
 import { IapSignOutLink } from '../components/IapSignOutLink'
 import { PhoneFrame } from '../components/PhoneFrame'
@@ -261,7 +261,7 @@ export function WorkbenchLayout({ bankingContent }: Props) {
         </div>
 
         {/* Right: Discreet Mobile View Toggle + IAP Sign Out + Responsive Chat Toggle + Voice Button */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setViewMode('mobile')}
@@ -293,7 +293,7 @@ export function WorkbenchLayout({ bankingContent }: Props) {
                 <span>Chat</span>
               </button>
 
-              <ConciergePill />
+              <ConciergeVoiceControls />
             </>
           )}
         </div>
